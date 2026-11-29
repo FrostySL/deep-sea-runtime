@@ -1,0 +1,61 @@
+name: Propose a change
+description: Discuss a base-game change or agree on the scope of a large PR before implementation.
+title: "[Proposal] "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Problem and intended result
+      description: Describe the player-visible problem or contributor workflow and how success can be observed.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Base-game scope
+      description: Explain how the change supports the original campaign, optional Remastered textures or the tools for that work.
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Implementation and review plan
+      description: Name the affected components and propose a reviewable sequence of commits. Identify any parts that could ship independently.
+    validations:
+      required: true
+  - type: dropdown
+    id: size_band
+    attributes:
+      label: Estimated PR size
+      options:
+        - Standard (up to 500 changed lines and up to 15 files)
+        - Large (over 500 changed lines or over 15 files)
+        - Still estimating
+    validations:
+      required: true
+  - type: input
+    id: estimate
+    attributes:
+      label: Estimated lines and files
+      description: Estimate additions plus deletions and the number of changed files. Give ranges or describe the uncertainty and how you will resolve it.
+      placeholder: "About 350 changed lines across 8 files"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence_plan
+    attributes:
+      label: Before-and-after evidence plan
+      description: Describe the operation, texture mode and test or matched captures for 0-Lighthouse.bsm, 1-Welcome.bsm and 1-Medical.bsm. For map-independent work, explain why and how you will verify the change.
+    validations:
+      required: true
+  - type: checkboxes
+    id: proposal_checks
+    attributes:
+      label: Scope and approval
+      options:
+        - label: This proposal supports the base game only. Alternate or immersive controls, alternate gameplay modes, overhauls and custom campaigns belong in a separate GPLv3 fork.
+          required: true
+        - label: I will obtain maintainer agreement in this issue before starting any feature or exceeding either size limit. The maintainer applies large-pr-approved to the agreed PR.
+          required: true
+        - label: I wrote this proposal in English and included only material I can share publicly.
+          required: true

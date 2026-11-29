@@ -1,0 +1,325 @@
+namespace DeepSea.Packages;
+
+public enum MaterialBlendMode { Opaque, Cutout, Transparent, Additive, Modulate }
+public enum MaterialShaderKind { Standard, Fluid, LightBeam, Glass, Facing, Plant }
+
+public sealed record ResolvedMaterial(
+    int ExportRef,
+    string FullName,
+    string ClassName,
+    MaterialShaderKind ShaderKind,
+    MaterialBlendMode BlendMode,
+    bool TwoSided,
+    int AlbedoTextureRef,
+    int NormalTextureRef,
+    int SpecularTextureRef,
+    int SpecularMaskRef,
+    int SpecularMaskChannel,
+    int GlossMaskRef,
+    int GlossMaskChannel,
+    int EmissionTextureRef,
+    int EmissiveMaskRef,
+    int EmissiveMaskChannel,
+    int OpacityTextureRef,
+    int OpacityChannel,
+    UnrealColor DiffuseColor,
+    UnrealColor EmissiveColor,
+    float EmissiveBrightness,
+    float SpecularBrightness,
+    float Glossiness,
+    float Opacity,
+    int SourceWidth,
+    int SourceHeight)
+{
+    public int RimTextureRef { get; init; }
+    public float RimBrightness { get; init; }
+    public float DistortionStrength { get; init; }
+}
+
+/// <summary>Resolves BioShock UE 2.5 shader/material graphs into PBR-friendly material descriptors.</summary>
+public static class MaterialReader
+{
+    private static readonly HashSet<string> MaterialClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Shader", "Texture", "MaterialSwitch", "FluidShader", "WindowShader",
+        "FacingShader", "LightBeamShader", "TargetedShader", "LayeredShader",
+        "PlantShader", "CausticShader", "MaterialSequence"
+    };
+
+    public static bool IsMaterialClass(string className) => MaterialClasses.Contains(className);
+
+    public static ResolvedMaterial Resolve(
+        UnrealPackage pkg,
+        int materialRef,
+        Dictionary<int, ResolvedMaterial> cache,
+        Dictionary<int, (int W, int H)> textureSizes,
+        HashSet<int>? visiting = null)
+    {
+        if (cache.TryGetValue(materialRef, out var cached))
+            return cached;
+
+        visiting ??= new HashSet<int>();
+        if (materialRef <= 0 || !visiting.Add(materialRef))
+            return Neutral(materialRef, materialRef == 0 ? "None" : pkg.GetFullName(materialRef));
+
+        try
+        {
+            var exp = pkg.GetExport(materialRef);
+            if (exp is null) return Neutral(materialRef, pkg.GetFullName(materialRef));
+
+            string cls = pkg.GetClassName(exp);
+            string fullName = pkg.GetFullName(materialRef);
+            if (!MaterialClasses.Contains(cls))
+                return cache[materialRef] = Neutral(materialRef, fullName, cls);
+
+            var payload = pkg.GetPayload(exp);
+            var r = new UnrealReader(payload);
+            if (r.Remaining < 8 || r.ReadInt32() != 4)
+                return cache[materialRef] = Neutral(materialRef, fullName, cls);
+            _ = r.ReadInt32(); // header B
+
+            var props = PropertyReader.ReadTaggedProperties(pkg, ref r, isMaterialObject: true);
+
+            if (cls.Equals("Texture", StringComparison.OrdinalIgnoreCase))
+            {
+                int w = props.GetInt("USize", 256);
+                int h = props.GetInt("VSize", 256);
+                textureSizes[materialRef] = (w, h);
+                bool masked = props.GetBool("bMasked") || props.GetBool("Masked");
+                bool alpha = props.GetBool("bAlphaTexture", false);
+                var mode = masked ? MaterialBlendMode.Cutout : alpha ? MaterialBlendMode.Transparent : MaterialBlendMode.Opaque;
+                return cache[materialRef] = new ResolvedMaterial(
+                    materialRef, fullName, cls, MaterialShaderKind.Standard, mode, false,
+                    materialRef, 0, 0, 0, 0, 0, 0, 0, 0, 0, alpha || masked ? materialRef : 0, 0,
+                    new UnrealColor(255, 255, 255, 255), new UnrealColor(0, 0, 0, 255),
+                    0f, 0f, 16f, 1f, w, h);
+            }
+
+            if (cls.Equals("MaterialSwitch", StringComparison.OrdinalIgnoreCase))
+            {
+                int target = props.GetObjectRef("Material", 0);
+                if (target == 0 && props.GetObjectRefArray("Materials") is { Count: > 0 } arr)
+                    target = arr[0];
+                if (target > 0)
+                {
+                    var inner = Resolve(pkg, target, cache, textureSizes, visiting);
+                    return cache[materialRef] = inner with { ExportRef = materialRef, FullName = fullName };
+                }
+            }
+
+            if (cls.Equals("MaterialSequence", StringComparison.OrdinalIgnoreCase))
+            {
+                int target = props.GetObjectRef("Material", 0);
+                if (target == 0 && props.GetStructArray("SequenceItems") is { Count: > 0 } seq)
+                    target = seq[0].GetObjectRef("Material", 0);
+                if (target > 0)
+                {
+                    var inner = Resolve(pkg, target, cache, textureSizes, visiting);
+                    return cache[materialRef] = inner with { ExportRef = materialRef, FullName = fullName };
+                }
+            }
+
+            int ResolveTex(int mref)
+            {
+                if (mref <= 0) return 0;
+                if (visiting.Contains(mref)) return 0;
+                var m = Resolve(pkg, mref, cache, textureSizes, visiting);
+                return m.AlbedoTextureRef;
+            }
+
+            bool isFacing = cls.Equals("FacingShader", StringComparison.OrdinalIgnoreCase);
+            var shaderKind = cls switch
+            {
+                "FluidShader" => MaterialShaderKind.Fluid,
+                "LightBeamShader" => MaterialShaderKind.LightBeam,
+                "WindowShader" => MaterialShaderKind.Glass,
+                "PlantShader" => MaterialShaderKind.Plant,
+                _ when isFacing => MaterialShaderKind.Facing,
+                _ => MaterialShaderKind.Standard
+            };
+
+            string albedoField = cls switch
+            {
+                "PlantShader" => "AliveDiffuse",
+                "LayeredShader" => "DiffuseMap0",
+                "LightBeamShader" => "FalloffMap",
+                "FluidShader" => "WaterDiffuseMap",
+                _ when isFacing => "FacingDiffuse",
+                _ => "Diffuse"
+            };
+            int albedoTex = ResolveTex(props.GetObjectRef(albedoField, 0));
+            if (albedoTex == 0) albedoTex = ResolveTex(props.GetObjectRef("Diffuse", 0));
+
+            int normalTex = isFacing ? ResolveTex(props.GetObjectRef("FacingNormalMap")) : 0;
+            if (normalTex == 0) normalTex = ResolveTex(props.GetObjectRef("NormalMap", 0));
+            if (normalTex == 0) normalTex = ResolveTex(props.GetObjectRef("AliveNormalMap", 0));
+            if (normalTex == 0) normalTex = ResolveTex(props.GetObjectRef("NormalMap0", 0));
+            if (normalTex == 0) normalTex = ResolveTex(props.GetObjectRef("WaterNormalMap", 0));
+
+            int specTex = isFacing ? ResolveTex(props.GetObjectRef("FacingSpecularColorMap")) : 0;
+            if (specTex == 0) specTex = ResolveTex(props.GetObjectRef("SpecularColorMap", 0));
+            if (specTex == 0) specTex = ResolveTex(props.GetObjectRef("Specular", 0));
+
+            var (specMaskRef, specMaskCh) = isFacing ? ResolveMask("FacingSpecularMask") : (0, 0);
+            if (isFacing && specMaskRef == 0)
+                (specMaskRef, specMaskCh) = ResolveMask("SpecularMask");
+            if (specMaskRef == 0 &&
+                (props.GetMaskMaterial("SpecularMask") ?? props.GetMaskMaterial("SpecularityMask")) is { MaterialRef: > 0 } sm)
+            {
+                specMaskRef = ResolveTex(sm.MaterialRef);
+                specMaskCh = sm.Channel;
+            }
+
+            var (glossMaskRef, glossMaskCh) = isFacing ? ResolveMask("FacingGlossinessMask") : (0, 0);
+            if (isFacing && glossMaskRef == 0)
+                (glossMaskRef, glossMaskCh) = ResolveMask("GlossinessMask");
+            else if (!isFacing && props.GetMaskMaterial("GlossinessMask") is { MaterialRef: > 0 } gm)
+            {
+                glossMaskRef = ResolveTex(gm.MaterialRef);
+                glossMaskCh = gm.Channel;
+            }
+
+            string emField = isFacing ? "FacingEmissive" : "Emissive";
+            int emissiveRef = props.GetObjectRef(emField);
+            int emTex = ResolveTex(emissiveRef);
+            bool duplicateFacingEmission = isFacing && emissiveRef != 0 &&
+                (emissiveRef == props.GetObjectRef("FacingDiffuse") || (emTex > 0 && emTex == albedoTex));
+            if (duplicateFacingEmission) emTex = 0;
+            else if (emTex == 0) emTex = ResolveTex(props.GetObjectRef("SelfIllumination", 0));
+
+            int rimTex = 0;
+            float rimBrightness = 0f;
+            if (isFacing)
+            {
+                rimTex = ResolveTex(props.GetObjectRef("EdgeEmissive"));
+                if (rimTex == 0) rimTex = ResolveTex(props.GetObjectRef("RimTexture"));
+                if (rimTex == 0)
+                {
+                    int edgeDiffuse = ResolveTex(props.GetObjectRef("EdgeDiffuse"));
+                    if (edgeDiffuse != albedoTex) rimTex = edgeDiffuse;
+                }
+                if (rimTex > 0) rimBrightness = props.GetFloat("EdgeEmissiveBrightness", 0.35f);
+            }
+
+            var (emMaskRef, emMaskCh) = isFacing ? ResolveMask("FacingEmissiveMask") : (0, 0);
+            if (emMaskRef == 0 &&
+                (props.GetMaskMaterial("EmissiveMask") ?? props.GetMaskMaterial("SelfIlluminationMask")) is { MaterialRef: > 0 } emm)
+            {
+                emMaskRef = ResolveTex(emm.MaterialRef);
+                emMaskCh = emm.Channel;
+            }
+
+            int blendVal = props.GetInt("OutputBlending", 0);
+            bool maskedFlag = props.GetBool("Masked", false) || props.GetBool("bMasked", false);
+            var outputBlendMode = blendVal switch
+            {
+                1 => MaterialBlendMode.Transparent,
+                2 => MaterialBlendMode.Modulate,
+                3 => MaterialBlendMode.Additive,
+                _ => MaterialBlendMode.Opaque
+            };
+            var blendMode = maskedFlag ? MaterialBlendMode.Cutout : outputBlendMode;
+
+            string opField = cls switch
+            {
+                "PlantShader" => "AliveOpacity",
+                "FluidShader" => "CoverageMask",
+                _ when isFacing => "FacingOpacity",
+                _ => "Opacity"
+            };
+            var (opTex, opCh) = ResolveMask(opField);
+            if (opTex == 0 && blendMode == MaterialBlendMode.Cutout)
+                (opTex, opCh) = ResolveMask("ClipMask");
+            if (blendMode == MaterialBlendMode.Cutout && opTex == 0)
+            {
+                // A wrapper can inherit a diffuse texture's explicit alpha declaration.
+                if (albedoTex > 0 && cache.TryGetValue(albedoTex, out var diffuse) && diffuse.OpacityTextureRef == albedoTex)
+                {
+                    opTex = albedoTex;
+                    opCh = diffuse.OpacityChannel;
+                }
+                else
+                {
+                    blendMode = outputBlendMode;
+                    opCh = 0;
+                }
+            }
+
+            if (opTex == 0 && blendMode == MaterialBlendMode.Transparent)
+            {
+                opTex = albedoTex;
+                opCh = 0;
+            }
+
+            (int Texture, int Channel) ResolveMask(string field)
+            {
+                if (props.GetMaskMaterial(field) is { MaterialRef: > 0 } mask)
+                    return (ResolveTex(mask.MaterialRef), mask.Channel);
+                return props.TryGet(field, out var property) && property is { Kind: PropertyKind.Object, Value: int textureRef }
+                    ? (ResolveTex(textureRef), 0)
+                    : (0, 0);
+            }
+
+            var diffuseColor = props.GetColor("DiffuseColor") ?? new UnrealColor(255, 255, 255, 255);
+            var emissiveColor = props.GetColor("EmissiveColor") ?? new UnrealColor(255, 255, 255, 255);
+            float emissiveBrightness = props.GetFloat("EmissiveBrightness", emTex > 0 ? 1f : 0f);
+            float specBrightness = props.GetFloat("SpecularBrightness", specTex > 0 || specMaskRef > 0 ? 0.5f : 0.15f);
+            float glossiness = props.GetFloat("Glossiness", 24f);
+            float opacity = 1f;
+            bool twoSided = props.GetBool("TwoSided", false) || props.GetBool("bTwoSided", false);
+
+            if (isFacing)
+            {
+                emissiveColor = props.GetColor("FacingEmissiveColor") ?? emissiveColor;
+                emissiveBrightness = duplicateFacingEmission ? 0f :
+                    props.GetFloat("FacingEmissiveBrightness", emissiveBrightness);
+                specBrightness = props.GetFloat("FacingSpecularBrightness", specBrightness);
+                glossiness = props.GetFloat("FacingGlossiness", glossiness);
+            }
+            else if (shaderKind == MaterialShaderKind.Fluid)
+            {
+                blendMode = MaterialBlendMode.Transparent;
+                opacity = props.Contains("WaterOpacity") ? props.GetInt("WaterOpacity", 180) / 255f : 0.72f;
+                diffuseColor = props.GetColor("BaseColor") ?? new UnrealColor(22, 68, 72, 255);
+                twoSided = true;
+            }
+            else if (shaderKind == MaterialShaderKind.LightBeam)
+            {
+                blendMode = MaterialBlendMode.Additive;
+                diffuseColor = props.GetColor("BeamColor") ?? new UnrealColor(110, 210, 200, 255);
+                emissiveColor = diffuseColor;
+                emissiveBrightness = props.GetFloat("BeamBrightness", 0.8f);
+                emTex = albedoTex;
+                twoSided = true;
+            }
+
+            float distortionStrength = props.GetFloat("DistortionStrength", 0f);
+            var (sw, sh) = albedoTex > 0 && textureSizes.TryGetValue(albedoTex, out var dim) ? dim : (256, 256);
+
+            return cache[materialRef] = new ResolvedMaterial(
+                materialRef, fullName, cls, shaderKind, blendMode, twoSided,
+                albedoTex, normalTex, specTex, specMaskRef, specMaskCh, glossMaskRef, glossMaskCh,
+                emTex, emMaskRef, emMaskCh, opTex, opCh, diffuseColor, emissiveColor, emissiveBrightness,
+                specBrightness, glossiness, opacity, sw, sh)
+            {
+                RimTextureRef = rimTex,
+                RimBrightness = rimBrightness,
+                DistortionStrength = distortionStrength
+            };
+        }
+        catch
+        {
+            return cache[materialRef] = Neutral(materialRef, pkg.GetFullName(materialRef));
+        }
+        finally
+        {
+            visiting.Remove(materialRef);
+        }
+    }
+
+    public static ResolvedMaterial Neutral(int exportRef, string fullName, string cls = "None") =>
+        new(exportRef, fullName, cls, MaterialShaderKind.Standard, MaterialBlendMode.Opaque, false,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            new UnrealColor(150, 158, 166, 255), new UnrealColor(0, 0, 0, 255),
+            0f, 0.1f, 16f, 1f, 256, 256);
+}

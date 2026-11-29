@@ -1,0 +1,15 @@
+{
+  "dotnetSdk": "10.0.100",
+  "targetFramework": "net10.0",
+  "godotVersion": "4.7.2.stable.mono.official.ed1daf0bf",
+  "engine": {
+    "url": "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_mono_win64.zip",
+    "file": "Godot_v4.7.2-stable_mono_win64.zip",
+    "sha256": "a2a48473a7414c5f19fab690518caebb738c09ef9601f6bd2388676a7f53b3c0"
+  },
+  "templates": {
+    "url": "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_mono_export_templates.tpz",
+    "file": "Godot_v4.7.2-stable_mono_export_templates.tpz",
+    "sha256": "92f8681e349ef1f90891b792da95e3b2b0bd1ed610b78018c58feb2d87e15a9d"
+  }
+}

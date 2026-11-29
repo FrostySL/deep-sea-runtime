@@ -1,0 +1,38 @@
+name: Pull request guard
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review, converted_to_draft]
+
+permissions: {}
+
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  policy:
+    name: Deep Sea PR policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Check out the trusted guard
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Evaluate the current merge preview
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          LARGE_PR_APPROVER_IDS: ${{ vars.LARGE_PR_APPROVER_IDS }}
+        with:
+          script: |
+            const { evaluate } = require('./.github/scripts/run-pr-guard.cjs')
+            await evaluate({ github, context, core })

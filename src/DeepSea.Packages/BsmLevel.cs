@@ -1,0 +1,1599 @@
+using System.Numerics;
+using static DeepSea.Packages.ScriptedSequenceReader;
+
+namespace DeepSea.Packages;
+
+public sealed record PlacedMeshInstance(
+    int ActorExportRef,
+    string ActorName,
+    string ClassName,
+    string? Label,
+    int StaticMeshRef,
+    Vector3 Position,
+    Vector3 BasisX,
+    Vector3 BasisY,
+    Vector3 BasisZ,
+    bool Visible,
+    bool Collidable)
+{
+    public string? Tag { get; init; }
+    public string? AttachTag { get; init; }
+}
+
+public sealed record PlacedSkeletalInstance(
+    int ActorExportRef, string ActorName, string ClassName, string? Label,
+    int SkeletalMeshRef, Vector3 Position, Vector3 BasisX, Vector3 BasisY, Vector3 BasisZ,
+    bool Visible, bool Collidable)
+{
+    /// <summary>The export owner and reference, including for meshes outside the level package.</summary>
+    public PackageObjectReference? MeshReference { get; init; }
+    public IReadOnlyList<PackageObjectReference> MaterialReferences { get; init; } = [];
+    public string? Tag { get; init; }
+    public string? AttachTag { get; init; }
+    public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
+    public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
+}
+
+public sealed record ActorPlacementMetadata(
+    ExportEntry Actor,
+    string ClassName,
+    string? Label,
+    ActorPropertyMetadata EffectiveProperties,
+    PackageObjectReference? StaticMesh,
+    PackageObjectReference? SkeletalMesh,
+    Vector3 Position,
+    Vector3 BasisX,
+    Vector3 BasisY,
+    Vector3 BasisZ,
+    Vector3? BoundsSizeMeters,
+    bool Visible,
+    bool Collidable,
+    bool IsDoor,
+    bool IsSwitch)
+{
+    public bool IsLocked => EffectiveProperties.Properties.GetBool("bLocked");
+    public IReadOnlyList<PackageObjectReference> SkeletalMaterialReferences { get; init; } = [];
+    public string? LinkedSwitchLabel { get; init; }
+    public bool IsShockable { get; init; }
+    public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
+}
+
+public enum LevelLightKind { Omni, Spot, Directional }
+
+public sealed record LevelLight(
+    int ActorExportRef,
+    string ActorName,
+    LevelLightKind Kind,
+    Vector3 Position,
+    Vector3 Direction,
+    UnrealColor Color,
+    float Brightness,
+    float RangeMeters,
+    float ConeDegrees,
+    bool CastShadows)
+{
+    public byte LightType { get; init; } = 1;
+    public byte LightPeriod { get; init; } = 32;
+    public byte LightPhase { get; init; }
+}
+
+public sealed record LevelAtmosphere(
+    UnrealColor AmbientColor,
+    UnrealColor FogColor,
+    float MaxFogContribution);
+
+public sealed record LevelPlayerStart(
+    int ActorExportRef,
+    string ActorName,
+    Vector3 Position,
+    float YawRadians)
+{
+    public bool Enabled { get; init; } = true;
+    public string? Label { get; init; }
+    public bool IsBacktrack { get; init; }
+}
+
+/// <summary>An asset keyed in the level mesh dictionaries, with its transform relative to the named socket.</summary>
+public sealed record ActorAttachment(
+    int StaticMeshRef,
+    int SkeletalMeshRef,
+    string SocketName,
+    Vector3 LocationOffsetMeters,
+    UnrealRotator RotationOffset);
+
+public sealed record LevelDoor(
+    int ActorExportRef,
+    string ActorName,
+    string ClassName,
+    string Label,
+    Vector3 Position,
+    float YawRadians,
+    float WidthMeters,
+    float HeightMeters,
+    bool InitiallyLocked,
+    int StaticMeshRef = 0,
+    int SkeletalMeshRef = 0,
+    Vector3? BasisX = null,
+    Vector3? BasisY = null,
+    Vector3? BasisZ = null,
+    Vector3? BoundsSizeMeters = null,
+    string? LinkedSwitchLabel = null,
+    bool IsShockable = false)
+{
+    public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
+    public string? OpenAnimationName { get; init; }
+    public string? CloseAnimationName { get; init; }
+}
+
+public enum InteractableKind { Switch, AudioDiary, MedKit, EveHypo, Adam, FoodOrDrink, AmmoOrCash, VendingOrStation }
+
+public sealed record LevelInteractable(
+    int ActorExportRef,
+    string ActorName,
+    string ClassName,
+    string Label,
+    InteractableKind Kind,
+    Vector3 Position,
+    float YawRadians);
+
+public sealed record LevelTriggerZone(
+    int ActorExportRef,
+    string ActorName,
+    string Label,
+    bool TriggerOnlyOnce,
+    Vector3 Center,
+    Vector3 HalfExtents,
+    float SphereRadius);
+
+public sealed record LevelSoundZone(
+    int ActorExportRef,
+    string ActorName,
+    string Label,
+    Vector3 Position,
+    float RadiusMeters,
+    string? Schema1,
+    string? Schema2);
+
+public enum EnemySpawnKind { Splicer, Turret, SecurityBot, BigDaddy }
+
+public sealed record LevelEnemySpawn(
+    int ActorExportRef,
+    string ActorName,
+    string ClassName,
+    string Label,
+    EnemySpawnKind Kind,
+    Vector3 Position,
+    float YawRadians,
+    int SkeletalMeshRef)
+{
+    public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
+    public string? MeshPackageName { get; init; }
+    public bool IsScriptedActor { get; init; }
+    public bool InitiallyHidden { get; init; }
+    public string? AttachTag { get; init; }
+    public string? Tag { get; init; }
+}
+
+public sealed record LevelLoadStats(
+    string MapName,
+    int TotalActors,
+    int StaticMeshCount,
+    int PlacedInstanceCount,
+    int BspSurfaceCount,
+    int SolidCollisionTriangles,
+    int LightCount,
+    int MaterialCount,
+    int TextureCount,
+    int RemasteredTextureCount,
+    int OriginalBulkTextureCount,
+    int InlineTextureCount,
+    int ScriptCount,
+    double LoadMilliseconds);
+
+public sealed record BsmLevelData(
+    string MapName,
+    string MapPath,
+    UnrealPackage Package,
+    List<BspRenderSurface> BspSurfaces,
+    Vector3[] BspCollisionTriangles,
+    Dictionary<int, StaticMeshData> StaticMeshes,
+    List<PlacedMeshInstance> Instances,
+    List<LevelLight> Lights,
+    List<LevelPlayerStart> PlayerStarts,
+    List<Vector3> WalkableNodes,
+    List<LevelDoor> Doors,
+    List<LevelInteractable> Interactables,
+    List<LevelTriggerZone> TriggerZones,
+    List<LevelSoundZone> SoundZones,
+    List<LevelEnemySpawn> EnemySpawns,
+    Dictionary<int, SkeletalMeshData> SkeletalMeshes,
+    int? WrenchMeshRef,
+    int? PistolMeshRef,
+    Dictionary<string, List<int>> ActorsByLabel,
+    ScriptGraphData ScriptGraph,
+    Dictionary<int, ResolvedMaterial> Materials,
+    Dictionary<int, DecodedTexture> Textures,
+    LevelLoadStats Stats)
+{
+    public IReadOnlyList<ActorPlacementMetadata> PlacementMetadata { get; init; } = [];
+    public IReadOnlyList<PlacedSkeletalInstance> PlacedSkeletalInstances { get; init; } = [];
+    /// <summary>Class-triggered visual spawns with mesh keys in this level's mesh dictionaries.</summary>
+    public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
+    public IReadOnlyDictionary<string, LevelActorMarker> MarkersByLabel { get; init; } =
+        new Dictionary<string, LevelActorMarker>(StringComparer.OrdinalIgnoreCase);
+    public LevelAtmosphere? Atmosphere { get; init; }
+
+    public LevelPlayerStart? SelectPrimaryPlayerStart() =>
+        PlayerStarts.Find(start => start.Enabled && !start.IsBacktrack) ??
+        PlayerStarts.Find(start => start.Enabled) ??
+        PlayerStarts.FirstOrDefault();
+}
+
+public sealed record CampaignActionSummary(
+    int MapsScanned,
+    int TotalScripts,
+    int TotalActions,
+    Dictionary<string, int> ActionClassCounts,
+    Dictionary<string, int> ReactionClassCounts,
+    Dictionary<string, int> MessageClassCounts);
+
+/// <summary>
+/// Resolves scene geometry, actors and scripts from a campaign map and its referenced packages.
+/// </summary>
+public static class BsmLevelLoader
+{
+    private const uint FlagPlacedActor = 0x02000000;
+    private static readonly string[] SceneDefaultFields =
+        ["ScriptedSequence", "AnimSequence", "DefaultAnim", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label"];
+
+    private sealed record EnemyArchetype(string Name, PackageObjectReference Pawn, PropertyBag Properties);
+
+    public static IReadOnlyList<string> DiscoverCampaignMaps(string originalRoot)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        if (!Directory.Exists(mapsDir)) return Array.Empty<string>();
+        return Directory.EnumerateFiles(mapsDir, "*.bsm")
+            .Select(Path.GetFileName)
+            .Where(f => f is not null &&
+                        !f.EndsWith("_int.bsm", StringComparison.OrdinalIgnoreCase) &&
+                        !f.Equals("Entry.bsm", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+            .ToArray()!;
+    }
+
+    /// <summary>Finds script packages in an Original installation, including uppercase retail extensions.</summary>
+    public static IEnumerable<string> EnumerateReleasePackages(string originalRoot)
+    {
+        string directory = Path.Combine(originalRoot, "Builds", "Release");
+        return Directory.Exists(directory)
+            ? Directory.EnumerateFiles(directory)
+                .Where(path => Path.GetExtension(path).Equals(".u", StringComparison.OrdinalIgnoreCase))
+            : [];
+    }
+
+    /// <summary>Resolves script dependencies from an Original installation's release directory.</summary>
+    public static ClassDefaultsReader CreateClassDefaultsReader(string originalRoot)
+    {
+        var paths = EnumerateReleasePackages(originalRoot).ToDictionary(
+            path => Path.GetFileNameWithoutExtension(path), StringComparer.OrdinalIgnoreCase);
+        var loaded = new Dictionary<string, UnrealPackage>(StringComparer.OrdinalIgnoreCase);
+        return new ClassDefaultsReader(name =>
+        {
+            if (loaded.TryGetValue(name, out var package)) return package;
+            return paths.TryGetValue(name, out var path) ? loaded[name] = new UnrealPackage(path) : null;
+        });
+    }
+
+    /// <summary>Reads actor and mesh metadata without decoding vertex or texture data.</summary>
+    public static IReadOnlyList<ActorPlacementMetadata> ReadPlacementMetadata(
+        UnrealPackage package, ClassDefaultsReader defaults, ConfigIniArchive? config = null) =>
+        ReadPlacementMetadata(package, BspModelReader.ReadLevelLink(package), defaults, config);
+
+    private static IReadOnlyList<ActorPlacementMetadata> ReadPlacementMetadata(
+        UnrealPackage package, LevelLink link, ClassDefaultsReader defaults, ConfigIniArchive? config = null,
+        ScriptGraphData? scriptGraph = null)
+    {
+        var actorRefs = GetPlacedActorRefs(package, link);
+        var output = new List<ActorPlacementMetadata>();
+        var primitives = new Dictionary<PackageObjectReference,
+            (Vector3? Size, IReadOnlyList<PackageObjectReference> Materials)>();
+        var classProperties = new Dictionary<PackageObjectReference, PropertyBag?>();
+        var sceneDefaults = new Dictionary<int, IReadOnlyCollection<(PropertyValue Value, UnrealPackage Owner)>>();
+
+        foreach (int actorRef in actorRefs)
+        {
+            if (package.GetExport(actorRef) is not { ClassIndex: not 0 } actor) continue;
+            PropertyBag instance;
+            try
+            {
+                instance = PropertyReader.ReadObjectProperties(package, actor, out _, isActor: true);
+            }
+            catch (InvalidDataException) { continue; }
+
+            var effective = WithSceneDefaults(defaults.ResolveActor(package, actor, instance), actor.ClassIndex);
+            var properties = effective.Properties;
+            var staticMesh = ResolveMesh(effective.StaticMesh, "StaticMesh");
+            var skeletalMesh = ResolveMesh(effective.SkeletalMesh, "SkeletalMesh");
+            var location = properties.GetVector3("Location") ?? Vector3.Zero;
+            float scale = properties.GetFloat("DrawScale", 1);
+            if (!float.IsFinite(scale) || Math.Abs(scale) < 1e-4f) scale = 1;
+            var (position, basisX, basisY, basisZ) = UnrealCoords.ComputeActorTransform(
+                location, properties.GetRotator("Rotation") ?? default, scale,
+                properties.GetVector3("DrawScale3D") ?? Vector3.One,
+                properties.GetVector3("PrePivot") ?? Vector3.Zero);
+
+            var skeletal = GetPrimitive(skeletalMesh);
+            var size = GetPrimitive(staticMesh).Size ?? skeletal.Size;
+
+            string className = package.GetClassName(actor);
+            bool isSwitch = defaults.IsDerivedFrom(package, actor.ClassIndex, "DoorSwitch") ||
+                defaults.IsDerivedFrom(package, actor.ClassIndex, "DoorAccessControl");
+            bool isDoor = !isSwitch && (defaults.IsDerivedFrom(package, actor.ClassIndex, "ShockDoor") ||
+                (className.Contains("Door", StringComparison.OrdinalIgnoreCase) &&
+                 !className.Contains("Buckle", StringComparison.OrdinalIgnoreCase) &&
+                 defaults.IsDerivedFrom(package, actor.ClassIndex, "ReactiveAnimatedMesh")));
+            bool collidable = properties.GetBool("bCollideActors") &&
+                (properties.GetBool("bBlockActors") || properties.GetBool("bBlockPlayers"));
+            output.Add(new(actor, className, ReadCleanName(properties, "Label"), effective, staticMesh, skeletalMesh,
+                position, basisX, basisY, basisZ, size, !properties.GetBool("bHidden"), collidable, isDoor, isSwitch)
+            {
+                SkeletalMaterialReferences = skeletal.Materials,
+                ScriptedSequenceSteps = ReadSteps(effective.GetPropertyOwner("ScriptedSequence") ?? package, properties)
+            });
+        }
+
+        var switches = output.Where(actor => actor.IsSwitch)
+            .SelectMany(actor => new[] { (actor.Actor.Name, Actor: actor), (actor.Label, Actor: actor) })
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Item1))
+            .ToLookup(entry => entry.Item1!, entry => entry.Actor, StringComparer.OrdinalIgnoreCase);
+        if (!output.Any(actor => actor.IsDoor))
+            return output;
+
+        var links = new Dictionary<string, HashSet<ActorPlacementMetadata>>(StringComparer.OrdinalIgnoreCase);
+        var shockLinks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (switches.Count > 0)
+        {
+            scriptGraph ??= ScriptGraphReader.Extract(package);
+            var actions = scriptGraph.Nodes.ToDictionary(action => action.ExportRef);
+            foreach (var script in scriptGraph.Scripts)
+                LinkSwitch(script, actions);
+        }
+
+        for (int i = 0; i < output.Count; i++)
+        {
+            var actor = output[i];
+            if (actor.IsSwitch)
+            {
+                output[i] = actor with { IsShockable = HasElectricDamageReaction(actor) || NotifiesOnShock(actor) };
+                continue;
+            }
+            if (!actor.IsDoor) continue;
+
+            string label = actor.Label ?? actor.Actor.Name;
+            var sources = (links.GetValueOrDefault(label) ?? [])
+                .Concat(links.GetValueOrDefault(actor.Actor.Name) ?? []).Distinct().ToArray();
+            output[i] = actor with
+            {
+                LinkedSwitchLabel = sources.Length == 1 ? sources[0].Label ?? sources[0].Actor.Name : null,
+                IsShockable = HasElectricDamageReaction(actor) || shockLinks.Contains(label) ||
+                    shockLinks.Contains(actor.Actor.Name)
+            };
+        }
+        return output;
+
+        ActorPropertyMetadata WithSceneDefaults(ActorPropertyMetadata effective, int classIndex)
+        {
+            if (!sceneDefaults.TryGetValue(classIndex, out var inherited))
+            {
+                // Keep these scene fields alongside the existing resolver's geometry and collision fields.
+                var fields = new Dictionary<string, (PropertyValue, UnrealPackage)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (bag, owner) in ReadClassDefaultProperties(defaults, new(package, classIndex), classProperties))
+                {
+                    foreach (string field in SceneDefaultFields)
+                    {
+                        if (field == "Label" && ReadCleanName(bag, field) is null) continue;
+                        if (bag.TryGet(field, out var property))
+                            fields.TryAdd(field, (property, owner));
+                    }
+                }
+                sceneDefaults[classIndex] = inherited = fields.Values;
+            }
+
+            Dictionary<(string Name, int Index), UnrealPackage>? owners = null;
+            foreach (var (value, owner) in inherited)
+            {
+                bool hasOverride = value.Name.Equals("Label", StringComparison.OrdinalIgnoreCase)
+                    ? ReadCleanName(effective.Properties, value.Name) is not null
+                    : effective.Properties.Contains(value.Name, value.ArrayIndex);
+                if (hasOverride) continue;
+                effective.Properties.Add(value);
+                owners ??= new(effective.PropertyOwners);
+                owners[(value.Name, value.ArrayIndex)] = owner;
+            }
+            return owners is null ? effective : effective with { PropertyOwners = owners };
+        }
+
+        void LinkSwitch(ExtractedScript script, Dictionary<int, ExtractedActionNode> actions)
+        {
+            if (script.TriggeredByLabel is not { } trigger) return;
+            var sources = switches[trigger].DistinctBy(actor => actor.Actor.Index).Take(2).ToArray();
+            if (sources.Length != 1) return;
+
+            var source = sources[0];
+            bool triggeredByShock = HasElectricDamageReaction(source) ||
+                (script.MessageClass == "MessageReactiveActorAcquiredState" && NotifiesOnShock(source));
+            var pending = new Stack<int>(script.RootActionRefs);
+            var visited = new HashSet<int>();
+            while (pending.TryPop(out int reference))
+            {
+                if (!visited.Add(reference) || !actions.TryGetValue(reference, out var action)) continue;
+                if (action.ClassName is "ActionOpenDoor" or "ActionUnlockDoor" or "ActionLockDoor" or "ActionCloseDoor" &&
+                    action.Properties.TryGetValue("DoorLabel", out var label) && label is string doorLabel)
+                {
+                    if (!links.TryGetValue(doorLabel, out var linkedSwitches))
+                        links[doorLabel] = linkedSwitches = [];
+                    linkedSwitches.Add(source);
+                    if (triggeredByShock) shockLinks.Add(doorLabel);
+                }
+
+                foreach (var children in action.ChildRefArrays.Values)
+                    foreach (int child in children)
+                        pending.Push(child);
+            }
+        }
+
+        bool HasElectricDamageReaction(ActorPlacementMetadata actor)
+        {
+            var effective = actor.EffectiveProperties;
+            var properties = effective.Properties;
+            var owner = effective.GetPropertyOwner("DamagedReactions") ?? package;
+            return properties.GetBool("bShockable") ||
+                (properties.GetStructArray("DamagedReactions") ?? []).Any(reaction =>
+                {
+                    string? name = reaction.GetString("DamageType");
+                    if (reaction.TryGet("DamageType", out var type) &&
+                        type is { Kind: PropertyKind.Object, Value: int reference } && reference != 0)
+                        name = owner.GetObjectName(reference);
+                    return name is not null &&
+                        (name.Contains("Electric", StringComparison.OrdinalIgnoreCase) ||
+                         name.Contains("ElectroBolt", StringComparison.OrdinalIgnoreCase));
+                });
+        }
+
+        bool NotifiesOnShock(ActorPlacementMetadata actor)
+        {
+            var effective = actor.EffectiveProperties;
+            var properties = effective.Properties;
+            var owner = effective.GetPropertyOwner("DamagedReactions") ?? package;
+            if (properties.GetString("DamageResistanceSetName") is not { } set ||
+                !(properties.GetStructArray("DamagedReactions") ?? []).Any(reaction =>
+                    owner.GetObjectName(reaction.GetObjectRef("Reaction")) == "ReactionNotifyScriptingSystem"))
+                return false;
+
+            config ??= ReadPlacementConfig(GetOriginalRoot(package.FilePath));
+            if (config?.GetSection("Weapons.ini", set) is not { } section ||
+                !section.TryGetValue("Resistance", out var values))
+                return false;
+            return values.Any(line => IsEnabledResistance(line, "STIMULUS_Electric")) &&
+                values.Any(line => IsEnabledResistance(line, "STIMULUS_Shocked"));
+        }
+
+        (Vector3? Size, IReadOnlyList<PackageObjectReference> Materials) GetPrimitive(PackageObjectReference? reference)
+        {
+            if (reference is not { } mesh) return (null, []);
+            if (!primitives.TryGetValue(mesh, out var result))
+                primitives[mesh] = result = ReadPrimitiveMetadata(mesh);
+            return result;
+        }
+
+        PackageObjectReference? ResolveMesh(PackageObjectReference reference, string className)
+        {
+            var resolved = defaults.ResolveExport(reference, package);
+            return resolved is { } mesh && mesh.Package.GetClassName(mesh.Index)
+                .Equals(className, StringComparison.OrdinalIgnoreCase) ? mesh : null;
+        }
+    }
+
+    internal static string? ResolveClassLabel(ClassDefaultsReader defaults, PackageObjectReference classReference)
+    {
+        foreach (var (properties, _) in ReadClassDefaultProperties(defaults, classReference))
+            if (ReadCleanName(properties, "Label") is { } label)
+                return label;
+        return null;
+    }
+
+    private static IEnumerable<(PropertyBag Properties, UnrealPackage Owner)> ReadClassDefaultProperties(
+        ClassDefaultsReader defaults, PackageObjectReference reference,
+        Dictionary<PackageObjectReference, PropertyBag?>? cache = null)
+    {
+        var visited = new HashSet<PackageObjectReference>();
+        while (defaults.ResolveExport(reference) is { } source && visited.Add(source) &&
+            source.Package.GetExport(source.Index) is { ClassIndex: 0 } cls)
+        {
+            if (cache is null || !cache.TryGetValue(source, out var properties))
+            {
+                properties = ClassDefaultsReader.ReadDefaults(source.Package, cls);
+                if (cache is not null) cache[source] = properties;
+            }
+            if (properties is not null) yield return (properties, source.Package);
+            reference = new(source.Package, cls.SuperIndex);
+        }
+    }
+
+    private static IEnumerable<int> GetPlacedActorRefs(UnrealPackage package, LevelLink link) =>
+        link.ActorRefs.Where(reference => reference > 0).Concat(package.Exports
+            .Where(export => (export.ObjectFlags & FlagPlacedActor) != 0)
+            .Select(export => export.Index)).Distinct();
+
+    private static string GetOriginalRoot(string mapPath) =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(mapPath)!, "..", ".."));
+
+    private static ConfigIniArchive? ReadPlacementConfig(string originalRoot)
+    {
+        string path = Path.Combine(originalRoot, "Content", "ConfigINI.IBF");
+        return File.Exists(path) ? new ConfigIniArchive(path) : null;
+    }
+
+    private static bool IsEnabledResistance(string line, string stimulus)
+    {
+        string? type = null;
+        float amount = 0, chance = 0;
+        int end = line.IndexOf(')');
+        if (line.Length == 0 || line[0] != '(' || end < 0) return false;
+        foreach (string field in line[1..end].Split(','))
+        {
+            int separator = field.IndexOf('=');
+            if (separator < 0) continue;
+            string key = field[..separator].Trim();
+            string value = field[(separator + 1)..].Trim();
+            if (key.Equals("Type", StringComparison.OrdinalIgnoreCase))
+                type = value;
+            else if (key.Equals("AmountModification", StringComparison.OrdinalIgnoreCase))
+                amount = ParseModifier(value);
+            else if (key.Equals("ChanceModification", StringComparison.OrdinalIgnoreCase))
+                chance = ParseModifier(value);
+        }
+        return string.Equals(type, stimulus, StringComparison.OrdinalIgnoreCase) && amount > 0 && chance > 0;
+
+        static float ParseModifier(string value) => float.TryParse(value, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out float result) && float.IsFinite(result) ? result : 0;
+    }
+
+    private static (Vector3? Size, IReadOnlyList<PackageObjectReference> Materials) ReadPrimitiveMetadata(
+        PackageObjectReference reference)
+    {
+        var (package, index) = reference;
+        if (package.GetExport(index) is not { } export) return (null, []);
+        try
+        {
+            _ = PropertyReader.ReadObjectProperties(package, export, out int nativeOffset);
+            const int primitiveHeaderSize = 25 + 16 + 8;
+            bool skeletal = package.GetClassName(export).Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase);
+            const int maxSkeletalMaterials = 64;
+            int remaining = export.SerialSize - nativeOffset;
+            if (nativeOffset == 0 || remaining < primitiveHeaderSize) return (null, []);
+            int readSize = skeletal ? Math.Min(remaining, primitiveHeaderSize + 5 * (1 + maxSkeletalMaterials)) :
+                primitiveHeaderSize;
+            var reader = new UnrealReader(package.ReadVirtual(export.SerialOffset + nativeOffset, readSize));
+            var cornerA = reader.ReadVector3();
+            var cornerB = reader.ReadVector3();
+            byte boxValid = reader.ReadByte();
+            reader.Skip(16); // Bounding sphere
+            if (reader.ReadInt32() != 4 || reader.ReadInt32() != (skeletal ? 5 : 8)) return (null, []);
+
+            // Some meshes retain opposite corners even when the serialized FBox is marked invalid.
+            var extent = UnrealCoords.ToGodotPoint(Vector3.Abs(cornerB - cornerA));
+            float lengthSquared = extent.LengthSquared();
+            Vector3? size = boxValid <= 1 && lengthSquared > 0 && float.IsFinite(lengthSquared) ? extent : null;
+            if (!skeletal || reader.Remaining == 0) return (size, []);
+
+            int count = reader.ReadCompactIndex();
+            if (count < 0 || count > maxSkeletalMaterials || count > reader.Remaining) return (size, []);
+            var materials = new PackageObjectReference[count];
+            for (int i = 0; i < materials.Length; i++)
+                materials[i] = new(package, reader.ReadCompactIndex());
+            return (size, materials);
+        }
+        catch (InvalidDataException) { return (null, []); }
+    }
+
+    public static BsmLevelData LoadMap(
+        string mapPath,
+        BulkTextureCatalog? originalBulk = null,
+        BulkTextureCatalog? remasteredBulk = null,
+        bool decodeTextures = true)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var pkg = new UnrealPackage(mapPath);
+        var link = BspModelReader.ReadLevelLink(pkg);
+        var bspModel = BspModelReader.ReadBspModel(pkg, link.ModelExportRef);
+
+        var materials = new Dictionary<int, ResolvedMaterial>();
+        var textureSizes = new Dictionary<int, (int W, int H)>();
+        var defaults = CreateClassDefaultsReader(GetOriginalRoot(pkg.FilePath));
+        var externalRefs = new Dictionary<PackageObjectReference, int>();
+        var textureOwners = new Dictionary<int, PackageObjectReference>();
+        var externalMaterials = new Dictionary<UnrealPackage,
+            (Dictionary<int, ResolvedMaterial> Materials, Dictionary<int, (int W, int H)> TextureSizes)>();
+
+        // 1) Walk placed actors cleanly from ULevel's actual actor list + placed flag
+        var staticMeshes = new Dictionary<int, StaticMeshData>();
+        var instances = new List<PlacedMeshInstance>(4096);
+        var lights = new List<LevelLight>(512);
+        var playerStarts = new List<LevelPlayerStart>(8);
+        var walkableNodes = new List<Vector3>(512);
+        var doors = new List<LevelDoor>(64);
+        var interactables = new List<LevelInteractable>(128);
+        var triggerZones = new List<LevelTriggerZone>(128);
+        var soundZones = new List<LevelSoundZone>(64);
+        var enemySpawns = new List<LevelEnemySpawn>(64);
+        var skeletalMeshes = new Dictionary<int, SkeletalMeshData>();
+        var actorsByLabel = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+
+        // Resolve actor defaults and the script graph before collecting scene metadata and mesh materials.
+        var scriptGraph = ScriptGraphReader.Extract(pkg);
+        var placement = ReadPlacementMetadata(pkg, link, defaults, scriptGraph: scriptGraph);
+        var placementByActor = placement.ToDictionary(actor => actor.Actor.Index);
+        var (scriptedNames, scriptedRefs) = FindScriptedActorTargets(scriptGraph);
+
+        // Pre-scan character SkeletalMeshes & first-person weapon StaticMeshes (WP_AI_Wrench / WP_AI_Pistol) in this map
+        var splicerMeshPool = new List<int>();
+        int turretMeshRef = 0, botMeshRef = 0, bigDaddyMeshRef = 0;
+        int? wrenchMeshRef = null, pistolMeshRef = null;
+
+        foreach (var exp in pkg.Exports)
+        {
+            string ecls = pkg.GetClassName(exp);
+            if (ecls.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
+            {
+                string fn = pkg.GetFullName(exp.Index);
+                bool isSplicer = fn.Contains("Agg_", StringComparison.OrdinalIgnoreCase) ||
+                                 fn.Contains("SanderCohen", StringComparison.OrdinalIgnoreCase) ||
+                                 fn.Contains("BabyJane", StringComparison.OrdinalIgnoreCase);
+                bool isTurret = fn.Contains("TurretMachineGun", StringComparison.OrdinalIgnoreCase);
+                bool isBot = fn.Contains("SecurityBot", StringComparison.OrdinalIgnoreCase);
+                bool isBigDaddy = fn.Contains("BigDaddy", StringComparison.OrdinalIgnoreCase) ||
+                                  fn.Contains("Bouncer", StringComparison.OrdinalIgnoreCase) ||
+                                  fn.Contains("Rosie", StringComparison.OrdinalIgnoreCase);
+                if ((isSplicer || isTurret || isBot || isBigDaddy) && LoadSkeletalMesh(new(pkg, exp.Index)) > 0)
+                {
+                    if (isSplicer && !fn.Contains("Corpse", StringComparison.OrdinalIgnoreCase)) splicerMeshPool.Add(exp.Index);
+                    if (isTurret && turretMeshRef == 0) turretMeshRef = exp.Index;
+                    if (isBot && botMeshRef == 0) botMeshRef = exp.Index;
+                    if (isBigDaddy && bigDaddyMeshRef == 0) bigDaddyMeshRef = exp.Index;
+                }
+            }
+            else if (ecls.Equals("StaticMesh", StringComparison.OrdinalIgnoreCase))
+            {
+                if (wrenchMeshRef is null && exp.Name.Equals("WP_AI_Wrench", StringComparison.OrdinalIgnoreCase))
+                    wrenchMeshRef = exp.Index;
+                else if (pistolMeshRef is null && exp.Name.Equals("WP_AI_Pistol", StringComparison.OrdinalIgnoreCase))
+                    pistolMeshRef = exp.Index;
+            }
+        }
+
+        // Ensure Wrench & Pistol StaticMeshes and their materials are loaded for first-person viewmodel
+        foreach (int? wref in new[] { wrenchMeshRef, pistolMeshRef })
+            if (wref is int wr) LoadStaticMesh(new(pkg, wr));
+
+        void RegisterLabel(string? lbl, int exportRef)
+        {
+            if (string.IsNullOrWhiteSpace(lbl)) return;
+            if (!actorsByLabel.TryGetValue(lbl, out var list))
+                actorsByLabel[lbl] = list = new List<int>(2);
+            list.Add(exportRef);
+        }
+
+        var actorSet = GetPlacedActorRefs(pkg, link).ToArray();
+        LevelAtmosphere? atmosphere = null;
+
+        foreach (int actorRef in actorSet)
+        {
+            var exp = pkg.GetExport(actorRef);
+            if (exp is null) continue;
+            placementByActor.TryGetValue(exp.Index, out var actorInfo);
+            RegisterLabel(actorInfo?.Label, exp.Index);
+            string cls = pkg.GetClassName(exp);
+
+            if (cls.Contains("Script", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (cls.Equals("ZoneInfo", StringComparison.OrdinalIgnoreCase))
+            {
+                if (atmosphere is null)
+                {
+                    try
+                    {
+                        var zprops = PropertyReader.ReadObjectProperties(pkg, exp, out _, isActor: true);
+                        var amb = zprops.GetColor("CurrentAmbientColorHigh") ?? zprops.GetColor("NormalPressureAmbientColorHigh");
+                        var fog = zprops.GetColor("DistanceFogColor") ?? zprops.GetColor("NormalDistanceFogColor");
+                        if (amb is not null || fog is not null)
+                        {
+                            atmosphere = new LevelAtmosphere(
+                                amb ?? new UnrealColor(28, 42, 50, 255),
+                                fog ?? new UnrealColor(20, 32, 30, 255),
+                                zprops.GetFloat("MaxFogContribution", 0.016f));
+                        }
+                    }
+                    catch { }
+                }
+                continue;
+            }
+
+            // Skip obvious non-render/non-interactive helper actors for fast map loading
+            if (cls is "Model" or "Polys" or "Brush" or "Level" or "LevelInfo"
+                or "VisualFXProxyReactiveActor" or "BlockingVolume" or "PhysicsVolume")
+                continue;
+
+            PropertyBag props;
+            try
+            {
+                props = PropertyReader.ReadObjectProperties(pkg, exp, out _, isActor: true);
+            }
+            catch
+            {
+                continue;
+            }
+
+            var sceneProps = actorInfo?.EffectiveProperties.Properties ?? props;
+            string? actorLabel = actorInfo is null ? ReadCleanName(props, "Label") : actorInfo.Label;
+            if (actorInfo is null) RegisterLabel(actorLabel, exp.Index);
+            if (!exp.Name.Equals(actorLabel, StringComparison.OrdinalIgnoreCase))
+                RegisterLabel(exp.Name, exp.Index);
+
+            if (cls is "PathNode" or "NavigationPoint")
+            {
+                if (props.GetVector3("Location") is { } nloc)
+                    walkableNodes.Add(UnrealCoords.ToGodotPoint(nloc));
+                continue;
+            }
+
+            if (cls.Equals("PlayerStart", StringComparison.OrdinalIgnoreCase))
+            {
+                var loc = props.GetVector3("Location") ?? Vector3.Zero;
+                playerStarts.Add(new LevelPlayerStart(exp.Index, exp.Name, UnrealCoords.ToGodotPoint(loc), ReadYaw(props))
+                {
+                    Enabled = sceneProps.GetBool("bEnabled", true),
+                    Label = actorLabel,
+                    IsBacktrack = exp.Name.Contains("Backtrack", StringComparison.OrdinalIgnoreCase) ||
+                        actorLabel?.Contains("Backtrack", StringComparison.OrdinalIgnoreCase) == true
+                });
+                continue;
+            }
+
+            if (cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
+                cls.EndsWith("Light", StringComparison.OrdinalIgnoreCase))
+            {
+                var light = TryBuildLight(exp, props);
+                if (light is not null) lights.Add(light);
+                continue;
+            }
+
+            if (cls.Equals("TriggerVolume", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("TriggerRadius", StringComparison.OrdinalIgnoreCase))
+            {
+                var tz = TryBuildTriggerZone(pkg, exp, cls, props, actorLabel);
+                if (tz is not null) triggerZones.Add(tz);
+                continue;
+            }
+
+            if (cls.Equals("SoundMarker", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("AmbientSound", StringComparison.OrdinalIgnoreCase))
+            {
+                if (props.GetVector3("Location") is { } sloc)
+                {
+                    float rad = Math.Clamp(props.GetFloat("CollisionRadius", 600f) * UnrealCoords.UnitToMeters, 4f, 45f);
+                    string? s1 = props.GetString("Schema1") ?? (cls == "AmbientSound" ? props.GetString("Tag") : null);
+                    string? s2 = props.GetString("Schema2");
+                    if (!string.IsNullOrWhiteSpace(s1) || !string.IsNullOrWhiteSpace(s2))
+                        soundZones.Add(new LevelSoundZone(exp.Index, exp.Name, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(sloc), rad, s1, s2));
+                }
+                continue;
+            }
+
+            // Detect placed Door actors (BulkheadDoors, WelcomeDoors, AccordianGateDoor, SlidingStoreDoors, LoadRoomDoor, etc.)
+            if (cls.Contains("Door", StringComparison.OrdinalIgnoreCase) &&
+                !cls.Contains("Switch", StringComparison.OrdinalIgnoreCase) &&
+                !cls.Contains("Buckle", StringComparison.OrdinalIgnoreCase) &&
+                props.GetVector3("Location") is { } dloc)
+            {
+                var drot = props.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
+                var (_, dfwd, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, drot, 1f, Vector3.One, Vector3.Zero);
+                float dyaw = MathF.Atan2(-dfwd.X, -dfwd.Z);
+                float width = Math.Clamp(props.GetFloat("PathCollisionRadius", 85f) * 2f * UnrealCoords.UnitToMeters, 1.4f, 4.2f);
+                float height = Math.Clamp(props.GetFloat("CollisionHeight", 125f) * 2f * UnrealCoords.UnitToMeters, 2.2f, 4.2f);
+                bool locked = props.GetBool("bLocked", false);
+                doors.Add(new LevelDoor(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(dloc), dyaw, width, height, locked));
+            }
+            else if (TryClassifyInteractable(cls) is { } ikind && props.GetVector3("Location") is { } iloc)
+            {
+                var irot = props.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
+                var (_, ifwd, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, irot, 1f, Vector3.One, Vector3.Zero);
+                float iyaw = MathF.Atan2(-ifwd.X, -ifwd.Z);
+                interactables.Add(new LevelInteractable(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, ikind, UnrealCoords.ToGodotPoint(iloc), iyaw));
+            }
+            else if (TryClassifyEnemySpawn(cls) is { } ekind && props.GetVector3("Location") is { } eloc)
+            {
+                var erot = props.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
+                var (_, efwd, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, erot, 1f, Vector3.One, Vector3.Zero);
+                float eyaw = MathF.Atan2(-efwd.X, -efwd.Z);
+                int skelRef = props.GetObjectRef("Mesh", 0);
+                if (skelRef <= 0 || !skeletalMeshes.ContainsKey(skelRef))
+                {
+                    skelRef = ekind switch
+                    {
+                        EnemySpawnKind.Turret => turretMeshRef,
+                        EnemySpawnKind.SecurityBot => botMeshRef,
+                        EnemySpawnKind.BigDaddy => bigDaddyMeshRef != 0 ? bigDaddyMeshRef : (splicerMeshPool.Count > 0 ? splicerMeshPool[0] : 0),
+                        _ => splicerMeshPool.Count > 0 ? splicerMeshPool[enemySpawns.Count % splicerMeshPool.Count] : 0
+                    };
+                }
+                enemySpawns.Add(new LevelEnemySpawn(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, ekind,
+                    UnrealCoords.ToGodotPoint(eloc), eyaw, skelRef)
+                {
+                    IsScriptedActor = !cls.EndsWith("Spawner", StringComparison.OrdinalIgnoreCase) ||
+                        scriptedRefs.Contains(exp.Index) || scriptedNames.Contains(exp.Name) ||
+                        actorLabel is not null && scriptedNames.Contains(actorLabel),
+                    InitiallyHidden = sceneProps.GetBool("bHidden") || sceneProps.GetBool("bStartHidden"),
+                    AttachTag = ReadCleanName(sceneProps, "AttachTag"),
+                    Tag = ReadCleanName(sceneProps, "Tag")
+                });
+            }
+
+            int meshRef = LoadStaticMesh(new(pkg, props.GetObjectRef("StaticMesh")));
+            if (meshRef <= 0) continue;
+            var mesh = staticMeshes[meshRef];
+
+            bool hidden = props.GetBool("bHidden", false);
+            bool blockActors = props.GetBool("bBlockActors", true);
+            bool blockPlayers = props.GetBool("bBlockPlayers", true);
+            bool collideActors = props.GetBool("bCollideActors", true);
+            bool collidable = !mesh.NeverCollide && collideActors && (blockActors || blockPlayers) &&
+                              mesh.Sections.Any(s => s.EnableCollision);
+
+            var locVec = props.GetVector3("Location") ?? Vector3.Zero;
+            var rotVal = props.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
+            float scale = props.GetFloat("DrawScale", 1f);
+            var scale3 = props.GetVector3("DrawScale3D") ?? Vector3.One;
+            var prePivot = props.GetVector3("PrePivot") ?? Vector3.Zero;
+            if (!float.IsFinite(scale) || Math.Abs(scale) < 1e-4f) scale = 1f;
+
+            var (pos, bx, by, bz) = UnrealCoords.ComputeActorTransform(locVec, rotVal, scale, scale3, prePivot);
+            instances.Add(new PlacedMeshInstance(
+                exp.Index, exp.Name, cls, actorLabel, meshRef,
+                pos, bx, by, bz, !hidden, collidable)
+            {
+                AttachTag = ReadCleanName(sceneProps, "AttachTag"),
+                Tag = ReadCleanName(sceneProps, "Tag")
+            });
+        }
+
+        var seenStaticActors = new HashSet<int>();
+        foreach (var inst in instances)
+            seenStaticActors.Add(inst.ActorExportRef);
+
+        // 2) Resolve remaining meshes, including attachments, before decoding their textures.
+        var doorActorRefs = new HashSet<int>(doors.Select(d => d.ActorExportRef));
+        var enemyActorRefs = new HashSet<int>(enemySpawns.Select(e => e.ActorExportRef));
+
+        foreach (var info in placement)
+        {
+            var props = info.EffectiveProperties.Properties;
+            if (info.StaticMesh is { } smRef && smRef.Package == pkg)
+            {
+                int meshRef = LoadStaticMesh(smRef);
+                if (meshRef > 0 && !doorActorRefs.Contains(info.Actor.Index) &&
+                    !enemyActorRefs.Contains(info.Actor.Index) && seenStaticActors.Add(info.Actor.Index))
+                {
+                    var smData = staticMeshes[meshRef];
+                    bool col = !smData.NeverCollide && info.Collidable && smData.Sections.Any(s => s.EnableCollision);
+                    instances.Add(new PlacedMeshInstance(
+                        info.Actor.Index, info.Actor.Name, info.ClassName, info.Label, meshRef,
+                        info.Position, info.BasisX, info.BasisY, info.BasisZ, info.Visible, col)
+                    {
+                        AttachTag = ReadCleanName(props, "AttachTag"),
+                        Tag = ReadCleanName(props, "Tag")
+                    });
+                }
+            }
+
+            if (info.SkeletalMesh is { } skRef && skRef.Package == pkg)
+                LoadSkeletalMesh(skRef);
+        }
+
+        for (int i = 0; i < doors.Count; i++)
+        {
+            var door = doors[i];
+            if (placementByActor.TryGetValue(door.ActorExportRef, out var info) && info.IsDoor)
+                doors[i] = WithDoorMetadata(door, info);
+        }
+
+        // Also register any door discovered via ClassDefaults inheritance (e.g. ShockDoor subclasses whose name didn't contain "Door")
+        foreach (var info in placement)
+        {
+            if (!info.IsDoor || doorActorRefs.Contains(info.Actor.Index)) continue;
+            doorActorRefs.Add(info.Actor.Index);
+            var rot = info.EffectiveProperties.Properties.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
+            var (_, dfwd, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, rot, 1f, Vector3.One, Vector3.Zero);
+            float dyaw = MathF.Atan2(-dfwd.X, -dfwd.Z);
+            float width = info.BoundsSizeMeters is { } bs ? Math.Clamp(MathF.Max(bs.X, bs.Z), 1.0f, 6.0f) : 2.0f;
+            float height = info.BoundsSizeMeters is { } bh ? Math.Clamp(bh.Y, 1.8f, 5.0f) : 2.5f;
+            doors.Add(WithDoorMetadata(new LevelDoor(
+                info.Actor.Index, info.Actor.Name, info.ClassName, info.Label ?? info.Actor.Name,
+                info.Position, dyaw, width, height, info.IsLocked), info));
+        }
+
+        var archetypes = ReadArchetypes().ToLookup(archetype => archetype.Pawn);
+        for (int i = 0; i < enemySpawns.Count; i++)
+        {
+            var spawn = enemySpawns[i];
+            if (!placementByActor.TryGetValue(spawn.ActorExportRef, out var info)) continue;
+            enemySpawns[i] = WithEnemyMetadata(spawn, info);
+        }
+
+        var skeletalPlacements = new List<PlacedSkeletalInstance>();
+        foreach (var info in placement)
+        {
+            if (info.SkeletalMesh is not { } mesh) continue;
+            if (doorActorRefs.Contains(info.Actor.Index) || enemyActorRefs.Contains(info.Actor.Index)) continue;
+            var effective = info.EffectiveProperties;
+            skeletalPlacements.Add(new(info.Actor.Index, info.Actor.Name, info.ClassName, info.Label,
+                mesh.Index, info.Position, info.BasisX, info.BasisY, info.BasisZ, info.Visible, info.Collidable)
+            {
+                MeshReference = mesh,
+                MaterialReferences = info.SkeletalMaterialReferences,
+                AttachTag = ReadCleanName(effective.Properties, "AttachTag"),
+                Tag = ReadCleanName(effective.Properties, "Tag"),
+                Attachments = LoadAttachments(effective),
+                ScriptedSequenceSteps = info.ScriptedSequenceSteps
+            });
+        }
+
+        var aliveVisualSpawns = EffectsCatalogReader.ReadAliveVisualSpawns(pkg, defaults)
+            .Select(binding => binding with
+            {
+                SkeletalMeshRef = LoadSkeletalMesh(binding.SkeletalMeshReference),
+                StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference)
+            }).ToArray();
+
+        // 3) Resolve all BSP materials and build BSP render + collision geometry
+        foreach (var surf in bspModel.Surfaces)
+            if (surf.MaterialRef > 0)
+                MaterialReader.Resolve(pkg, surf.MaterialRef, materials, textureSizes);
+
+        var (bspSurfaces, bspCollision) = BspModelReader.BuildGeometry(bspModel, matRef =>
+        {
+            if (matRef > 0 && materials.TryGetValue(matRef, out var mat))
+                return (mat.SourceWidth, mat.SourceHeight);
+            return (256, 256);
+        });
+
+        // 4) Decode all unique referenced textures directly into DXT/RGBA (Remastered HiRes overlay -> Original Bulk -> Inline)
+        var textures = new Dictionary<int, DecodedTexture>();
+        int remCount = 0, origBulkCount = 0, inlineCount = 0;
+
+        if (decodeTextures)
+        {
+            var texRefs = new HashSet<int>();
+            foreach (var mat in materials.Values)
+            {
+                if (mat.AlbedoTextureRef > 0) texRefs.Add(mat.AlbedoTextureRef);
+                if (mat.NormalTextureRef > 0) texRefs.Add(mat.NormalTextureRef);
+                if (mat.SpecularTextureRef > 0) texRefs.Add(mat.SpecularTextureRef);
+                if (mat.SpecularMaskRef > 0) texRefs.Add(mat.SpecularMaskRef);
+                if (mat.GlossMaskRef > 0) texRefs.Add(mat.GlossMaskRef);
+                if (mat.EmissionTextureRef > 0) texRefs.Add(mat.EmissionTextureRef);
+                if (mat.EmissiveMaskRef > 0) texRefs.Add(mat.EmissiveMaskRef);
+                if (mat.OpacityTextureRef > 0) texRefs.Add(mat.OpacityTextureRef);
+                if (mat.RimTextureRef > 0) texRefs.Add(mat.RimTextureRef);
+            }
+
+            foreach (int tref in texRefs)
+            {
+                var source = textureOwners.GetValueOrDefault(tref, new(pkg, tref));
+                var decoded = TextureReader.TryDecode(source.Package, source.Index, originalBulk, remasteredBulk);
+                if (decoded is null) continue;
+                textures[tref] = source.Package == pkg ? decoded : decoded with { ExportRef = tref };
+                switch (decoded.Origin)
+                {
+                    case TextureDataOrigin.RemasteredBulk: remCount++; break;
+                    case TextureDataOrigin.OriginalBulk: origBulkCount++; break;
+                    case TextureDataOrigin.Inline: inlineCount++; break;
+                }
+            }
+        }
+
+        var markers = BuildMarkers(pkg, defaults, placement);
+        sw.Stop();
+        var stats = new LevelLoadStats(
+            pkg.PackageName,
+            actorSet.Length,
+            staticMeshes.Count,
+            instances.Count,
+            bspSurfaces.Count,
+            bspCollision.Length / 3,
+            lights.Count,
+            materials.Count,
+            textures.Count,
+            remCount,
+            origBulkCount,
+            inlineCount,
+            scriptGraph.Scripts.Count,
+            sw.Elapsed.TotalMilliseconds);
+
+        return new BsmLevelData(
+            pkg.PackageName, pkg.FilePath, pkg,
+            bspSurfaces, bspCollision, staticMeshes, instances, lights, playerStarts, walkableNodes,
+            doors, interactables, triggerZones, soundZones, enemySpawns, skeletalMeshes,
+            wrenchMeshRef, pistolMeshRef, actorsByLabel, scriptGraph,
+            materials, textures, stats)
+        {
+            PlacementMetadata = placement,
+            PlacedSkeletalInstances = skeletalPlacements,
+            AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),
+            MarkersByLabel = markers,
+            Atmosphere = atmosphere
+        };
+
+        LevelDoor WithDoorMetadata(LevelDoor door, ActorPlacementMetadata info)
+        {
+            var metadata = info.EffectiveProperties;
+            return door with
+            {
+                InitiallyLocked = info.IsLocked,
+                StaticMeshRef = LoadStaticMesh(info.StaticMesh),
+                SkeletalMeshRef = LoadSkeletalMesh(info.SkeletalMesh),
+                BasisX = info.BasisX,
+                BasisY = info.BasisY,
+                BasisZ = info.BasisZ,
+                BoundsSizeMeters = info.BoundsSizeMeters,
+                LinkedSwitchLabel = info.LinkedSwitchLabel,
+                IsShockable = info.IsShockable,
+                Attachments = LoadAttachments(metadata),
+                OpenAnimationName = ReadCleanName(metadata.Properties, "OpenAnimationName"),
+                CloseAnimationName = ReadCleanName(metadata.Properties, "CloseAnimationName")
+            };
+        }
+
+        LevelEnemySpawn WithEnemyMetadata(LevelEnemySpawn spawn, ActorPlacementMetadata info)
+        {
+            ActorPropertyMetadata metadata = info.EffectiveProperties;
+            EnemyArchetype? chosenArchetype = null;
+            var mesh = info.SkeletalMesh;
+            int meshRef = LoadSkeletalMesh(mesh);
+            if (meshRef == 0)
+            {
+                var overrideNames = ReadArchetypeOverrides(metadata);
+                foreach (var pawn in ReadSpawnClasses(metadata))
+                {
+                    var pawnMetadata = defaults.ResolveClass(pawn.Package, pawn.Index);
+                    var candidates = archetypes[pawn];
+                    var preferred = overrideNames.SelectMany(name => candidates.Where(candidate =>
+                        candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+                    foreach (var candidate in preferred.Concat(candidates).Distinct())
+                    {
+                        var candidateMesh = defaults.ResolveExport(new(pkg, candidate.Properties.GetObjectRef("Mesh")), pkg);
+                        int candidateRef = LoadSkeletalMesh(candidateMesh);
+                        if (candidateRef == 0) continue;
+                        mesh = candidateMesh;
+                        meshRef = candidateRef;
+                        chosenArchetype = candidate;
+                        break;
+                    }
+
+                    if (meshRef == 0)
+                    {
+                        mesh = defaults.ResolveExport(pawnMetadata.SkeletalMesh, pkg);
+                        meshRef = LoadSkeletalMesh(mesh);
+                    }
+                    if (meshRef > 0)
+                    {
+                        metadata = pawnMetadata;
+                        break;
+                    }
+                }
+            }
+
+            if (meshRef == 0 && spawn.SkeletalMeshRef > 0)
+            {
+                meshRef = spawn.SkeletalMeshRef;
+                mesh = new(pkg, meshRef);
+            }
+
+            string? meshPackage = null;
+            if (mesh is { } source && skeletalMeshes.TryGetValue(meshRef, out var body))
+            {
+                // Multiple variants can share a mesh package while keeping their own Facing materials.
+                string fullName = body.Sections.Select(section => materials.GetValueOrDefault(section.MaterialRef))
+                    .FirstOrDefault(material => material?.ShaderKind == MaterialShaderKind.Facing)?.FullName ??
+                    source.Package.GetFullName(source.Index);
+                int separator = fullName.IndexOf('.');
+                meshPackage = separator > 0 ? fullName[..separator] : source.Package.PackageName;
+            }
+
+            var attachments = LoadAttachments(metadata);
+            if (chosenArchetype is not null)
+                attachments = attachments.Concat(LoadArchetypeAttachments(chosenArchetype.Properties)).Distinct().ToArray();
+
+            return spawn with
+            {
+                SkeletalMeshRef = meshRef,
+                MeshPackageName = meshPackage,
+                Attachments = attachments
+            };
+        }
+
+        IEnumerable<PackageObjectReference> ReadSpawnClasses(ActorPropertyMetadata metadata)
+        {
+            var seen = new HashSet<PackageObjectReference>();
+            foreach (string field in new[] { "InitialAITypes", "GlobalAITypes", "RepopulationAITypes" })
+            {
+                if (!metadata.Properties.TryGet(field, out var property) || property.Kind != PropertyKind.Array ||
+                    metadata.GetPropertyOwner(field) is not { } owner)
+                    continue;
+
+                foreach (int index in ReadCompactReferences(property.RawBytes))
+                {
+                    var resolved = defaults.ResolveExport(new(owner, index), pkg);
+                    if (resolved is { } pawn && pawn.Package.GetExport(pawn.Index) is { ClassIndex: 0 } && seen.Add(pawn))
+                        yield return pawn;
+                }
+            }
+        }
+
+        IEnumerable<EnemyArchetype> ReadArchetypes()
+        {
+            // LoadedAIArchetypes keeps the map's default variants ahead of scripted variants.
+            var archetypeRefs = new List<int>();
+            foreach (var export in pkg.Exports)
+            {
+                if (pkg.GetClassName(export) != "SpawningManager") continue;
+                var manager = TryReadProperties(export);
+                if (manager is not null && manager.TryGet("LoadedAIArchetypes", out var references))
+                    archetypeRefs.AddRange(ReadCompactReferences(references.RawBytes));
+            }
+
+            var exports = pkg.Exports.Where(export => pkg.GetClassName(export) == "AIArchetype");
+            foreach (int index in archetypeRefs.Concat(exports.Select(export => export.Index)).Distinct())
+            {
+                if (pkg.GetExport(index) is not { } export || pkg.GetClassName(export) != "AIArchetype" ||
+                    TryReadProperties(export) is not { } properties)
+                    continue;
+                if (defaults.ResolveExport(new(pkg, properties.GetObjectRef("AIType")), pkg) is { } pawn)
+                    yield return new EnemyArchetype(export.Name, pawn, properties);
+            }
+
+            PropertyBag? TryReadProperties(ExportEntry export)
+            {
+                try { return PropertyReader.ReadObjectProperties(pkg, export, out _); }
+                catch (InvalidDataException) { return null; }
+            }
+        }
+
+        IEnumerable<ActorAttachment> LoadArchetypeAttachments(PropertyBag properties)
+        {
+            for (int slot = 1; slot <= 4; slot++)
+            {
+                if (!properties.TryGet($"AttachmentSlot{slot}", out var property) || property.Kind != PropertyKind.Array)
+                    continue;
+
+                // A slot contains alternatives for one piece of gear. Use its most likely choice for the preview.
+                int classRef = ReadArchetypeAttachment(pkg, property.RawBytes);
+                if (defaults.ResolveExport(new(pkg, classRef), pkg) is not { } attachmentClass) continue;
+                var attachment = defaults.ResolveClass(attachmentClass.Package, attachmentClass.Index);
+                string? socket = ReadCleanName(attachment.Properties, "TargetAttachmentBone");
+                if (socket is null) continue;
+
+                int staticRef = LoadStaticMesh(defaults.ResolveExport(attachment.StaticMesh, pkg));
+                int skeletalRef = LoadSkeletalMesh(defaults.ResolveExport(attachment.SkeletalMesh, pkg));
+                if (staticRef != 0 || skeletalRef != 0)
+                    yield return new ActorAttachment(staticRef, skeletalRef, socket, Vector3.Zero, default);
+            }
+        }
+
+        IReadOnlyList<ActorAttachment> LoadAttachments(ActorPropertyMetadata metadata)
+        {
+            var attachments = new List<ActorAttachment>();
+            AddAttachments("Attachments", "AttachSocket");
+            AddAttachments("AnimatedMeshAttachments", "Socket");
+            return attachments;
+
+            void AddAttachments(string field, string socketField)
+            {
+                if (metadata.Properties.GetStructArray(field) is not { Count: > 0 } entries ||
+                    metadata.GetPropertyOwner(field) is not { } owner)
+                    return;
+
+                foreach (var entry in entries)
+                {
+                    string? socket = ReadCleanName(entry, socketField);
+                    if (socket is null) continue;
+
+                    int assetRef = entry.GetObjectRef("Attachment");
+                    string assetClass = owner.GetClassName(assetRef);
+                    int staticRef = entry.GetObjectRef("StaticMesh", assetClass == "StaticMesh" ? assetRef : 0);
+                    int skeletalRef = entry.GetObjectRef("SkeletalMesh",
+                        entry.GetObjectRef("Mesh", assetClass == "SkeletalMesh" ? assetRef : 0));
+                    staticRef = LoadStaticMesh(defaults.ResolveExport(new(owner, staticRef), pkg));
+                    skeletalRef = LoadSkeletalMesh(defaults.ResolveExport(new(owner, skeletalRef), pkg));
+                    if (staticRef == 0 && skeletalRef == 0) continue;
+
+                    attachments.Add(new ActorAttachment(staticRef, skeletalRef, socket,
+                        UnrealCoords.ToGodotPoint(entry.GetVector3("AttachLocationOffset") ?? Vector3.Zero),
+                        entry.GetRotator("AttachRotationOffset") ?? default));
+                }
+            }
+        }
+
+        int LoadStaticMesh(PackageObjectReference? source)
+        {
+            if (source is not { Index: > 0 } mesh) return 0;
+            int id = LevelRef(mesh);
+            if (staticMeshes.ContainsKey(id)) return id;
+            if (StaticMeshReader.TryRead(mesh.Package, mesh.Index) is not { } parsed) return 0;
+            staticMeshes[id] = parsed with
+            {
+                ExportRef = id,
+                Sections = parsed.Sections.Select(section => section with
+                    { MaterialRef = LoadMeshMaterial(mesh.Package, section.MaterialRef) }).ToArray()
+            };
+            return id;
+        }
+
+        int LoadSkeletalMesh(PackageObjectReference? source)
+        {
+            if (source is not { Index: > 0 } mesh) return 0;
+            int id = LevelRef(mesh);
+            if (skeletalMeshes.ContainsKey(id)) return id;
+            if (SkeletalMeshReader.TryRead(mesh.Package, mesh.Index) is not { } parsed) return 0;
+            skeletalMeshes[id] = parsed with
+            {
+                ExportRef = id,
+                Sections = parsed.Sections.Select(section => section with
+                    { MaterialRef = LoadMeshMaterial(mesh.Package, section.MaterialRef) }).ToArray()
+            };
+            return id;
+        }
+
+        int LoadMeshMaterial(UnrealPackage owner, int index)
+        {
+            if (defaults.ResolveExport(new(owner, index), pkg) is not { } source)
+                return owner == pkg ? index : 0;
+            int id = LevelRef(source);
+            if (materials.ContainsKey(id)) return id;
+            if (source.Package == pkg)
+            {
+                MaterialReader.Resolve(pkg, source.Index, materials, textureSizes);
+                return id;
+            }
+
+            // Keep the material reader's caches in their native package index space.
+            if (!externalMaterials.TryGetValue(source.Package, out var cache))
+                externalMaterials[source.Package] = cache = (new(), new());
+            var material = MaterialReader.Resolve(source.Package, source.Index, cache.Materials, cache.TextureSizes);
+            materials[id] = material with
+            {
+                ExportRef = id,
+                AlbedoTextureRef = MapTexture(material.AlbedoTextureRef),
+                NormalTextureRef = MapTexture(material.NormalTextureRef),
+                SpecularTextureRef = MapTexture(material.SpecularTextureRef),
+                SpecularMaskRef = MapTexture(material.SpecularMaskRef),
+                GlossMaskRef = MapTexture(material.GlossMaskRef),
+                EmissionTextureRef = MapTexture(material.EmissionTextureRef),
+                EmissiveMaskRef = MapTexture(material.EmissiveMaskRef),
+                OpacityTextureRef = MapTexture(material.OpacityTextureRef),
+                RimTextureRef = MapTexture(material.RimTextureRef)
+            };
+            return id;
+
+            int MapTexture(int textureRef)
+            {
+                if (textureRef <= 0) return 0;
+                var texture = new PackageObjectReference(source.Package, textureRef);
+                int textureId = LevelRef(texture);
+                textureOwners.TryAdd(textureId, texture);
+                return textureId;
+            }
+        }
+
+        // Additional package exports get level-only keys beyond the map's own export range.
+        int LevelRef(PackageObjectReference source)
+        {
+            if (source.Package == pkg) return source.Index;
+            if (!externalRefs.TryGetValue(source, out int id))
+                externalRefs[source] = id = pkg.Exports.Count + externalRefs.Count + 1;
+            return id;
+        }
+    }
+
+    private static float ReadYaw(PropertyBag properties)
+    {
+        var (_, forward, _, _) = UnrealCoords.ComputeActorTransform(
+            Vector3.Zero, properties.GetRotator("Rotation") ?? default, 1f, Vector3.One, Vector3.Zero);
+        return MathF.Atan2(-forward.X, -forward.Z);
+    }
+
+    private static (HashSet<string> Names, HashSet<int> References) FindScriptedActorTargets(ScriptGraphData graph)
+    {
+        string[] targetFields =
+        [
+            "TargetLabel", "ActorLabel", "Target", "Actor", "Object", "Label", "TargetActor",
+            "ActorRef", "TargetActorRef", "SequenceActor"
+        ];
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var references = new HashSet<int>();
+        foreach (var node in graph.Nodes)
+        {
+            if (node.ClassName is not ("ActionPlayAnimation" or "ActionControlScriptedSequence")) continue;
+            foreach (string field in targetFields)
+            {
+                var value = node.Properties.GetValueOrDefault(field);
+                if (value is string name) names.Add(name.Trim());
+                if (value is int reference && reference > 0) references.Add(reference);
+            }
+        }
+        return (names, references);
+    }
+
+    private static IReadOnlyDictionary<string, LevelActorMarker> BuildMarkers(
+        UnrealPackage package, ClassDefaultsReader defaults, IReadOnlyList<ActorPlacementMetadata> placement)
+    {
+        var labels = new Dictionary<string, LevelActorMarker>(StringComparer.OrdinalIgnoreCase);
+        var names = new Dictionary<string, LevelActorMarker>(StringComparer.OrdinalIgnoreCase);
+        foreach (var actor in placement)
+        {
+            var props = actor.EffectiveProperties.Properties;
+            string? label = actor.Label;
+            if (label is null && actor.ClassName is not ("Marker" or "PathNode" or "NavigationPoint") &&
+                !actor.ClassName.EndsWith("Spawner", StringComparison.OrdinalIgnoreCase) &&
+                !defaults.IsDerivedFrom(package, actor.Actor.ClassIndex, "Marker") &&
+                !defaults.IsDerivedFrom(package, actor.Actor.ClassIndex, "NavigationPoint"))
+                continue;
+
+            string name = actor.Actor.Name;
+            var marker = new LevelActorMarker(actor.Actor.Index, name, actor.ClassName, label ?? name,
+                UnrealCoords.ToGodotPoint(props.GetVector3("Location") ?? Vector3.Zero), ReadYaw(props),
+                ReadCleanName(props, "AttachTag"), ReadCleanName(props, "Tag"));
+            names.TryAdd(name, marker);
+            // Keep the first duplicate label, preferring a marker with an authored attachment.
+            if (label is not null && (!labels.TryGetValue(label, out var existing) ||
+                existing.AttachTag is null && marker.AttachTag is not null))
+                labels[label] = marker;
+        }
+
+        foreach (var (name, marker) in names)
+            labels.TryAdd(name, marker);
+        return new System.Collections.ObjectModel.ReadOnlyDictionary<string, LevelActorMarker>(labels);
+    }
+
+    private static int[] ReadCompactReferences(byte[] bytes)
+    {
+        try
+        {
+            var reader = new UnrealReader(bytes);
+            int count = reader.ReadCompactIndex();
+            if (count < 0 || count > reader.Remaining) return [];
+            var references = new int[count];
+            for (int i = 0; i < count; i++) references[i] = reader.ReadCompactIndex();
+            return reader.Remaining == 0 ? references : [];
+        }
+        catch (InvalidDataException) { return []; }
+    }
+
+    private static string[] ReadArchetypeOverrides(ActorPropertyMetadata metadata)
+    {
+        const string field = "OverriddenAIArchetypeNames";
+        if (!metadata.Properties.TryGet(field, out var property) || property.Kind != PropertyKind.Array ||
+            metadata.GetPropertyOwner(field) is not { } owner)
+            return [];
+
+        try
+        {
+            var reader = new UnrealReader(property.RawBytes);
+            int count = reader.ReadCompactIndex();
+            if (count < 0 || count > reader.Remaining / 5) return [];
+            var names = new string[count];
+            for (int i = 0; i < count; i++) names[i] = reader.ReadFName(owner.Names);
+            return reader.Remaining == 0 ? names : [];
+        }
+        catch (InvalidDataException) { return []; }
+    }
+
+    private static int ReadArchetypeAttachment(UnrealPackage package, byte[] bytes)
+    {
+        try
+        {
+            var reader = new UnrealReader(bytes);
+            int count = reader.ReadCompactIndex();
+            if (count < 0 || count > reader.Remaining / 5) return 0;
+            int bestClass = 0;
+            float bestChance = 0f;
+            for (int i = 0; i < count; i++)
+            {
+                var entry = PropertyReader.ReadTaggedProperties(package, ref reader);
+                float chance = entry.GetFloat("Chance");
+                if (!float.IsFinite(chance) || chance <= bestChance) continue;
+                bestChance = chance;
+                bestClass = entry.GetObjectRef("AIAttachmentClass");
+            }
+            return reader.Remaining == 0 ? bestClass : 0;
+        }
+        catch (InvalidDataException) { return 0; }
+    }
+
+    private static EnemySpawnKind? TryClassifyEnemySpawn(string cls)
+    {
+        if (cls.Equals("AggressorSpawner", StringComparison.OrdinalIgnoreCase) ||
+            cls.Contains("BabyJaneCrawler", StringComparison.OrdinalIgnoreCase))
+            return EnemySpawnKind.Splicer;
+        if (cls.Equals("TurretSpawner", StringComparison.OrdinalIgnoreCase) ||
+            cls.Equals("TennisTurret", StringComparison.OrdinalIgnoreCase))
+            return EnemySpawnKind.Turret;
+        if (cls.Equals("SecurityBotSpawner", StringComparison.OrdinalIgnoreCase))
+            return EnemySpawnKind.SecurityBot;
+        if (cls.Equals("ProtectorSpawner", StringComparison.OrdinalIgnoreCase) ||
+            cls.Contains("Bouncer", StringComparison.OrdinalIgnoreCase))
+            return EnemySpawnKind.BigDaddy;
+        return null;
+    }
+
+    private static InteractableKind? TryClassifyInteractable(string cls)
+    {
+        if (cls.Contains("DoorSwitch", StringComparison.OrdinalIgnoreCase) ||
+            cls.Contains("Button", StringComparison.OrdinalIgnoreCase) ||
+            cls.Contains("Switch", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.Switch;
+        if (cls.Contains("LogPickup", StringComparison.OrdinalIgnoreCase) ||
+            cls.Contains("AudioDiary", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.AudioDiary;
+        if (cls.Contains("MedHypo", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.MedKit;
+        if (cls.Contains("EVEHypo", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.EveHypo;
+        if (cls.Contains("AdamPickup", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.Adam;
+        if (cls.Contains("Vending", StringComparison.OrdinalIgnoreCase) ||
+            cls.Contains("HealthStation", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.VendingOrStation;
+        if (cls.EndsWith("Pickup", StringComparison.OrdinalIgnoreCase))
+        {
+            if (cls.Contains("Ammo", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Money", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Dollar", StringComparison.OrdinalIgnoreCase))
+                return InteractableKind.AmmoOrCash;
+            return InteractableKind.FoodOrDrink;
+        }
+        return null;
+    }
+
+    private static LevelTriggerZone? TryBuildTriggerZone(
+        UnrealPackage pkg, ExportEntry exp, string cls, PropertyBag props, string? label)
+    {
+        var loc = props.GetVector3("Location") ?? Vector3.Zero;
+        bool onlyOnce = props.GetBool("TriggerOnlyOnce", false);
+        string effectiveLabel = string.IsNullOrWhiteSpace(label) ? exp.Name : label;
+
+        if (cls.Equals("TriggerRadius", StringComparison.OrdinalIgnoreCase))
+        {
+            float rad = Math.Clamp(props.GetFloat("CollisionRadius", 220f) * UnrealCoords.UnitToMeters, 0.8f, 30f);
+            return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce,
+                UnrealCoords.ToGodotPoint(loc), new Vector3(rad, rad, rad), rad);
+        }
+
+        int brushRef = props.GetObjectRef("Brush", 0);
+        if (brushRef > 0)
+        {
+            try
+            {
+                var model = BspModelReader.ReadBspModel(pkg, brushRef);
+                if (model.Points.Length > 0)
+                {
+                    var prePivot = props.GetVector3("PrePivot") ?? Vector3.Zero;
+                    var min = new Vector3(float.PositiveInfinity);
+                    var max = new Vector3(float.NegativeInfinity);
+                    foreach (var pt in model.Points)
+                    {
+                        var g = UnrealCoords.ToGodotPoint(pt + loc - prePivot);
+                        min = Vector3.Min(min, g);
+                        max = Vector3.Max(max, g);
+                    }
+                    var center = (min + max) * 0.5f;
+                    var half = Vector3.Max((max - min) * 0.5f, new Vector3(0.4f, 0.4f, 0.4f));
+                    if (float.IsFinite(center.X) && half.X < 150f && half.Y < 150f && half.Z < 150f)
+                        return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce, center, half, 0f);
+                }
+            }
+            catch { }
+        }
+
+        // Fallback box around Location
+        float cr = Math.Clamp(props.GetFloat("CollisionRadius", 180f) * UnrealCoords.UnitToMeters, 1.0f, 20f);
+        float ch = Math.Clamp(props.GetFloat("CollisionHeight", 160f) * UnrealCoords.UnitToMeters, 1.0f, 15f);
+        return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce,
+            UnrealCoords.ToGodotPoint(loc), new Vector3(cr, ch, cr), 0f);
+    }
+
+    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props)
+    {
+        int lightType = props.GetInt("LightType", 1); // LT_Steady = 1 (keep LT_None = 0 so scripts can turn them on!)
+        float brightness = props.GetFloat("LightBrightness", 1.0f);
+        float radiusUu = props.GetFloat("LightRadius", 512f);
+        if (!float.IsFinite(brightness) || brightness < 0f || !float.IsFinite(radiusUu) || radiusUu <= 1f)
+            return null;
+        if (lightType != 0 && brightness <= 0.01f)
+            return null;
+
+        var loc = props.GetVector3("Location") ?? Vector3.Zero;
+        var rot = props.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
+        var color = props.GetColor("LightColor") ?? new UnrealColor(255, 255, 255, 255);
+        int effect = props.GetInt("LightEffect", 0);
+        int coneByte = props.GetInt("LightCone", 128);
+        byte period = (byte)Math.Clamp(props.GetInt("LightPeriod", 32), 0, 255);
+        byte phase = (byte)Math.Clamp(props.GetInt("LightPhase", 0), 0, 255);
+        bool castShadows = props.GetBool("bCastsShadowMapShadows", false) ||
+                           props.GetBool("bCastShadows", false) ||
+                           props.GetBool("bCastDynamicShadows", false) ||
+                           props.GetBool("bCastStaticShadow", false);
+
+        var kind = effect switch
+        {
+            2 => LevelLightKind.Spot,
+            1 or 3 => LevelLightKind.Directional,
+            _ => LevelLightKind.Omni
+        };
+
+        var (_, bx, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, rot, 1f, Vector3.One, Vector3.Zero);
+        var dir = bx.LengthSquared() > 1e-6f ? Vector3.Normalize(bx) : -Vector3.UnitZ;
+        float rangeMeters = Math.Clamp(radiusUu * UnrealCoords.UnitToMeters, 0.5f, 45f);
+        float coneDeg = Math.Clamp(coneByte / 255f * 90f, 10f, 80f);
+
+        return new LevelLight(
+            exp.Index, exp.Name, kind, UnrealCoords.ToGodotPoint(loc), dir,
+            color, brightness, rangeMeters, coneDeg, castShadows)
+        {
+            LightType = (byte)Math.Clamp(lightType, 0, 255),
+            LightPeriod = period,
+            LightPhase = phase
+        };
+    }
+
+    /// <summary>Counts action, reaction and message classes across the discovered campaign maps.</summary>
+    public static CampaignActionSummary ScanCampaignActions(string originalRoot)
+    {
+        var maps = DiscoverCampaignMaps(originalRoot);
+        var actionCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var reactionCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var messageCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int totalScripts = 0, totalActions = 0;
+
+        foreach (string mapFile in maps)
+        {
+            string fullPath = Path.Combine(originalRoot, "Content", "Maps", mapFile);
+            var pkg = new UnrealPackage(fullPath);
+            foreach (var exp in pkg.Exports)
+            {
+                string cls = pkg.GetClassName(exp);
+                if (cls.StartsWith("Action", StringComparison.OrdinalIgnoreCase))
+                {
+                    actionCounts[cls] = actionCounts.GetValueOrDefault(cls) + 1;
+                    totalActions++;
+                }
+                else if (cls.StartsWith("Reaction", StringComparison.OrdinalIgnoreCase))
+                {
+                    reactionCounts[cls] = reactionCounts.GetValueOrDefault(cls) + 1;
+                }
+                else if (cls.StartsWith("Message", StringComparison.OrdinalIgnoreCase))
+                {
+                    messageCounts[cls] = messageCounts.GetValueOrDefault(cls) + 1;
+                }
+                else if (cls.Equals("Script", StringComparison.OrdinalIgnoreCase) ||
+                         cls.EndsWith("Script", StringComparison.OrdinalIgnoreCase))
+                {
+                    totalScripts++;
+                }
+            }
+        }
+
+        return new CampaignActionSummary(maps.Count, totalScripts, totalActions, actionCounts, reactionCounts, messageCounts);
+    }
+}

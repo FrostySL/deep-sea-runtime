@@ -1,0 +1,629 @@
+using System.Buffers.Binary;
+using DeepSea.Core;
+using DeepSea.Packages;
+using Godot;
+
+namespace DeepSea.Game;
+
+/// <summary>
+/// Plays authentic BioShock 1 music, room ambience, Audio Diaries, and streamed voices from FSB3,
+/// PLUS native UE 141/56 embedded MP3/WAV (incl. MS-ADPCM -> PCM16) voices &amp; map SFX from
+/// *.bsm and *_int.bsm via EmbeddedSoundIndex, plus crisp procedural combat/UI SFX.
+/// </summary>
+public partial class AudioManager : Node
+{
+    private FsbAudioCatalog? _catalog;
+    private EmbeddedSoundIndex? _embeddedSounds;
+    private AudioStreamPlayer _musicPlayer = null!;
+    private AudioStreamPlayer _ambientPlayer = null!;
+    private AudioStreamPlayer _voicePlayer = null!;
+    private AudioStreamPlayer _sfxPlayer = null!;
+    private readonly AudioStreamPlayer[] _worldSfxPlayers = new AudioStreamPlayer[4];
+    private int _worldSfxCursor;
+
+    private readonly Dictionary<string, AudioStreamWav> _decodedCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AudioStream> _embeddedStreamCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AudioStreamWav> _sfxBank = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<long, AudioStreamPlayer> _activeWorldSounds = new();
+
+    private IReadOnlyList<FsbSampleInfo> _chapterMusic = Array.Empty<FsbSampleInfo>();
+    private IReadOnlyList<FsbSampleInfo> _chapterDiaries = Array.Empty<FsbSampleInfo>();
+    private IReadOnlyList<FsbSampleInfo> _splicerAlert = Array.Empty<FsbSampleInfo>();
+    private IReadOnlyList<FsbSampleInfo> _splicerDeath = Array.Empty<FsbSampleInfo>();
+    private IReadOnlyList<FsbSampleInfo> _splicerShock = Array.Empty<FsbSampleInfo>();
+    private readonly Random _rng = new();
+    private int _musicIndex;
+    private int _diaryIndex;
+    private string _currentChapter = "1";
+    private string _currentAmbientKey = "";
+    private string _currentMusicKey = "";
+    private bool _muted;
+    private readonly List<Task> _pendingDecodes = new();
+    private bool _exiting;
+
+    public string CurrentMusicName { get; private set; } = "None";
+    public string CurrentAmbientName { get; private set; } = "None";
+    public string CurrentVoiceName { get; private set; } = "";
+    public bool IsMuted => _muted;
+
+    public override void _Ready()
+    {
+        _musicPlayer = new AudioStreamPlayer { Name = "MusicPlayer", VolumeDb = -10.5f };
+        _ambientPlayer = new AudioStreamPlayer { Name = "AmbientPlayer", VolumeDb = -11.5f };
+        _voicePlayer = new AudioStreamPlayer { Name = "VoicePlayer", VolumeDb = -3.0f };
+        _sfxPlayer = new AudioStreamPlayer { Name = "SfxPlayer", VolumeDb = -5.0f };
+        AddChild(_musicPlayer);
+        AddChild(_ambientPlayer);
+        AddChild(_voicePlayer);
+        AddChild(_sfxPlayer);
+        for (int i = 0; i < _worldSfxPlayers.Length; i++)
+        {
+            _worldSfxPlayers[i] = new AudioStreamPlayer { Name = $"WorldSfxPlayer{i}", VolumeDb = -4.0f };
+            AddChild(_worldSfxPlayers[i]);
+        }
+
+        _musicPlayer.Finished += OnMusicFinished;
+        _ambientPlayer.Finished += () => { if (!_exiting && !_muted && _ambientPlayer.Stream is not null) _ambientPlayer.Play(); };
+        _voicePlayer.Finished += () => CurrentVoiceName = "";
+
+        BuildProceduralSfx();
+    }
+
+    public Task StopPlaybackAsync()
+    {
+        StopPlayers();
+        return Task.WhenAll(_pendingDecodes);
+    }
+
+    private void StopPlayers()
+    {
+        if (_exiting) return;
+        _exiting = true;
+        foreach (var child in GetChildren())
+        {
+            if (child is not AudioStreamPlayer player) continue;
+            player.Stop();
+            player.Stream = null;
+        }
+        _activeWorldSounds.Clear();
+    }
+
+    public override void _ExitTree()
+    {
+        StopPlayers();
+        foreach (var s in _decodedCache.Values) s.Dispose();
+        _decodedCache.Clear();
+        foreach (var s in _embeddedStreamCache.Values) s.Dispose();
+        _embeddedStreamCache.Clear();
+        foreach (var s in _sfxBank.Values) s.Dispose();
+        _sfxBank.Clear();
+    }
+
+    public void Initialize(string originalRoot)
+    {
+        string soundsDir = Path.Combine(originalRoot, "Content", "Sounds_Windows");
+        if (Directory.Exists(soundsDir))
+        {
+            _catalog = new FsbAudioCatalog(soundsDir);
+            _splicerAlert = _catalog.GetSplicerVoices("cry");
+            _splicerDeath = _catalog.GetSplicerVoices("death");
+            _splicerShock = _catalog.GetSplicerVoices("shock");
+            if (_splicerShock.Count == 0) _splicerShock = _catalog.GetSplicerVoices("pain");
+            if (_splicerShock.Count == 0) _splicerShock = _splicerAlert;
+            GD.Print($"[Deep Sea Runtime] FSB3 Audio indexed: {_catalog.BankCount} banks, {_catalog.Samples.Count} tracks (Splicer VO: alert={_splicerAlert.Count}, death={_splicerDeath.Count}).");
+        }
+    }
+
+    public void PlaySplicerVoice(string mood)
+    {
+        if (_muted) return;
+        var list = mood switch
+        {
+            "death" => _splicerDeath,
+            "shock" => _splicerShock,
+            _ => _splicerAlert
+        };
+        if (list.Count == 0) return;
+        var pick = list[_rng.Next(list.Count)];
+        PlayVoiceSample(pick);
+    }
+
+    public void OnMapLoaded(string mapName, UnrealPackage? mapPackage = null, string? localizedMapPath = null)
+    {
+        _currentChapter = mapName.Length > 0 && char.IsDigit(mapName[0]) ? mapName[0].ToString() : "1";
+        _currentAmbientKey = "";
+        _currentMusicKey = "";
+        _musicIndex = 0;
+        _diaryIndex = 0;
+        _embeddedStreamCache.Clear();
+        _activeWorldSounds.Clear();
+        foreach (var wp in _worldSfxPlayers) wp.Stop();
+
+        _embeddedSounds = new EmbeddedSoundIndex();
+        if (!string.IsNullOrWhiteSpace(localizedMapPath) && File.Exists(localizedMapPath))
+            _embeddedSounds.AddPackageFile(localizedMapPath, isLocalizedVoice: true);
+        if (mapPackage is not null)
+            _embeddedSounds.AddPackage(mapPackage, isLocalizedVoice: false);
+
+        if (_catalog is null) return;
+        _chapterMusic = _catalog.GetTracksForChapter(_currentChapter, music: true);
+        _chapterDiaries = _catalog.GetAudioDiariesForChapter(_currentChapter);
+
+        var ambList = _catalog.GetTracksForChapter(_currentChapter, music: false);
+        if (ambList.Count > 0)
+            PlayAmbientSample(ambList[0]);
+        if (_chapterMusic.Count > 0)
+            PlayMusicSample(_chapterMusic[0]);
+    }
+
+    public bool TryPlayWorldSound(SoundEffectRequest request)
+    {
+        if (_muted || _exiting) return false;
+        var candidates = new List<string>(request.CandidateSoundNames.Count + 2);
+        candidates.AddRange(request.CandidateSoundNames);
+        if (!string.IsNullOrWhiteSpace(request.SpecName)) candidates.Add(request.SpecName);
+        if (!string.IsNullOrWhiteSpace(request.Tag)) candidates.Add(request.Tag);
+
+        float volumeDb = request.Volume > 0.01f
+            ? Mathf.LinearToDb(Math.Clamp(request.Volume, 0.05f, 1.0f)) - (request.IsVoiceOrSpeech ? 1.5f : 3.5f)
+            : -4.0f;
+
+        // 1) Try native UE 141/56 embedded MP3/WAV from *_int.bsm & *.bsm first (instant, zero transcoding for MP3!)
+        if (_embeddedSounds is not null)
+        {
+            foreach (string key in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(key)) continue;
+                if (TryResolveEmbeddedStream(key, request.Looping, out var stream, out string displayName))
+                {
+                    var player = request.IsVoiceOrSpeech ? _voicePlayer : NextWorldSfxPlayer();
+                    player.Stream = stream;
+                    player.VolumeDb = volumeDb;
+                    player.Play();
+                    if (request.IsVoiceOrSpeech) CurrentVoiceName = displayName;
+                    if (request.RequestId > 0) _activeWorldSounds[request.RequestId] = player;
+                    return true;
+                }
+            }
+        }
+
+        // Search the current chapter's FSB3 banks for streamed voices and ambient loops.
+        if (_catalog is not null)
+        {
+            string bankHint = $"streams_{_currentChapter}";
+            foreach (string key in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(key)) continue;
+                var match = _catalog.FindMatch(key, bankHint);
+                if (match is null) continue;
+                var player = request.IsVoiceOrSpeech ? _voicePlayer : NextWorldSfxPlayer();
+                player.VolumeDb = volumeDb;
+                if (request.IsVoiceOrSpeech) CurrentVoiceName = FsbAudioCatalog.NormalizeSampleKey(match.SampleName);
+                if (request.RequestId > 0) _activeWorldSounds[request.RequestId] = player;
+                DecodeAndPlayAsync(match, player, loop: request.Looping, maxSeconds: 60);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public void StopWorldSound(SoundEffectRequest request)
+    {
+        if (request.RequestId > 0 && _activeWorldSounds.Remove(request.RequestId, out var player))
+        {
+            player.Stop();
+            return;
+        }
+        if (request.IsVoiceOrSpeech)
+        {
+            _voicePlayer.Stop();
+            CurrentVoiceName = "";
+        }
+    }
+
+    private AudioStreamPlayer NextWorldSfxPlayer()
+    {
+        var p = _worldSfxPlayers[_worldSfxCursor % _worldSfxPlayers.Length];
+        _worldSfxCursor++;
+        return p;
+    }
+
+    private bool TryResolveEmbeddedStream(string key, bool looping, out AudioStream stream, out string displayName)
+    {
+        string cacheKey = $"{key}|{(looping ? 1 : 0)}";
+        if (_embeddedStreamCache.TryGetValue(cacheKey, out var cached))
+        {
+            stream = cached;
+            displayName = LocalizationReader.MakeReadable(key);
+            return true;
+        }
+
+        if (_embeddedSounds is not null && _embeddedSounds.TryLoad(key, out var decoded) && decoded is not null)
+        {
+            AudioStream? built = BuildGodotStream(decoded, looping);
+            if (built is not null)
+            {
+                if (_embeddedStreamCache.Count > 48) _embeddedStreamCache.Clear();
+                _embeddedStreamCache[cacheKey] = built;
+                stream = built;
+                displayName = LocalizationReader.MakeReadable(decoded.Name);
+                return true;
+            }
+        }
+
+        stream = null!;
+        displayName = "";
+        return false;
+    }
+
+    private static AudioStream? BuildGodotStream(DecodedEmbeddedSound sound, bool looping)
+    {
+        switch (sound.Format)
+        {
+            case EmbeddedAudioFormat.Mp3:
+                return new AudioStreamMP3 { Data = sound.AudioBytes, Loop = looping };
+
+            case EmbeddedAudioFormat.Ogg:
+                try
+                {
+                    var ogg = AudioStreamOggVorbis.LoadFromBuffer(sound.AudioBytes);
+                    if (ogg is not null) ogg.Loop = looping;
+                    return ogg;
+                }
+                catch { return null; }
+
+            case EmbeddedAudioFormat.Wav:
+                return BuildGodotWavStream(sound.AudioBytes, looping);
+
+            default:
+                return null;
+        }
+    }
+
+    private static AudioStreamWav? BuildGodotWavStream(byte[] wavBytes, bool looping)
+    {
+        if (wavBytes.Length < 44 || wavBytes[0] != 'R' || wavBytes[1] != 'I' || wavBytes[2] != 'F' || wavBytes[3] != 'F')
+            return null;
+
+        int pos = 12;
+        ushort formatTag = 0, channels = 0, blockAlign = 0, bitsPerSample = 0;
+        int sampleRate = 0;
+        int fmtOffset = -1, fmtSize = 0;
+        int dataOffset = -1, dataSize = 0;
+
+        while (pos + 8 <= wavBytes.Length)
+        {
+            uint chunkId = BinaryPrimitives.ReadUInt32LittleEndian(wavBytes.AsSpan(pos, 4));
+            int size = BinaryPrimitives.ReadInt32LittleEndian(wavBytes.AsSpan(pos + 4, 4));
+            if (size < 0 || pos + 8 + size > wavBytes.Length) break;
+
+            if (chunkId == 0x20746D66 && size >= 16) // "fmt "
+            {
+                fmtOffset = pos + 8;
+                fmtSize = size;
+                formatTag = BinaryPrimitives.ReadUInt16LittleEndian(wavBytes.AsSpan(fmtOffset, 2));
+                channels = BinaryPrimitives.ReadUInt16LittleEndian(wavBytes.AsSpan(fmtOffset + 2, 2));
+                sampleRate = BinaryPrimitives.ReadInt32LittleEndian(wavBytes.AsSpan(fmtOffset + 4, 4));
+                blockAlign = BinaryPrimitives.ReadUInt16LittleEndian(wavBytes.AsSpan(fmtOffset + 12, 2));
+                bitsPerSample = BinaryPrimitives.ReadUInt16LittleEndian(wavBytes.AsSpan(fmtOffset + 14, 2));
+            }
+            else if (chunkId == 0x61746164) // "data"
+            {
+                dataOffset = pos + 8;
+                dataSize = size;
+            }
+            pos += 8 + size + (size & 1);
+        }
+
+        if (dataOffset < 0 || dataSize <= 0 || channels is < 1 or > 2 || sampleRate <= 0)
+            return null;
+
+        if (formatTag == 1 && bitsPerSample is 8 or 16)
+        {
+            var pcm = new byte[dataSize];
+            Buffer.BlockCopy(wavBytes, dataOffset, pcm, 0, dataSize);
+            return new AudioStreamWav
+            {
+                Format = bitsPerSample == 8 ? AudioStreamWav.FormatEnum.Format8Bits : AudioStreamWav.FormatEnum.Format16Bits,
+                MixRate = sampleRate,
+                Stereo = channels == 2,
+                Data = pcm,
+                LoopMode = looping ? AudioStreamWav.LoopModeEnum.Forward : AudioStreamWav.LoopModeEnum.Disabled,
+                LoopEnd = pcm.Length / (channels * (bitsPerSample / 8))
+            };
+        }
+
+        if (formatTag == 2 && fmtOffset >= 0 && fmtSize >= 20 && blockAlign > 0) // Microsoft ADPCM -> PCM16
+        {
+            var pcm16 = DecodeMsAdpcmToPcm16(wavBytes.AsSpan(fmtOffset, fmtSize), wavBytes.AsSpan(dataOffset, dataSize), channels, blockAlign);
+            if (pcm16 is null || pcm16.Length == 0) return null;
+            return new AudioStreamWav
+            {
+                Format = AudioStreamWav.FormatEnum.Format16Bits,
+                MixRate = sampleRate,
+                Stereo = channels == 2,
+                Data = pcm16,
+                LoopMode = looping ? AudioStreamWav.LoopModeEnum.Forward : AudioStreamWav.LoopModeEnum.Disabled,
+                LoopEnd = pcm16.Length / (channels * 2)
+            };
+        }
+
+        return null;
+    }
+
+    // WAVE format 0x0002 uses these delta adjustments and seven preset predictor pairs.
+    // See "Microsoft ADPCM" in Microsoft's Multimedia Data Standards Update (April 1994).
+    // https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/Docs/RIFFNEW.pdf
+    private static readonly int[] MsAdpcmAdaptationTable =
+        [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230];
+    private static readonly short[] DefaultMsAdpcmCoef1 = [256, 512, 0, 192, 240, 460, 392];
+    private static readonly short[] DefaultMsAdpcmCoef2 = [0, -256, 0, 64, 0, -208, -232];
+
+    private static byte[]? DecodeMsAdpcmToPcm16(ReadOnlySpan<byte> fmt, ReadOnlySpan<byte> data, int channels, int blockAlign)
+    {
+        int samplesPerBlock = fmt.Length >= 20 ? BinaryPrimitives.ReadUInt16LittleEndian(fmt.Slice(18, 2)) : 0;
+        int numCoef = fmt.Length >= 22 ? BinaryPrimitives.ReadUInt16LittleEndian(fmt.Slice(20, 2)) : 7;
+        short[] coef1 = new short[Math.Max(7, numCoef)];
+        short[] coef2 = new short[Math.Max(7, numCoef)];
+        Array.Copy(DefaultMsAdpcmCoef1, coef1, DefaultMsAdpcmCoef1.Length);
+        Array.Copy(DefaultMsAdpcmCoef2, coef2, DefaultMsAdpcmCoef2.Length);
+        if (fmt.Length >= 22 + numCoef * 4)
+        {
+            for (int i = 0; i < numCoef; i++)
+            {
+                coef1[i] = BinaryPrimitives.ReadInt16LittleEndian(fmt.Slice(22 + i * 4, 2));
+                coef2[i] = BinaryPrimitives.ReadInt16LittleEndian(fmt.Slice(24 + i * 4, 2));
+            }
+        }
+
+        int headerBytes = 7 * channels;
+        if (blockAlign <= headerBytes) return null;
+        int blocks = data.Length / blockAlign;
+        if (blocks <= 0) return null;
+        int calcSamplesPerBlock = 2 + ((blockAlign - headerBytes) * 2) / channels;
+        if (samplesPerBlock <= 0 || samplesPerBlock > calcSamplesPerBlock) samplesPerBlock = calcSamplesPerBlock;
+
+        var output = new byte[blocks * samplesPerBlock * channels * 2];
+        int outPos = 0;
+
+        int[] pred = new int[2], delta = new int[2], s1 = new int[2], s2 = new int[2];
+        for (int b = 0; b < blocks; b++)
+        {
+            var blk = data.Slice(b * blockAlign, blockAlign);
+            int p = 0;
+            for (int ch = 0; ch < channels; ch++) pred[ch] = Math.Clamp((int)blk[p++], 0, coef1.Length - 1);
+            for (int ch = 0; ch < channels; ch++) { delta[ch] = BinaryPrimitives.ReadInt16LittleEndian(blk.Slice(p, 2)); p += 2; }
+            for (int ch = 0; ch < channels; ch++) { s1[ch] = BinaryPrimitives.ReadInt16LittleEndian(blk.Slice(p, 2)); p += 2; }
+            for (int ch = 0; ch < channels; ch++) { s2[ch] = BinaryPrimitives.ReadInt16LittleEndian(blk.Slice(p, 2)); p += 2; }
+
+            // Emit initial two samples per channel (s2 then s1)
+            for (int ch = 0; ch < channels; ch++) WriteSample(output, ref outPos, s2[ch]);
+            for (int ch = 0; ch < channels; ch++) WriteSample(output, ref outPos, s1[ch]);
+
+            int emittedPerCh = 2;
+            int nibbleCh = 0;
+            while (p < blk.Length && emittedPerCh < samplesPerBlock)
+            {
+                byte packed = blk[p++];
+                for (int shift = 4; shift >= 0 && emittedPerCh < samplesPerBlock; shift -= 4)
+                {
+                    int nib = (packed >> shift) & 0x0F;
+                    int signed = nib >= 8 ? nib - 16 : nib;
+                    int ch = nibbleCh;
+                    int predicted = ((s1[ch] * coef1[pred[ch]]) + (s2[ch] * coef2[pred[ch]])) / 256 + signed * delta[ch];
+                    predicted = Math.Clamp(predicted, -32768, 32767);
+                    s2[ch] = s1[ch];
+                    s1[ch] = predicted;
+                    delta[ch] = Math.Max(16, (MsAdpcmAdaptationTable[nib] * delta[ch]) / 256);
+                    WriteSample(output, ref outPos, predicted);
+
+                    nibbleCh = (nibbleCh + 1) % channels;
+                    if (nibbleCh == 0) emittedPerCh++;
+                }
+            }
+        }
+        return outPos == output.Length ? output : output.AsSpan(0, outPos).ToArray();
+    }
+
+    private static void WriteSample(byte[] dst, ref int pos, int value)
+    {
+        if (pos + 2 > dst.Length) return;
+        short s = (short)Math.Clamp(value, -32768, 32767);
+        dst[pos++] = (byte)(s & 0xFF);
+        dst[pos++] = (byte)((s >> 8) & 0xFF);
+    }
+
+    public void ToggleMute()
+    {
+        _muted = !_muted;
+        AudioServer.SetBusMute(0, _muted);
+    }
+
+    public string SkipMusicTrack()
+    {
+        if (_chapterMusic.Count == 0) return "No chapter music tracks";
+        _musicIndex = (_musicIndex + 1) % _chapterMusic.Count;
+        var next = _chapterMusic[_musicIndex];
+        PlayMusicSample(next);
+        return $"Music: {FsbAudioCatalog.NormalizeSampleKey(next.SampleName)}";
+    }
+
+    public void EnterSoundZone(string? schema1, string? schema2)
+    {
+        if (_catalog is null) return;
+        string bankHint = $"streams_{_currentChapter}";
+
+        foreach (string? schema in new[] { schema1, schema2 })
+        {
+            if (string.IsNullOrWhiteSpace(schema)) continue;
+            var match = _catalog.FindMatch(schema, bankHint);
+            if (match is null) continue;
+
+            bool isMusic = match.SampleName.StartsWith("music_", StringComparison.OrdinalIgnoreCase);
+            if (isMusic)
+                PlayMusicSample(match);
+            else
+                PlayAmbientSample(match);
+        }
+    }
+
+    public bool TryPlaySchemaSound(string schemaName)
+    {
+        if (_catalog is null || string.IsNullOrWhiteSpace(schemaName)) return false;
+        var match = _catalog.FindMatch(schemaName, $"streams_{_currentChapter}");
+        if (match is null) return false;
+        PlayVoiceSample(match);
+        return true;
+    }
+
+    public string PlayNextAudioDiary()
+    {
+        if (_chapterDiaries.Count == 0)
+        {
+            PlaySfx("pickup");
+            return "Audio Diary logged";
+        }
+        var sample = _chapterDiaries[_diaryIndex % _chapterDiaries.Count];
+        _diaryIndex++;
+        PlayVoiceSample(sample);
+        return $"Playing Audio Diary: {FsbAudioCatalog.NormalizeSampleKey(sample.SampleName)}";
+    }
+
+    public void PlaySfx(string name)
+    {
+        if (_exiting || _muted) return;
+        if (_sfxBank.TryGetValue(name, out var wav))
+        {
+            _sfxPlayer.Stream = wav;
+            _sfxPlayer.Play();
+        }
+    }
+
+    private void OnMusicFinished()
+    {
+        if (_exiting || _chapterMusic.Count == 0 || _muted) return;
+        _musicIndex = (_musicIndex + 1) % _chapterMusic.Count;
+        PlayMusicSample(_chapterMusic[_musicIndex]);
+    }
+
+    private void PlayMusicSample(FsbSampleInfo sample)
+    {
+        string key = $"{sample.BankName}:{sample.SampleName}";
+        if (string.Equals(_currentMusicKey, key, StringComparison.OrdinalIgnoreCase)) return;
+        _currentMusicKey = key;
+        CurrentMusicName = FsbAudioCatalog.NormalizeSampleKey(sample.SampleName);
+        DecodeAndPlayAsync(sample, _musicPlayer, loop: false, maxSeconds: 95);
+    }
+
+    private void PlayAmbientSample(FsbSampleInfo sample)
+    {
+        string key = $"{sample.BankName}:{sample.SampleName}";
+        if (string.Equals(_currentAmbientKey, key, StringComparison.OrdinalIgnoreCase)) return;
+        _currentAmbientKey = key;
+        CurrentAmbientName = FsbAudioCatalog.NormalizeSampleKey(sample.SampleName);
+        DecodeAndPlayAsync(sample, _ambientPlayer, loop: true, maxSeconds: 45);
+    }
+
+    private void PlayVoiceSample(FsbSampleInfo sample)
+    {
+        CurrentVoiceName = FsbAudioCatalog.NormalizeSampleKey(sample.SampleName);
+        DecodeAndPlayAsync(sample, _voicePlayer, loop: false, maxSeconds: 60);
+    }
+
+    private void DecodeAndPlayAsync(FsbSampleInfo sample, AudioStreamPlayer player, bool loop, int maxSeconds)
+    {
+        if (_exiting) return;
+        string cacheKey = $"{sample.BankName}:{sample.SampleName}:{maxSeconds}";
+        if (_decodedCache.TryGetValue(cacheKey, out var cached))
+        {
+            ApplyStream(player, cached, loop);
+            return;
+        }
+
+        _pendingDecodes.RemoveAll(task => task.IsCompleted);
+        _pendingDecodes.Add(DecodeStreamAsync(sample, player, cacheKey, loop, maxSeconds));
+    }
+
+    private async Task DecodeStreamAsync(FsbSampleInfo sample, AudioStreamPlayer player, string cacheKey, bool loop, int maxSeconds)
+    {
+        try
+        {
+            // Only PCM decoding runs on the worker. The continuation uses Godot's main-thread context.
+            var decoded = await Task.Run(() => FsbAudioCatalog.Decode(sample, maxSeconds));
+            if (_exiting || decoded is null || decoded.Pcm16Bytes.Length == 0) return;
+            var wav = new AudioStreamWav
+            {
+                Format = AudioStreamWav.FormatEnum.Format16Bits,
+                MixRate = decoded.SampleRate,
+                Stereo = decoded.Channels == 2,
+                Data = decoded.Pcm16Bytes,
+                LoopEnd = decoded.Pcm16Bytes.Length / (decoded.Channels * 2)
+            };
+            if (_decodedCache.Count > 24) _decodedCache.Clear();
+            _decodedCache[cacheKey] = wav;
+            ApplyStream(player, wav, loop);
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"Audio playback failed for {sample.SampleName}: {ex.Message}");
+        }
+    }
+
+    private void ApplyStream(AudioStreamPlayer player, AudioStreamWav wav, bool loop)
+    {
+        if (_exiting || !GodotObject.IsInstanceValid(player)) return;
+        wav.LoopMode = loop ? AudioStreamWav.LoopModeEnum.Forward : AudioStreamWav.LoopModeEnum.Disabled;
+        player.Stream = wav;
+        if (!_muted) player.Play();
+    }
+
+    private void BuildProceduralSfx()
+    {
+        _sfxBank["wrench_swing"] = SynthWave(0.18f, (t, rng) =>
+            (MathF.Sin(t * 950f * (1f - t * 2.5f)) * 0.25f + (rng.NextSingle() * 2f - 1f) * 0.45f) * MathF.Exp(-t * 14f));
+        _sfxBank["wrench_hit"] = SynthWave(0.24f, (t, rng) =>
+            (MathF.Sin(t * 2100f) * 0.55f + MathF.Sin(t * 3420f) * 0.35f + (rng.NextSingle() * 2f - 1f) * 0.4f) * MathF.Exp(-t * 16f));
+        _sfxBank["pistol_shot"] = SynthWave(0.22f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.85f + MathF.Sin(t * 620f * MathF.Exp(-t * 12f)) * 0.55f) * MathF.Exp(-t * 18f));
+        _sfxBank["reload"] = SynthWave(0.20f, (t, rng) =>
+            (t is > 0.02f and < 0.06f || t is > 0.12f and < 0.16f ? (MathF.Sin(t * 4200f) * 0.5f + (rng.NextSingle() * 2f - 1f) * 0.3f) : 0f));
+        _sfxBank["electro_bolt"] = SynthWave(0.32f, (t, rng) =>
+            (MathF.Sin(t * 1800f + MathF.Sin(t * 190f) * 8f) * 0.45f + (rng.NextSingle() * 2f - 1f) * 0.55f) * MathF.Exp(-t * 6.5f));
+        _sfxBank["door_slide"] = SynthWave(0.45f, (t, rng) =>
+            (MathF.Sin(t * 360f) * 0.35f + MathF.Sin(t * 540f) * 0.2f + (rng.NextSingle() * 2f - 1f) * 0.25f) * MathF.Sin(MathF.Min(1f, t / 0.45f) * MathF.PI));
+        _sfxBank["door_locked"] = SynthWave(0.16f, (t, _) =>
+            MathF.Sin(t * 480f) * 0.45f * MathF.Exp(-t * 22f));
+        _sfxBank["switch"] = SynthWave(0.12f, (t, _) =>
+            (MathF.Sin(t * 2800f) * 0.5f + MathF.Sin(t * 1400f) * 0.4f) * MathF.Exp(-t * 28f));
+        _sfxBank["pickup"] = SynthWave(0.22f, (t, _) =>
+            (MathF.Sin(t * (t < 0.09f ? 3200f : 4400f)) * 0.4f) * MathF.Exp(-t * 10f));
+        _sfxBank["step"] = SynthWave(0.08f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.22f + MathF.Sin(t * 380f) * 0.18f) * MathF.Exp(-t * 38f));
+        _sfxBank["save"] = SynthWave(0.26f, (t, _) =>
+            (MathF.Sin(t * 2600f) * 0.3f + MathF.Sin(t * 3900f) * 0.25f) * MathF.Exp(-t * 9f));
+    }
+
+    private static AudioStreamWav SynthWave(float durationSec, Func<float, Random, float> sampleFn)
+    {
+        const int rate = 22050;
+        int count = Math.Max(1, (int)(rate * durationSec));
+        var data = new byte[count * 2];
+        var rng = new Random(42);
+        for (int i = 0; i < count; i++)
+        {
+            float t = (float)i / rate;
+            float v = Math.Clamp(sampleFn(t, rng), -1f, 1f);
+            short s = (short)(v * 26000f);
+            data[i * 2] = (byte)(s & 0xFF);
+            data[i * 2 + 1] = (byte)((s >> 8) & 0xFF);
+        }
+        return new AudioStreamWav
+        {
+            Format = AudioStreamWav.FormatEnum.Format16Bits,
+            MixRate = rate,
+            Stereo = false,
+            Data = data
+        };
+    }
+}

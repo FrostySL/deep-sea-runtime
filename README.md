@@ -1,0 +1,123 @@
+# Deep Sea Runtime
+
+[![CI](https://github.com/FrostySL/deep-sea-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/FrostySL/deep-sea-runtime/actions/workflows/ci.yml)
+[![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
+[![.NET 10](https://img.shields.io/badge/.NET-10%20LTS-512BD4.svg)](global.json)
+[![Godot 4.7.2 .NET](https://img.shields.io/badge/Godot-4.7.2%20.NET-478CBF.svg)](toolchain.json)
+
+Deep Sea Runtime is an independent, clean-room C# engine for the original BioShock (2007) PC campaign. It reads maps, scripts, textures and sound directly from your own installation and renders scenes with Godot's Forward+ renderer, physically based materials, volumetric fog and animated water.
+
+> **Work in progress:** Campaign support is under active development. `0-Lighthouse.bsm`, `1-Welcome.bsm` and `1-Medical.bsm` load and render with both original textures and the optional Remastered high-resolution texture overlay, while several gameplay systems and bindings remain early prototypes or placeholders.
+
+## Current status
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Package, BSP, StaticMesh & SkeletalMesh loaders | Implemented | Generic UE 141/56 readers across campaign maps (no hardcoded map controllers). |
+| Textures & optional Remastered overlay | Implemented | Native DXT VRAM upload from original `.blk` archives with optional Remastered HiRes texture overlay (`-NoRemasteredTextures` forces original). |
+| Forward+ PBR, atmosphere & animated water | Implemented | Automatic UE2.5-to-PBR translation, ZoneInfo fog/atmosphere, volumetric fog and refraction water. |
+| Audio, saves & core scripting foundation | Implemented | `FSB3` / embedded audio decoding, JSON quicksave/quickload (`user://saves/`), generic VengeanceScript execution and AI pathing core. |
+| Weapon & plasmid controls, HUD & menus | Prototype / Placeholder | Temporary hand-switching (`Right-click` / `Q`), starter weapon hotkeys (`1`/`2`) and minimal HUD are drafts until original weapon/plasmid wheel, inventory and UI parity are implemented. |
+| Character & viewmodel animations | Prototype / Placeholder | The SDK-based exporter is outside this public release; without locally supplied clips, the runtime falls back to procedural motion for first-person hands and some enemies. |
+| Full campaign progression & AI parity | In progress | Opening choreography, encounters, doors, triggers and combat are actively being expanded across campaign maps. |
+
+## Game files and project scope
+
+You need a legally acquired copy of the original PC game to play. The engine ships without game files. A separate BioShock Remastered installation can supply high-resolution textures only. Maps, gameplay and audio come from the original game. Both installations are read-only inputs.
+
+This is a clean-room project. Contributions must be independently written or come from a verifiable source with a compatible license. Proprietary source code, decompiler output and extracted game assets have no place in the repository. The game and its assets belong to their respective rights holders. Deep Sea Runtime has no affiliation with or endorsement from 2K Games or Take-Two Interactive.
+
+**Mainline targets the base game only.** Faithful movement, combat, plasmids, scripts, AI, sound and saves are in scope, as are rendering improvements that preserve campaign behavior. Immersive controls, dual-wield combat, custom modes, custom campaigns and gameplay overhauls belong in separate GPLv3 forks.
+
+The public asset cooker indexes locally supplied animation rigs and clips. The SDK-based animation exporter is outside this source release. Without locally exported clips, the runtime uses procedural motion for first-person hands and some enemies, so fewer original animations are available.
+
+## Quick start on Windows x64
+
+Use PowerShell 7 and the **.NET 10 LTS SDK** (`10.0.x`). PR captures require PowerShell 7.2 or later. All six projects target `net10.0`. The tested combination is SDK `10.0.103` and Godot `4.7.2 .NET`, with CLR `10.0.3` in both editor and player. Use a GPU and driver that support Forward+ for the editor and player. **D3D12 is the Windows default** and Vulkan is optional.
+
+Run these commands from the repository root. Bootstrap downloads the pinned Godot .NET editor if needed and checks the archive's SHA-256 before extraction. The build compiles the Debug solution and imports the Godot project. The unit suite can also run on its own with the SDK and PowerShell, without Godot or a game installation.
+
+```powershell
+./scripts/bootstrap.ps1
+./scripts/build.ps1
+./scripts/test.ps1 -Mode UnitOnly -Configuration Release
+```
+
+The runtime discovers Steam installations automatically. To select an installation explicitly, set its variable in the same PowerShell session. Point the original root at the folder containing `Content/Maps`.
+
+| Variable | Purpose |
+| --- | --- |
+| `DEEPSEA_ORIGINAL_ROOT` | Original PC installation for the campaign and data-backed checks. |
+| `DEEPSEA_REMASTERED_ROOT` | Optional Remastered installation containing `ContentBaked/pc/BulkContent` for the texture overlay. |
+| `DEEPSEA_CACHE_ROOT` | Writable directory for generated data, separate from either installation. Defaults to `%LOCALAPPDATA%\DeepSeaRuntime\cache` on Windows. |
+
+```powershell
+$env:DEEPSEA_ORIGINAL_ROOT = Read-Host 'Original game installation folder'
+./scripts/play.ps1
+```
+
+The player opens `1-Welcome.bsm`. Use `F2` to switch maps. To try Lighthouse with original textures, run the first command below. The switch passes `--texture-mode original` to the engine and disables Remastered texture discovery. The second launches Medical with Vulkan and uses the overlay if available.
+
+```powershell
+./scripts/play.ps1 -Map 0-Lighthouse.bsm -NoRemasteredTextures
+./scripts/play.ps1 -Map 1-Medical.bsm -Driver vulkan
+```
+
+Quicksaves go to `user://saves/` in Godot's per-user data directory. To see the inspector commands, list the installed maps, or run the full local test suite against game data, use the corresponding command below. The data suite needs a complete original installation. To exercise the high-resolution texture overlay, set `DEEPSEA_REMASTERED_ROOT` to your Remastered installation.
+
+```powershell
+./scripts/inspect.ps1
+./scripts/inspect.ps1 list-maps
+./scripts/test.ps1 -Mode WithGameData -Configuration Release
+```
+
+## Controls
+
+### Gameplay controls (prototype / placeholder)
+
+Several player-facing bindings and interactions below are **temporary drafts or placeholders** (for example, plasmid-hand switching via `Right-click` / `Q` and starter weapon keys `1` / `2`) and do not yet represent final original-game input or weapon/plasmid wheel parity.
+
+| Input | Action | Notes |
+| --- | --- | --- |
+| `WASD`, mouse | Walk and look. Left-click the game window to capture the mouse. | Base movement |
+| `Space`, `Ctrl` or `C` | Jump (`Space`), crouch (`Ctrl` or `C`). | Base movement |
+| `Left mouse button` | Use the active weapon or cast the active plasmid. | Prototype |
+| `Right mouse button`, `Q` | Switch between weapon and plasmid (`Q` selects the plasmid hand). | **Placeholder** (temporary stand-in for original hand/plasmid switching) |
+| `1`, `2`, `R` | Equip wrench, equip pistol, reload. | **Placeholder** (starter subset before full weapon/plasmid wheel) |
+| `E` | Interact with world objects or loot a defeated enemy. | Prototype |
+| `H`, `V` | Use a first aid kit or an EVE hypo. | Prototype |
+| `F8`, `F9` | Quicksave or quickload (`user://saves/`). | Implemented |
+
+### Developer and debug shortcuts
+
+These bindings are temporary inspection and testing helpers for engine development and PR verification, not original game controls.
+
+| Input | Action |
+| --- | --- |
+| `Esc`, `F2` | `Esc` toggles mouse capture or closes the map selector. `F2` opens the map selector. |
+| `M`, `J` | Toggle mute or skip the current music track. |
+| `F3`, `F4` | Toggle the diagnostic HUD or cycle lighting presets. |
+| `F5`, `F6` | Return to the map spawn or jump to the next available landmark. |
+| `N` | Toggle noclip (`Space` ascends, `Ctrl` descends, `Shift` increases speed). |
+| `Tab`, `F11` | `Tab` skips the active cutscene and releases movement locks. `F11` triggers the level intro. |
+
+## Architecture
+
+[DeepSea.sln](DeepSea.sln) contains six projects.
+
+| Project | Responsibility |
+| --- | --- |
+| [DeepSea.Packages](src/DeepSea.Packages/DeepSea.Packages.csproj) | Pure .NET readers for UE packages, map geometry, materials, textures, sound banks and script graphs. |
+| [DeepSea.Core](src/DeepSea.Core/DeepSea.Core.csproj) | Godot-independent campaign rules, including VengeanceScript execution, combat, AI and persistent state. |
+| [DeepSea.Game](game/DeepSea.Game.csproj) | Godot adapter for scene construction, materials, player input, audio and the HUD. |
+| [DeepSea.Inspector](tools/DeepSea.Inspector/DeepSea.Inspector.csproj) | Command-line inspection of local campaign maps and cross-map diagnostics. |
+| [DeepSea.AssetCooker](tools/DeepSea.AssetCooker/DeepSea.AssetCooker.csproj) | Builds animation manifests from local rigs and clips and trims GLB files. |
+| [DeepSea.Tests](tests/DeepSea.Tests/DeepSea.Tests.csproj) | Console runner for synthetic tests and integration checks against local game data. |
+
+## License and forks
+
+Copyright (c) 2026 FrostySL. Deep Sea Runtime's own code, scripts and documentation are licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`). Third-party components retain their own notices. The license covers neither the original game nor its assets. [Full license](LICENSE)
+
+Forks are welcome. If you distribute a modified version, preserve the applicable notices, identify and date your changes, and meet the GPL's corresponding-source requirements when distributing binaries. If you publish your fork, we would appreciate a link back to the upstream project. [Deep Sea Runtime](https://github.com/FrostySL/deep-sea-runtime)
+
+For contributions, see the review requirements and community standards. Security, clean-room and copyright concerns have a private reporting channel. [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security and rights reports](SECURITY.md)

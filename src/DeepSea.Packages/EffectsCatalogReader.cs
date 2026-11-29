@@ -1,0 +1,471 @@
+using System.Collections.ObjectModel;
+using System.Numerics;
+
+namespace DeepSea.Packages;
+
+public enum VisualEffectKind
+{
+    Generic, Sparks, ElectricFlash, Fire, WaterSplash, WaterDrip, DustDebris, Blood, Explosion, LightPulse, FadeOut
+}
+
+public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyList<string> SoundNames,
+    float Volume, float InnerRadiusMeters, float OuterRadiusMeters, bool Looping, bool AttachToSource);
+
+public sealed record VisualEffectBinding(string Tag, string SpecName, string? EffectClassName,
+    VisualEffectKind Kind, string? AttachmentBone, bool AttachToSource);
+
+/// <summary>
+/// A class spawned by an Alive visual response. EffectClassRef belongs to the response package,
+/// and mesh indices belong to the packages in the resolved mesh references. Level data maps mesh
+/// indices to its own mesh dictionaries.
+/// </summary>
+public sealed record AliveVisualSpawnBinding(string SourceClassName, string SpecName, string EffectClassName,
+    int EffectClassRef, string? SpawnedLabel, string? AttachmentBone, bool AttachToSource,
+    Vector3 LocationOffsetMeters, UnrealRotator RotationOffset, int SkeletalMeshRef, int StaticMeshRef)
+{
+    public PackageObjectReference? SkeletalMeshReference { get; init; }
+    public PackageObjectReference? StaticMeshReference { get; init; }
+}
+
+public sealed record ModEffectBinding(string Tag, string SpecName, bool IsCameraShake, float ShakeIntensity,
+    float DurationSeconds, bool IsScreenBlur, float BlurIntensity);
+
+public sealed record EffectsCatalog(
+    IReadOnlyDictionary<string, IReadOnlyList<SoundEffectBinding>> SoundEffects,
+    IReadOnlyDictionary<string, IReadOnlyList<VisualEffectBinding>> VisualEffects,
+    IReadOnlyDictionary<string, IReadOnlyList<ModEffectBinding>> ModEffects)
+{
+    internal const string VoiceSpecPrefix = "vo_S_";
+
+    public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
+
+    public IReadOnlyList<SoundEffectBinding> TryGetSounds(string tagOrEvent)
+    {
+        var sounds = Find(SoundEffects, tagOrEvent, binding => binding.SpecName);
+        if (sounds.Count > 0 || string.IsNullOrWhiteSpace(tagOrEvent) ||
+            tagOrEvent.TrimStart().StartsWith(VoiceSpecPrefix, StringComparison.OrdinalIgnoreCase))
+            return sounds;
+
+        return Find(SoundEffects, VoiceSpecPrefix + tagOrEvent.Trim(), binding => binding.SpecName);
+    }
+
+    public IReadOnlyList<VisualEffectBinding> TryGetVisuals(string tagOrEvent) =>
+        Find(VisualEffects, tagOrEvent, binding => binding.SpecName);
+
+    public IReadOnlyList<ModEffectBinding> TryGetMods(string tagOrEvent) =>
+        Find(ModEffects, tagOrEvent, binding => binding.SpecName);
+
+    private static IReadOnlyList<T> Find<T>(IReadOnlyDictionary<string, IReadOnlyList<T>> effects, string query,
+        Func<T, string> getSpecName)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return Array.Empty<T>();
+        string key = query.Trim();
+        if (effects.TryGetValue(key, out var direct)) return direct;
+
+        foreach (var (tag, bindings) in effects)
+            if (key.Equals(tag.Trim(), StringComparison.OrdinalIgnoreCase))
+                return bindings;
+
+        return Array.AsReadOnly(effects.Values.SelectMany(bindings => bindings)
+            .Where(binding => key.Equals(getSpecName(binding).Trim(), StringComparison.OrdinalIgnoreCase))
+            .Distinct().ToArray());
+    }
+}
+
+/// <summary>Reads the tagged effect definitions and response bindings stored in BioShock Original packages.</summary>
+public static class EffectsCatalogReader
+{
+    private const string SoundSpecClass = "SoundEffectSpecification";
+    private const string VisualSpecClass = "VisualEffectSpecification";
+    private const string ModSpecClass = "ModEffectSpecification";
+    private const string VisualResponseClass = "EventResponse_VisualEffectsSubsystem";
+
+    private sealed record VisualSpecification(string Name, (int Reference, string Name)[] EffectClasses,
+        string? AttachmentBone, bool AttachToSource, Vector3 LocationOffsetMeters, UnrealRotator RotationOffset);
+
+    private readonly record struct EffectClassMetadata(string? Label,
+        PackageObjectReference? SkeletalMesh, PackageObjectReference? StaticMesh);
+
+    public static EffectsCatalog Read(UnrealPackage package) => Read(package, new ClassDefaultsReader());
+
+    public static EffectsCatalog Read(UnrealPackage package, ClassDefaultsReader defaults)
+    {
+        var sounds = new Dictionary<string, HashSet<SoundEffectBinding>>(StringComparer.OrdinalIgnoreCase);
+        var visuals = new Dictionary<string, HashSet<VisualEffectBinding>>(StringComparer.OrdinalIgnoreCase);
+        var mods = new Dictionary<string, HashSet<ModEffectBinding>>(StringComparer.OrdinalIgnoreCase);
+        var soundSpecs = new Dictionary<string, SoundEffectBinding>(StringComparer.OrdinalIgnoreCase);
+        var visualSpecs = new Dictionary<string, VisualSpecification>(StringComparer.OrdinalIgnoreCase);
+        var aliveSpawns = new List<AliveVisualSpawnBinding>();
+        var effectClasses = new Dictionary<int, EffectClassMetadata>();
+        var modSpecs = new Dictionary<string, ModEffectBinding>(StringComparer.OrdinalIgnoreCase);
+        var boundSoundSpecs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var responses = new List<(ExportEntry Export, string SpecClass)>();
+
+        foreach (var export in package.Exports)
+        {
+            try
+            {
+                switch (package.GetClassName(export).ToUpperInvariant())
+                {
+                    case "SOUNDEFFECTSPECIFICATION":
+                        if (ReadSound(package, export) is { } sound) soundSpecs.TryAdd(export.Name, sound);
+                        break;
+                    case "VISUALEFFECTSPECIFICATION":
+                        visualSpecs.TryAdd(export.Name, ReadVisualSpecification(package, export));
+                        break;
+                    case "MODEFFECTSPECIFICATION":
+                        var properties = PropertyReader.ReadObjectProperties(package, export, out _);
+                        modSpecs.TryAdd(export.Name, ReadMod(package, export.Name, properties));
+                        break;
+                    case "EVENTRESPONSE_SOUNDEFFECTSSUBSYSTEM":
+                        responses.Add((export, SoundSpecClass));
+                        break;
+                    case "EVENTRESPONSE_VISUALEFFECTSSUBSYSTEM":
+                        responses.Add((export, VisualSpecClass));
+                        break;
+                    case "EVENTRESPONSE_MODEFFECTSSUBSYSTEM":
+                        responses.Add((export, ModSpecClass));
+                        break;
+                }
+            }
+            catch (Exception ex) when (IsMalformedPayload(ex))
+            {
+                // Response tables may contain definitions with absent or damaged payloads.
+            }
+        }
+
+        foreach (var (export, specClass) in responses)
+        {
+            try
+            {
+                var properties = PropertyReader.ReadObjectProperties(package, export, out _);
+                string? tag = CleanName(properties.GetString("Tag")) ?? CleanName(properties.GetString("Event"));
+                if (tag is null) continue;
+
+                string? aliveSource = specClass == VisualSpecClass ? ReadAliveSource(package, properties) : null;
+                foreach (string name in ReadSpecificationNames(package, properties, specClass))
+                {
+                    switch (specClass)
+                    {
+                        case SoundSpecClass when soundSpecs.TryGetValue(name, out var sound):
+                            Add(sounds, tag, sound with { Tag = tag });
+                            boundSoundSpecs.Add(name);
+                            break;
+                        case VisualSpecClass:
+                            if (visualSpecs.TryGetValue(name, out var specification))
+                            {
+                                foreach (var effect in specification.EffectClasses.DistinctBy(
+                                    effect => effect.Name, StringComparer.OrdinalIgnoreCase))
+                                {
+                                    var kind = ClassifyVisualEffect(effect.Name);
+                                    if (kind == VisualEffectKind.Generic) kind = ClassifyVisualEffect(specification.Name);
+                                    if (kind == VisualEffectKind.Generic) kind = ClassifyVisualEffect(tag);
+                                    Add(visuals, tag, new VisualEffectBinding(tag, specification.Name, effect.Name,
+                                        kind, specification.AttachmentBone, specification.AttachToSource));
+                                    AddVisualFeedback(mods, tag, specification.Name, effect.Name);
+                                }
+                                if (aliveSource is not null)
+                                    AddAliveSpawns(package, defaults, aliveSource, specification, effectClasses, aliveSpawns);
+                            }
+                            else
+                            {
+                                // Some response tables reference external specifications by name only.
+                                AddVisualFeedback(mods, tag, name, null);
+                            }
+                            break;
+                        case ModSpecClass when modSpecs.TryGetValue(name, out var mod):
+                            bool shake = mod.IsCameraShake || IsShake(tag);
+                            bool blur = mod.IsScreenBlur || IsBlur(tag);
+                            Add(mods, tag, mod with
+                            {
+                                Tag = tag,
+                                IsCameraShake = shake,
+                                ShakeIntensity = shake && !mod.IsCameraShake ? 0.45f : mod.ShakeIntensity,
+                                IsScreenBlur = blur,
+                                BlurIntensity = blur && !mod.IsScreenBlur ? 0.55f : mod.BlurIntensity,
+                            });
+                            break;
+                    }
+                }
+            }
+            catch (Exception ex) when (IsMalformedPayload(ex))
+            {
+                // A damaged response does not prevent other effect tags from loading.
+            }
+        }
+
+        foreach (var (name, sound) in soundSpecs)
+            if (!boundSoundSpecs.Contains(name))
+                Add(sounds, name, sound);
+
+        return new EffectsCatalog(Freeze(sounds), Freeze(visuals), Freeze(mods))
+        {
+            AliveVisualSpawnBindings = aliveSpawns.AsReadOnly()
+        };
+    }
+
+    /// <summary>Reads Alive visual attachments without loading the sound or modifier catalogs.</summary>
+    public static IReadOnlyList<AliveVisualSpawnBinding> ReadAliveVisualSpawns(UnrealPackage package,
+        ClassDefaultsReader? defaults = null)
+    {
+        defaults ??= new ClassDefaultsReader();
+        var specifications = package.Exports
+            .Where(export => package.GetClassName(export).Equals(VisualSpecClass, StringComparison.OrdinalIgnoreCase))
+            .ToLookup(export => export.Name, StringComparer.OrdinalIgnoreCase);
+        var parsedSpecs = new Dictionary<string, VisualSpecification?>(StringComparer.OrdinalIgnoreCase);
+        var effectClasses = new Dictionary<int, EffectClassMetadata>();
+        var bindings = new List<AliveVisualSpawnBinding>();
+
+        foreach (var export in package.Exports)
+        {
+            if (!package.GetClassName(export).Equals(VisualResponseClass, StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                var properties = PropertyReader.ReadObjectProperties(package, export, out _);
+                if (ReadAliveSource(package, properties) is not { } source) continue;
+                foreach (string name in ReadSpecificationNames(package, properties, VisualSpecClass))
+                {
+                    if (!parsedSpecs.TryGetValue(name, out var specification))
+                    {
+                        foreach (var candidate in specifications[name])
+                        {
+                            try { specification = ReadVisualSpecification(package, candidate); }
+                            catch (Exception ex) when (IsMalformedPayload(ex)) { continue; }
+                            break;
+                        }
+                        parsedSpecs[name] = specification;
+                    }
+                    if (specification is not null)
+                        AddAliveSpawns(package, defaults, source, specification, effectClasses, bindings);
+                }
+            }
+            catch (Exception ex) when (IsMalformedPayload(ex))
+            {
+                // A damaged response does not prevent other Alive bindings from loading.
+            }
+        }
+
+        return bindings.AsReadOnly();
+    }
+
+    private static string? ReadAliveSource(UnrealPackage package, PropertyBag properties)
+    {
+        if (!"Alive".Equals(CleanName(properties.GetString("Event")), StringComparison.OrdinalIgnoreCase)) return null;
+        return CleanName(properties.GetString("SourceClassName")) ?? GetObjectName(package, properties.GetObjectRef("SourceClass"));
+    }
+
+    private static IEnumerable<string> ReadSpecificationNames(UnrealPackage package, PropertyBag properties, string specClass)
+    {
+        // SpecificationClass points at the UClass; SpecificationType names its instance in this package.
+        foreach (var spec in ReadTaggedArray(package, properties, "Specification"))
+        {
+            string? name = CleanName(spec.GetString("SpecificationType"));
+            int classRef = spec.GetObjectRef("SpecificationClass");
+            if (name is not null && specClass.Equals(GetObjectName(package, classRef), StringComparison.OrdinalIgnoreCase))
+                yield return name;
+        }
+    }
+
+    private static void AddAliveSpawns(UnrealPackage package, ClassDefaultsReader defaults, string source,
+        VisualSpecification specification, Dictionary<int, EffectClassMetadata> effectClasses,
+        List<AliveVisualSpawnBinding> bindings)
+    {
+        foreach (var effect in specification.EffectClasses)
+        {
+            if (!effectClasses.TryGetValue(effect.Reference, out var metadata))
+            {
+                var effectClass = defaults.ResolveExport(new(package, effect.Reference), package);
+                if (effectClass is { } resolved && resolved.Package.GetExport(resolved.Index) is { ClassIndex: 0 })
+                {
+                    var classDefaults = defaults.ResolveClass(resolved.Package, resolved.Index);
+                    metadata = new(BsmLevelLoader.ResolveClassLabel(defaults, resolved),
+                        defaults.ResolveExport(classDefaults.SkeletalMesh, package),
+                        defaults.ResolveExport(classDefaults.StaticMesh, package));
+                }
+                effectClasses[effect.Reference] = metadata;
+            }
+            bindings.Add(new AliveVisualSpawnBinding(source, specification.Name, effect.Name, effect.Reference,
+                metadata.Label, specification.AttachmentBone, specification.AttachToSource,
+                specification.LocationOffsetMeters, specification.RotationOffset, metadata.SkeletalMesh?.Index ?? 0,
+                metadata.StaticMesh?.Index ?? 0)
+            {
+                SkeletalMeshReference = metadata.SkeletalMesh,
+                StaticMeshReference = metadata.StaticMesh
+            });
+        }
+    }
+
+    public static VisualEffectKind ClassifyVisualEffect(string? name)
+    {
+        if (name is null) return VisualEffectKind.Generic;
+        if (Has(name, "spark")) return VisualEffectKind.Sparks;
+        if (Has(name, "electric") && (Has(name, "flash") || Has(name, "light")))
+            return VisualEffectKind.ElectricFlash;
+        if (Has(name, "explos") || Has(name, "detonat")) return VisualEffectKind.Explosion;
+        if (Has(name, "blood") || Has(name, "gore")) return VisualEffectKind.Blood;
+        if (Has(name, "drip") || Has(name, "waterleak")) return VisualEffectKind.WaterDrip;
+        if (Has(name, "splash") || Has(name, "water")) return VisualEffectKind.WaterSplash;
+        if (Has(name, "dust") || Has(name, "debris")) return VisualEffectKind.DustDebris;
+        if (Has(name, "fire") || Has(name, "flame") || Has(name, "burning")) return VisualEffectKind.Fire;
+        if (Has(name, "fadeout")) return VisualEffectKind.FadeOut;
+        if (Has(name, "lightpulse") || Has(name, "dynamiclight")) return VisualEffectKind.LightPulse;
+        return VisualEffectKind.Generic;
+    }
+
+    private static SoundEffectBinding? ReadSound(UnrealPackage package, ExportEntry export)
+    {
+        var properties = PropertyReader.ReadObjectProperties(package, export, out _);
+        var names = ReadTaggedArray(package, properties, "SoundSpecs")
+            .Select(spec =>
+            {
+                int reference = spec.GetObjectRef("SoundToPlay");
+                if (package.GetClassName(reference).Equals("Sound", StringComparison.OrdinalIgnoreCase) &&
+                    GetObjectName(package, reference) is { } soundName)
+                    return soundName;
+
+                // Streaming definitions generally have a null SoundToPlay and a literal clip name.
+                return CleanName(spec.GetString("SoundName"));
+            })
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (names.Length == 0) return null;
+
+        var mono = ReadStruct(package, properties, "Monoloop");
+        var poly = ReadStruct(package, properties, "Polyloop");
+        bool looping = !properties.GetBool("PlayOnce") &&
+            (properties.GetBool("IsThreePartSound") || HasLoopRange(mono) ||
+                HasLoopRange(ReadStruct(package, poly, "PolyLoopRange")));
+        float volumePercent = properties.GetFloat("Volume", properties.GetInt("Volume", 100));
+        float inner = Math.Max(0f, Number(properties, "InnerRadius")) * UnrealCoords.UnitToMeters;
+        float outer = Math.Max(0f, Number(properties, "OuterRadius")) * UnrealCoords.UnitToMeters;
+
+        return new SoundEffectBinding(export.Name, export.Name, Array.AsReadOnly(names),
+            Math.Clamp(float.IsFinite(volumePercent) ? volumePercent / 100f : 1f, 0f, 1f),
+            inner, outer, looping, properties.GetBool("AttachToSource"));
+    }
+
+    private static VisualSpecification ReadVisualSpecification(UnrealPackage package, ExportEntry export)
+    {
+        var properties = PropertyReader.ReadObjectProperties(package, export, out _);
+        var effects = new List<(int Reference, string Name)>();
+        if (properties.TryGet("EffectClass", out var classes) && classes.Kind == PropertyKind.Array)
+        {
+            var reader = new UnrealReader(classes.RawBytes);
+            int count = reader.ReadCompactIndex();
+            if (count < 0 || count > reader.Remaining) throw new InvalidDataException("Invalid EffectClass array count.");
+            for (int i = 0; i < count; i++)
+            {
+                int reference = reader.ReadCompactIndex();
+                if (GetObjectName(package, reference) is { } name) effects.Add((reference, name));
+            }
+            if (reader.Remaining != 0) throw new InvalidDataException("Trailing bytes in EffectClass array.");
+        }
+
+        return new(export.Name, effects.ToArray(), CleanName(properties.GetString("AttachmentBone")),
+            properties.GetBool("AttachToSource"),
+            UnrealCoords.ToGodotPoint(properties.GetVector3("LocationOffset") ?? Vector3.Zero),
+            properties.GetRotator("RotationOffset") ?? default);
+    }
+
+    private static ModEffectBinding ReadMod(UnrealPackage package, string name, PropertyBag properties)
+    {
+        bool shake = IsShake(name);
+        bool blur = IsBlur(name);
+        float shakeIntensity = 0f, blurIntensity = 0f, duration = 0f;
+        foreach (var definition in ReadTaggedArray(package, properties, "ModDefinitions"))
+        {
+            var group = definition.GetString("GroupName") ?? string.Empty;
+            bool groupShake = IsShake(group);
+            bool groupBlur = IsBlur(group);
+            shake |= groupShake;
+            blur |= groupBlur;
+            if (groupShake || groupBlur || IsShake(name) || IsBlur(name))
+            {
+                float value = definition.GetBool("UseExternalValue") ? 0f : Math.Abs(Number(definition, "Value"));
+                if (groupShake || IsShake(name)) shakeIntensity = Math.Max(shakeIntensity, value);
+                if (groupBlur || IsBlur(name)) blurIntensity = Math.Max(blurIntensity, value);
+                if (!definition.GetBool("UseExternalDuration"))
+                    duration = Math.Max(duration, Number(definition, "Duration"));
+            }
+        }
+
+        return new ModEffectBinding(name, name, shake, shake ? Math.Clamp(shakeIntensity > 0f ? shakeIntensity : 0.45f, 0.1f, 1f) : 0f,
+            duration > 0f ? duration : 1.5f, blur, blur ? Math.Clamp(blurIntensity > 0f ? blurIntensity : 0.55f, 0f, 1f) : 0f);
+    }
+
+    private static void AddVisualFeedback(Dictionary<string, HashSet<ModEffectBinding>> mods,
+        string tag, string specName, string? className)
+    {
+        bool shake = IsShake(tag) || IsShake(specName) || IsShake(className);
+        bool blur = IsBlur(tag) || IsBlur(specName) || IsBlur(className);
+        if (!shake && !blur) return;
+        bool longEffect = Has(tag, "long") || Has(specName, "long") || Has(className, "long");
+        bool heavy = Has(tag, "big") || Has(specName, "large") || Has(className, "large");
+        Add(mods, tag, new ModEffectBinding(tag, specName, shake, shake ? (heavy ? 0.75f : 0.4f) : 0f,
+            longEffect ? 3f : (blur ? 2f : 0.8f), blur, blur ? 0.6f : 0f));
+    }
+
+    private static PropertyBag[] ReadTaggedArray(UnrealPackage package, PropertyBag properties, string name)
+    {
+        if (!properties.TryGet(name, out var array) || array.Kind != PropertyKind.Array)
+            return Array.Empty<PropertyBag>();
+
+        var reader = new UnrealReader(array.RawBytes);
+        int count = reader.ReadCompactIndex();
+        if (count < 0 || count > reader.Remaining / 5)
+            throw new InvalidDataException($"Invalid {name} tagged struct array count.");
+
+        var entries = new PropertyBag[count];
+        for (int i = 0; i < entries.Length; i++)
+            entries[i] = PropertyReader.ReadTaggedProperties(package, ref reader);
+        if (reader.Remaining != 0) throw new InvalidDataException($"Trailing bytes in {name} array.");
+        return entries;
+    }
+
+    private static PropertyBag? ReadStruct(UnrealPackage package, PropertyBag? properties, string name)
+    {
+        if (properties is null || !properties.TryGet(name, out var value) || value.Kind != PropertyKind.Struct)
+            return null;
+        var reader = new UnrealReader(value.RawBytes);
+        return PropertyReader.ReadTaggedProperties(package, ref reader);
+    }
+
+    // Negative endpoints are the native disabled-loop sentinel.
+    private static bool HasLoopRange(PropertyBag? range) =>
+        range is not null && Math.Max(Number(range, "Min", -1f), Number(range, "Max", -1f)) >= 0f;
+
+    private static float Number(PropertyBag properties, string name, float fallback = 0f)
+    {
+        float number = properties.GetFloat(name, fallback);
+        return float.IsFinite(number) ? number : fallback;
+    }
+
+    private static string? CleanName(string? value) =>
+        string.IsNullOrWhiteSpace(value) || value.Trim().Equals("None", StringComparison.OrdinalIgnoreCase)
+            ? null : value.Trim();
+
+    private static string? GetObjectName(UnrealPackage package, int reference) => CleanName(
+        package.GetExport(reference)?.Name ?? (reference == int.MinValue ? null : package.GetImport(reference)?.Name));
+
+    private static bool IsShake(string? name) => Has(name, "rumble") || Has(name, "camerashake") ||
+        name?.EndsWith("shake", StringComparison.OrdinalIgnoreCase) == true;
+
+    private static bool IsBlur(string? name) => Has(name, "doublevision") || Has(name, "screenblur") ||
+        name?.EndsWith("blur", StringComparison.OrdinalIgnoreCase) == true;
+
+    private static bool Has(string? name, string fragment) =>
+        name?.Contains(fragment, StringComparison.OrdinalIgnoreCase) == true;
+
+    private static bool IsMalformedPayload(Exception ex) =>
+        ex is InvalidDataException or IOException or ArgumentException or IndexOutOfRangeException or OverflowException;
+
+    private static void Add<T>(Dictionary<string, HashSet<T>> effects, string tag, T binding)
+    {
+        if (!effects.TryGetValue(tag, out var bindings))
+            effects.Add(tag, bindings = new HashSet<T>());
+        bindings.Add(binding);
+    }
+
+    private static IReadOnlyDictionary<string, IReadOnlyList<T>> Freeze<T>(Dictionary<string, HashSet<T>> effects) =>
+        new ReadOnlyDictionary<string, IReadOnlyList<T>>(effects.ToDictionary(entry => entry.Key,
+            entry => (IReadOnlyList<T>)Array.AsReadOnly(entry.Value.ToArray()), StringComparer.OrdinalIgnoreCase));
+}

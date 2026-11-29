@@ -1,0 +1,112 @@
+name: Continuous integration
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: '0'
+
+jobs:
+  whitespace:
+    name: Whitespace
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the pull request's changes against its base
+        shell: bash
+        run: |
+          if ! git diff --no-ext-diff --no-textconv --check HEAD^1 HEAD -- >/dev/null; then
+            echo "::error::The changed lines failed the Git whitespace check."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import subprocess
+          import sys
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          changed = git("diff", "--no-renames", "--diff-filter=AMT", "--name-only", "-z", "HEAD^1", "HEAD")
+          for name in changed.split(b"\0"):
+              if not name:
+                  continue
+              blob = b"HEAD:" + name
+              if git("cat-file", "-t", blob).strip() != b"blob":
+                  sys.exit("A changed path is not a regular text blob.")
+              if int(git("cat-file", "-s", blob)) > 1024 * 1024:
+                  sys.exit("A changed file exceeds the source text size limit.")
+              data = git("cat-file", "blob", blob)
+              try:
+                  data.decode("utf-8")
+              except UnicodeDecodeError:
+                  sys.exit("Save changed files as UTF-8 text.")
+              if data.startswith(b"\xef\xbb\xbf") or b"\r" in data or b"\0" in data:
+                  sys.exit("Save changed files as UTF-8 without a BOM, using LF line endings.")
+          PY
+
+  pure-dotnet:
+    name: Pure .NET (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore and build the pure .NET projects
+        shell: pwsh
+        run: |
+          foreach ($project in @(
+            'tools/DeepSea.Inspector/DeepSea.Inspector.csproj',
+            'tools/DeepSea.AssetCooker/DeepSea.AssetCooker.csproj',
+            'tests/DeepSea.Tests/DeepSea.Tests.csproj'
+          )) {
+            dotnet restore $project --source https://api.nuget.org/v3/index.json -p:Configuration=Release -warnaserror
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            dotnet build $project -c Release --no-restore -warnaserror
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Run the standalone unit suite
+        if: runner.os == 'Linux'
+        run: dotnet run --project tests/DeepSea.Tests -c Release --no-build -- --unit-only
+      - name: Run the unit test wrapper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test.ps1 -Mode UnitOnly -Configuration Release
+      - name: Test the PR policy against the contribution template
+        if: runner.os == 'Linux'
+        run: node --test .github/scripts/*.test.cjs
+
+  adapter:
+    name: Godot adapter compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compile the Godot .NET adapter
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/adapter-packages
+        run: |
+          dotnet restore game/DeepSea.Game.csproj --source https://api.nuget.org/v3/index.json -p:Configuration=Release -warnaserror
+          dotnet build game/DeepSea.Game.csproj -c Release --no-restore -warnaserror

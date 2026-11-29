@@ -1,0 +1,74 @@
+name: Report a bug
+description: Report a reproducible problem with Deep Sea Runtime.
+title: "[Bug] "
+body:
+  - type: input
+    id: revision
+    attributes:
+      label: Runtime revision
+      description: Give the commit SHA and branch you tested, or the release tag if you used a release.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Test environment
+      description: Give your OS and version, renderer (D3D12 or Vulkan), GPU and driver. For a headless tool, give the SDK version and state that no renderer ran.
+    validations:
+      required: true
+  - type: input
+    id: maps
+    attributes:
+      label: Affected maps
+      description: List the exact map filenames. If the problem occurs before loading a map, say where.
+      placeholder: "1-Medical.bsm"
+    validations:
+      required: true
+  - type: dropdown
+    id: game_data
+    attributes:
+      label: Game data and textures
+      options:
+        - Original (2007) with original textures
+        - Original (2007) with the Remastered texture overlay
+        - Reproduces with both texture settings
+        - No game data involved
+        - Texture setting unknown
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Give the starting state, command or inputs and a short sequence someone else can repeat.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: Describe the base-game behavior or documented tool output you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Observed result
+      description: Describe what happened, how often, and any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: Paste only the relevant redacted lines. If no log was produced or available, explain why.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: bug_checks
+    attributes:
+      label: Submission checks
+      options:
+        - label: I wrote this report in English and removed personal paths, credentials and proprietary game files.
+          required: true

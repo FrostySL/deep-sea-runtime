@@ -1,0 +1,584 @@
+using DeepSea.Packages;
+using Godot;
+
+namespace DeepSea.Game;
+
+/// <summary>
+/// Builds a complete Godot Forward+ 3D scene directly from BsmLevelData:
+/// BSP geometry + collision, shared StaticMesh ArrayMeshes + colliders, clustered lights,
+/// and modern Remastered+ WorldEnvironment (ACES, SDFGI, SSR, SSAO, VolumetricFog, Bloom).
+/// </summary>
+public static class GodotLevelBuilder
+{
+    public sealed record LevelLandmark(string Label, Vector3 Position, float Yaw);
+
+    public sealed record BuiltLevel(
+        Node3D Root,
+        WorldEnvironment Environment,
+        DirectionalLight3D FillLight,
+        Vector3 SpawnPosition,
+        float SpawnYawRadians,
+        IReadOnlyList<LevelLandmark> Landmarks,
+        Dictionary<int, List<Node3D>> ActorNodes,
+        Dictionary<int, ArrayMesh> SharedStaticMeshes,
+        Dictionary<int, ConcavePolygonShape3D> SharedStaticShapes,
+        Dictionary<int, ArrayMesh> SharedSkeletalMeshes,
+        GodotMaterialFactory MaterialFactory,
+        ArrayMesh? WrenchMesh,
+        ArrayMesh? PistolMesh,
+        int RenderedMeshInstances,
+        int PlacedLights,
+        int ShadowedLights);
+
+    public static BuiltLevel Build(BsmLevelData level)
+    {
+        var root = new Node3D { Name = $"Level_{level.MapName}" };
+        var matFactory = new GodotMaterialFactory();
+
+        // 1) WorldEnvironment — Remastered+ Forward+ Vulkan look (deep Rapture chiaroscuro, ZoneInfo fog/ambient, SSAO, SSR, Bloom)
+        var worldEnv = new WorldEnvironment { Name = "RemasteredEnvironment", Environment = CreateRemasteredEnvironment(enableSdfgi: false, level.Atmosphere) };
+        root.AddChild(worldEnv);
+
+        // Directional fill stays OFF (0.0) in Remastered+ modes so underwater Rapture rooms keep authentic pitch-dark shadows;
+        // enabled only in Neutral Debug mode (F4).
+        var fillLight = new DirectionalLight3D
+        {
+            Name = "SubtleAmbientFill",
+            LightColor = new Color(0.55f, 0.78f, 0.84f),
+            LightEnergy = 0.0f,
+            ShadowEnabled = false,
+            RotationDegrees = new Vector3(-55f, 35f, 0f)
+        };
+        root.AddChild(fillLight);
+
+        // 2) BSP Render World + Solid BSP Collision
+        var bspRoot = new Node3D { Name = "BspWorld" };
+        root.AddChild(bspRoot);
+
+        foreach (var surf in level.BspSurfaces)
+        {
+            if (level.Materials.TryGetValue(surf.MaterialRef, out var rm) && GodotMaterialFactory.IsHiddenEditorMaterial(rm))
+                continue;
+            var mesh = BuildArrayMesh(surf.Vertices, surf.Normals, surf.Uvs, surf.Indices,
+                matFactory.GetOrCreate(surf.MaterialRef, level, forceTwoSided: surf.TwoSided));
+            var mi = new MeshInstance3D { Mesh = mesh };
+            if (surf.Group == BspGroupKind.NonSolid)
+                mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+            bspRoot.AddChild(mi);
+        }
+
+        if (level.BspCollisionTriangles.Length >= 3)
+        {
+            var bspBody = new StaticBody3D { Name = "BspSolidCollision" };
+            var shape = new ConcavePolygonShape3D { Data = ToGodotVectors(level.BspCollisionTriangles), BackfaceCollision = true };
+            bspBody.AddChild(new CollisionShape3D { Shape = shape });
+            bspRoot.AddChild(bspBody);
+        }
+
+        // 3) Build shared Godot ArrayMesh & CollisionShape per unique StaticMesh ONCE
+        var sharedMeshes = new Dictionary<int, ArrayMesh>(level.StaticMeshes.Count);
+        var sharedShapes = new Dictionary<int, ConcavePolygonShape3D>();
+
+        foreach (var (meshRef, data) in level.StaticMeshes)
+        {
+            var arrayMesh = new ArrayMesh();
+            var colTris = new List<Vector3>();
+            var gVerts = ToGodotVectors(data.Positions);
+            var gNorms = ToGodotVectors(data.Normals);
+            var gUvs = ToGodotUvs(data.Uvs);
+
+            foreach (var sec in data.Sections)
+            {
+                if (level.Materials.TryGetValue(sec.MaterialRef, out var rm) && GodotMaterialFactory.IsHiddenEditorMaterial(rm))
+                    continue;
+
+                int idxCount = sec.TriangleCount * 3;
+                var secIdx = new int[idxCount];
+                Array.Copy(data.Indices, sec.FirstIndex, secIdx, 0, idxCount);
+
+                var arrays = new Godot.Collections.Array();
+                arrays.Resize((int)Mesh.ArrayType.Max);
+                arrays[(int)Mesh.ArrayType.Vertex] = gVerts;
+                arrays[(int)Mesh.ArrayType.Normal] = gNorms;
+                arrays[(int)Mesh.ArrayType.TexUV] = gUvs;
+                arrays[(int)Mesh.ArrayType.Index] = secIdx;
+
+                int surfIdx = arrayMesh.GetSurfaceCount();
+                arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+                arrayMesh.SurfaceSetMaterial(surfIdx, matFactory.GetOrCreate(sec.MaterialRef, level));
+
+                if (sec.EnableCollision)
+                {
+                    for (int i = 0; i < secIdx.Length; i++)
+                        colTris.Add(gVerts[secIdx[i]]);
+                }
+            }
+
+            if (arrayMesh.GetSurfaceCount() > 0)
+                sharedMeshes[meshRef] = arrayMesh;
+            if (colTris.Count >= 3)
+                sharedShapes[meshRef] = new ConcavePolygonShape3D { Data = colTris.ToArray(), BackfaceCollision = true };
+        }
+
+        // 3b) Build shared Godot ArrayMeshes for extracted USkeletalMeshes (Splicers, Turrets, Bots, Big Daddies!)
+        var sharedSkelMeshes = new Dictionary<int, ArrayMesh>(level.SkeletalMeshes.Count);
+        foreach (var (skelRef, skel) in level.SkeletalMeshes)
+        {
+            var arrayMesh = new ArrayMesh();
+            var gVerts = ToGodotVectors(skel.Positions);
+            var gNorms = ToGodotVectors(skel.Normals);
+            var gUvs = ToGodotUvs(skel.Uvs);
+
+            foreach (var sec in skel.Sections)
+            {
+                int idxCount = sec.TriangleCount * 3;
+                var secIdx = new int[idxCount];
+                Array.Copy(skel.Indices, sec.FirstIndex, secIdx, 0, idxCount);
+
+                var arrays = new Godot.Collections.Array();
+                arrays.Resize((int)Mesh.ArrayType.Max);
+                arrays[(int)Mesh.ArrayType.Vertex] = gVerts;
+                arrays[(int)Mesh.ArrayType.Normal] = gNorms;
+                arrays[(int)Mesh.ArrayType.TexUV] = gUvs;
+                arrays[(int)Mesh.ArrayType.Index] = secIdx;
+
+                int surfIdx = arrayMesh.GetSurfaceCount();
+                arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+                arrayMesh.SurfaceSetMaterial(surfIdx, matFactory.GetOrCreate(sec.MaterialRef, level));
+            }
+            if (arrayMesh.GetSurfaceCount() > 0)
+                sharedSkelMeshes[skelRef] = arrayMesh;
+        }
+
+        ArrayMesh? wrenchMesh = level.WrenchMeshRef is int wr && sharedMeshes.TryGetValue(wr, out var wm) ? wm : null;
+        ArrayMesh? pistolMesh = level.PistolMeshRef is int pr && sharedMeshes.TryGetValue(pr, out var pm) ? pm : null;
+
+        // 4) Instantiate placed StaticMeshActors cleanly
+        var propsRoot = new Node3D { Name = "StaticMeshes" };
+        root.AddChild(propsRoot);
+        var actorNodes = new Dictionary<int, List<Node3D>>(level.Instances.Count + level.Lights.Count);
+        void RegisterNode(int actorRef, Node3D node)
+        {
+            if (!actorNodes.TryGetValue(actorRef, out var list))
+                actorNodes[actorRef] = list = new List<Node3D>(2);
+            list.Add(node);
+        }
+        int meshInstances = 0;
+
+        foreach (var inst in level.Instances)
+        {
+            if (!sharedMeshes.TryGetValue(inst.StaticMeshRef, out var mesh))
+                continue;
+
+            var basis = new Basis(ToGodot(inst.BasisX), ToGodot(inst.BasisY), ToGodot(inst.BasisZ));
+            if (MathF.Abs(basis.Determinant()) < 1e-6f) continue;
+
+            var xform = new Transform3D(basis, ToGodot(inst.Position));
+
+            if (inst.Visible)
+            {
+                var mi = new MeshInstance3D
+                {
+                    Name = inst.ActorName,
+                    Mesh = mesh,
+                    Transform = xform
+                };
+                if (level.StaticMeshes.TryGetValue(inst.StaticMeshRef, out var md) &&
+                    md.Sections.All(s => level.Materials.TryGetValue(s.MaterialRef, out var rm) &&
+                                         rm.ShaderKind is MaterialShaderKind.LightBeam or MaterialShaderKind.Fluid))
+                {
+                    mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                }
+                propsRoot.AddChild(mi);
+                RegisterNode(inst.ActorExportRef, mi);
+                meshInstances++;
+            }
+
+            if (inst.Collidable && sharedShapes.TryGetValue(inst.StaticMeshRef, out var colShape))
+            {
+                var body = new StaticBody3D { Transform = xform };
+                body.AddChild(new CollisionShape3D { Shape = colShape });
+                propsRoot.AddChild(body);
+                RegisterNode(inst.ActorExportRef, body);
+            }
+        }
+
+        // 4b) Instantiate placed world SkeletalMesh actors (ReactiveAnimatedMesh, Turnstiles, SecurityCameras, etc.)
+        foreach (var sk in level.PlacedSkeletalInstances)
+        {
+            if (!sharedSkelMeshes.TryGetValue(sk.SkeletalMeshRef, out var skMesh))
+                continue;
+            var basis = new Basis(ToGodot(sk.BasisX), ToGodot(sk.BasisY), ToGodot(sk.BasisZ));
+            if (MathF.Abs(basis.Determinant()) < 1e-6f) continue;
+            var xform = new Transform3D(basis, ToGodot(sk.Position));
+            if (sk.Visible)
+            {
+                var mi = new MeshInstance3D
+                {
+                    Name = sk.ActorName,
+                    Mesh = skMesh,
+                    Transform = xform
+                };
+                propsRoot.AddChild(mi);
+                RegisterNode(sk.ActorExportRef, mi);
+                meshInstances++;
+            }
+        }
+
+        // 5) Clustered Forward+ Lighting — place ALL map lights with GPU DistanceFade culling!
+        // Only lights within ~38m of the camera shade fragments, so every room has full Rapture lighting at high FPS.
+        var lightsRoot = new Node3D { Name = "Lights" };
+        root.AddChild(lightsRoot);
+
+        var orderedLights = level.Lights
+            .OrderByDescending(l => (l.CastShadows ? 2.2f : 1f) * l.Brightness * l.RangeMeters)
+            .ToList();
+
+        int placedLights = 0, shadowedLights = 0;
+        const int MaxLights = 1200;
+        const int MaxShadowedLights = 12;
+
+        foreach (var l in orderedLights)
+        {
+            if (placedLights >= MaxLights) break;
+            var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
+            float range = Math.Clamp(l.RangeMeters * 1.18f, 1.5f, 34f);
+            float energy = l.LightType == 0 ? 0f : Math.Clamp(l.Brightness * 1.35f, 0.0f, 4.8f);
+            bool enableShadow = shadowedLights < MaxShadowedLights && l.CastShadows && l.RangeMeters >= 4.0f && energy >= 0.85f;
+
+            if (l.Kind == LevelLightKind.Spot)
+            {
+                var spot = new SpotLight3D
+                {
+                    Name = l.ActorName,
+                    Position = ToGodot(l.Position),
+                    LightColor = color,
+                    LightEnergy = energy * 1.25f,
+                    SpotRange = range,
+                    SpotAngle = Math.Clamp(l.ConeDegrees * 1.05f, 14f, 78f),
+                    SpotAttenuation = 1.50f,
+                    ShadowEnabled = enableShadow,
+                    ShadowBlur = 1.3f,
+                    DistanceFadeEnabled = true,
+                    DistanceFadeBegin = 26f,
+                    DistanceFadeShadow = 18f,
+                    DistanceFadeLength = 10f,
+                };
+                var dir = ToGodot(l.Direction);
+                if (dir.LengthSquared() > 1e-4f)
+                {
+                    var up = MathF.Abs(dir.Normalized().Dot(Vector3.Up)) > 0.95f ? Vector3.Right : Vector3.Up;
+                    spot.LookAtFromPosition(spot.Position, spot.Position + dir, up);
+                }
+                lightsRoot.AddChild(spot);
+                RegisterNode(l.ActorExportRef, spot);
+            }
+            else
+            {
+                var omni = new OmniLight3D
+                {
+                    Name = l.ActorName,
+                    Position = ToGodot(l.Position),
+                    LightColor = color,
+                    LightEnergy = energy,
+                    OmniRange = range,
+                    OmniAttenuation = 1.65f,
+                    OmniShadowMode = OmniLight3D.ShadowMode.DualParaboloid,
+                    ShadowEnabled = enableShadow,
+                    ShadowBlur = 1.3f,
+                    DistanceFadeEnabled = true,
+                    DistanceFadeBegin = 26f,
+                    DistanceFadeShadow = 18f,
+                    DistanceFadeLength = 10f,
+                };
+                lightsRoot.AddChild(omni);
+                RegisterNode(l.ActorExportRef, omni);
+            }
+
+            placedLights++;
+            if (enableShadow) shadowedLights++;
+        }
+
+        // 6) Collect spawn landmarks: Primary PlayerStart at index 0 + remaining starts + well-lit walkable PathNodes (F6 tour!)
+        // In UE2.5, PlayerStart.Location is the capsule center (~0.80m above feet); DeepSeaApp snaps onto a solid floor if present.
+        var landmarks = new List<LevelLandmark>();
+        var primaryStart = level.SelectPrimaryPlayerStart();
+        if (primaryStart is not null)
+        {
+            string startLabel = !string.IsNullOrWhiteSpace(primaryStart.Label) ? primaryStart.Label : primaryStart.ActorName;
+            landmarks.Add(new LevelLandmark(startLabel, ToGodot(primaryStart.Position), primaryStart.YawRadians));
+        }
+        foreach (var ps in level.PlayerStarts)
+        {
+            if (primaryStart is not null && ps.ActorExportRef == primaryStart.ActorExportRef) continue;
+            string psLabel = !string.IsNullOrWhiteSpace(ps.Label) ? ps.Label : ps.ActorName;
+            landmarks.Add(new LevelLandmark(psLabel, ToGodot(ps.Position), ps.YawRadians));
+        }
+
+        if (level.WalkableNodes.Count > 0)
+        {
+            var gNodes = level.WalkableNodes.Select(ToGodot).ToList();
+            var gLights = level.Lights.Select(l => (Pos: ToGodot(l.Position), Score: l.Brightness * Math.Min(l.RangeMeters, 15f))).ToList();
+
+            // Rank PathNodes by local nearby light richness so F6 jumps directly into iconic lit Rapture rooms!
+            var rankedNodes = gNodes
+                .Select((pos, idx) =>
+                {
+                    float lightSum = 0f;
+                    foreach (var lt in gLights)
+                    {
+                        float d2 = pos.DistanceSquaredTo(lt.Pos);
+                        if (d2 < 144f) lightSum += lt.Score / (1f + d2 * 0.15f);
+                    }
+                    return (Pos: pos, Score: lightSum);
+                })
+                .OrderByDescending(x => x.Score)
+                .ToList();
+
+            int roomNum = 1;
+            foreach (var cand in rankedNodes)
+            {
+                if (landmarks.Count >= 10) break;
+                if (landmarks.Any(existing => existing.Position.DistanceTo(cand.Pos) < 22f))
+                    continue;
+
+                // Aim horizontally toward a neighboring PathNode 5..18m away (looks straight down the room/hall!)
+                float yaw = 0f;
+                var lookTarget = gNodes
+                    .Where(other =>
+                    {
+                        float d = cand.Pos.DistanceTo(other);
+                        return d >= 5f && d <= 18f && MathF.Abs(other.Y - cand.Pos.Y) < 2.2f;
+                    })
+                    .OrderBy(other => cand.Pos.DistanceTo(other))
+                    .FirstOrDefault();
+                if (lookTarget != Vector3.Zero)
+                {
+                    var dir = lookTarget - cand.Pos;
+                    yaw = MathF.Atan2(-dir.X, -dir.Z);
+                }
+
+                landmarks.Add(new LevelLandmark($"Room {roomNum++}", cand.Pos + new Vector3(0, 0.15f, 0), yaw));
+            }
+        }
+        else
+        {
+            var interiorRoomLights = level.Lights
+                .Where(l => l.RangeMeters is >= 4.0f and <= 18.0f && l.Brightness >= 0.75f)
+                .OrderByDescending(l => l.Brightness * l.RangeMeters);
+            foreach (var l in interiorRoomLights)
+            {
+                if (landmarks.Count >= 8) break;
+                var lp = ToGodot(l.Position);
+                if (landmarks.All(existing => existing.Position.DistanceTo(lp) > 20f))
+                    landmarks.Add(new LevelLandmark($"Room ({l.ActorName})", lp - new Vector3(0, 1.35f, 0), 0f));
+            }
+        }
+
+        // Prefer PlayerStart1 if present (in Welcome/Medical, PlayerStart0 is often inside an unspawned Bathysphere/airlock!)
+        // Also append one landmark facing a live Splicer/Enemy spawn for easy combat testing via F6!
+        var firstSkelEnemy = level.EnemySpawns.FirstOrDefault(e => e.SkeletalMeshRef > 0 && e.Kind == EnemySpawnKind.Splicer)
+                          ?? level.EnemySpawns.FirstOrDefault(e => e.SkeletalMeshRef > 0);
+        if (firstSkelEnemy is not null)
+        {
+            var ep = ToGodot(firstSkelEnemy.Position);
+            var forward = new Vector3(-MathF.Sin(firstSkelEnemy.YawRadians), 0f, -MathF.Cos(firstSkelEnemy.YawRadians));
+            var viewPos = ep + forward * 3.8f + new Vector3(0f, 0.25f, 0f);
+            float lookYaw = MathF.Atan2(-(ep.X - viewPos.X), -(ep.Z - viewPos.Z));
+            landmarks.Add(new LevelLandmark($"Enemy ({firstSkelEnemy.Label})", viewPos, lookYaw));
+        }
+
+        // Add a landmark facing a Big Daddy when present on the map (for F6 tour & visual shader/attachment checks)
+        var firstBigDaddy = level.EnemySpawns.FirstOrDefault(e => e.Kind == EnemySpawnKind.BigDaddy);
+        if (firstBigDaddy is not null)
+        {
+            var bp = ToGodot(firstBigDaddy.Position);
+            var bFwd = new Vector3(-MathF.Sin(firstBigDaddy.YawRadians), 0f, -MathF.Cos(firstBigDaddy.YawRadians));
+            var viewPos = bp + bFwd * 4.2f + new Vector3(0f, 0.35f, 0f);
+            float lookYaw = MathF.Atan2(-(bp.X - viewPos.X), -(bp.Z - viewPos.Z));
+            landmarks.Add(new LevelLandmark($"BigDaddy ({firstBigDaddy.Label})", viewPos, lookYaw));
+        }
+
+        // Add a landmark facing the first shockable door (e.g. TunnelEntranceDoor + LoungeDoorControl) for easy inspection!
+        var shockDoor = level.Doors.FirstOrDefault(d => d.IsShockable)
+                     ?? level.Doors.FirstOrDefault(d => d.SkeletalMeshRef > 0 || d.StaticMeshRef > 0);
+        if (shockDoor is not null)
+        {
+            var dp = ToGodot(shockDoor.Position);
+            Vector3 doorFwd = shockDoor.BasisX is { } dbx && dbx.LengthSquared() > 1e-4f
+                ? ToGodot(dbx).Normalized()
+                : new Vector3(-MathF.Sin(shockDoor.YawRadians), 0f, -MathF.Cos(shockDoor.YawRadians));
+            var viewPos = dp + doorFwd * 3.6f + new Vector3(0f, 0.35f, 0f);
+            float lookYaw = MathF.Atan2(-(dp.X - viewPos.X), -(dp.Z - viewPos.Z));
+            landmarks.Add(new LevelLandmark($"Door ({shockDoor.Label})", viewPos, lookYaw));
+        }
+
+        // Add a landmark for a multi-leaf door (e.g. WelcomeDoors / SlidingStoreDoors) if distinct from shockDoor
+        var doubleDoor = level.Doors.FirstOrDefault(d => d.Attachments.Count >= 2 && d != shockDoor);
+        if (doubleDoor is not null)
+        {
+            var dp = ToGodot(doubleDoor.Position);
+            Vector3 doorFwd = doubleDoor.BasisX is { } dbx && dbx.LengthSquared() > 1e-4f
+                ? ToGodot(dbx).Normalized()
+                : new Vector3(-MathF.Sin(doubleDoor.YawRadians), 0f, -MathF.Cos(doubleDoor.YawRadians));
+            var viewPos = dp + doorFwd * 3.8f + new Vector3(0f, 0.35f, 0f);
+            float lookYaw = MathF.Atan2(-(dp.X - viewPos.X), -(dp.Z - viewPos.Z));
+            landmarks.Add(new LevelLandmark($"DoubleDoor ({doubleDoor.Label})", viewPos, lookYaw));
+        }
+
+        // Add a landmark facing an iconic animated world setpiece (e.g. AnimatedShutters, GathererGirl, ElevatorFall, BHDoorBuckle)
+        var setpiece = level.PlacedSkeletalInstances.FirstOrDefault(sk =>
+            sk.Visible &&
+            ((sk.Label ?? sk.ActorName).Contains("Shutter", StringComparison.OrdinalIgnoreCase) ||
+             (sk.Label ?? sk.ActorName).Contains("Gatherer", StringComparison.OrdinalIgnoreCase) ||
+             (sk.Label ?? sk.ActorName).Contains("ElevatorFall", StringComparison.OrdinalIgnoreCase) ||
+             (sk.Label ?? sk.ActorName).Contains("BHDoorBuckle", StringComparison.OrdinalIgnoreCase)));
+        if (setpiece is not null)
+        {
+            var spPos = ToGodot(setpiece.Position);
+            var spFwd = ToGodot(setpiece.BasisX).LengthSquared() > 1e-4f ? ToGodot(setpiece.BasisX).Normalized() : Vector3.Forward;
+            var viewPos = spPos + spFwd * 3.6f + new Vector3(0f, 0.45f, 0f);
+            float lookYaw = MathF.Atan2(-(spPos.X - viewPos.X), -(spPos.Z - viewPos.Z));
+            landmarks.Add(new LevelLandmark($"Setpiece ({setpiece.Label ?? setpiece.ActorName})", viewPos, lookYaw));
+        }
+
+        var initial = landmarks.Count > 0 ? landmarks[0] : new LevelLandmark("Origin", new Vector3(0, 2, 0), 0f);
+
+        return new BuiltLevel(root, worldEnv, fillLight, initial.Position, initial.Yaw, landmarks, actorNodes,
+            sharedMeshes, sharedShapes, sharedSkelMeshes, matFactory, wrenchMesh, pistolMesh, meshInstances, placedLights, shadowedLights);
+    }
+
+    public static Godot.Environment CreateRemasteredEnvironment(bool enableSdfgi, LevelAtmosphere? atmosphere = null)
+    {
+        Color ambColor = atmosphere is not null
+            ? new Color(
+                Math.Clamp(atmosphere.AmbientColor.Rf, 0.04f, 0.24f),
+                Math.Clamp(atmosphere.AmbientColor.Gf, 0.06f, 0.28f),
+                Math.Clamp(atmosphere.AmbientColor.Bf, 0.06f, 0.30f))
+            : new Color(0.09f, 0.14f, 0.16f);
+
+        Color fogColor = atmosphere is not null
+            ? new Color(
+                Math.Clamp(atmosphere.FogColor.Rf * 1.1f, 0.04f, 0.22f),
+                Math.Clamp(atmosphere.FogColor.Gf * 1.15f, 0.08f, 0.28f),
+                Math.Clamp(atmosphere.FogColor.Bf * 1.1f, 0.07f, 0.26f))
+            : new Color(0.08f, 0.14f, 0.13f);
+
+        // Very dim underwater reflection sky so polished brass/marble catch subtle dark-teal/amber reflections
+        // without flooding unlit Rapture corners with daylight!
+        var skyMat = new ProceduralSkyMaterial
+        {
+            SkyTopColor = new Color(0.015f, 0.048f, 0.062f),
+            SkyHorizonColor = new Color(0.045f, 0.085f, 0.080f),
+            GroundHorizonColor = new Color(0.055f, 0.042f, 0.028f),
+            GroundBottomColor = new Color(0.012f, 0.015f, 0.018f),
+            EnergyMultiplier = 0.16f
+        };
+        var sky = new Sky { SkyMaterial = skyMat };
+
+        return new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color,
+            BackgroundColor = new Color(0.008f, 0.020f, 0.026f),
+            Sky = sky,
+            AmbientLightSource = Godot.Environment.AmbientSource.Color,
+            AmbientLightSkyContribution = 0.0f,
+            AmbientLightColor = ambColor,
+            AmbientLightEnergy = 0.30f,
+            ReflectedLightSource = Godot.Environment.ReflectionSource.Sky,
+
+            TonemapMode = Godot.Environment.ToneMapper.Aces,
+            TonemapExposure = 1.14f,
+            TonemapWhite = 5.5f,
+
+            GlowEnabled = true,
+            GlowNormalized = true,
+            GlowIntensity = 0.36f,
+            GlowStrength = 0.65f,
+            GlowBloom = 0.12f,
+            GlowHdrThreshold = 1.25f,
+            GlowBlendMode = Godot.Environment.GlowBlendModeEnum.Softlight,
+
+            SsaoEnabled = true,
+            SsaoRadius = 1.0f,
+            SsaoIntensity = 1.55f,
+
+            SsilEnabled = !enableSdfgi,
+            SsilRadius = 4.0f,
+            SsilIntensity = 0.45f,
+
+            SsrEnabled = true,
+            SsrMaxSteps = 24,
+            SsrFadeIn = 0.15f,
+            SsrFadeOut = 2.0f,
+
+            SdfgiEnabled = enableSdfgi,
+            SdfgiUseOcclusion = enableSdfgi,
+            SdfgiBounceFeedback = 0.35f,
+            SdfgiCascades = 3,
+            SdfgiMinCellSize = 0.4f,
+            SdfgiEnergy = 0.6f,
+
+            VolumetricFogEnabled = true,
+            VolumetricFogDensity = 0.0085f,
+            VolumetricFogAlbedo = fogColor,
+            VolumetricFogEmission = new Color(fogColor.R * 0.18f, fogColor.G * 0.22f, fogColor.B * 0.20f),
+            VolumetricFogEmissionEnergy = 0.10f,
+            VolumetricFogAnisotropy = 0.55f,
+            VolumetricFogLength = 38f,
+        };
+    }
+
+    public static Godot.Environment CreateNeutralDebugEnvironment() => new()
+    {
+        BackgroundMode = Godot.Environment.BGMode.Color,
+        BackgroundColor = new Color(0.18f, 0.20f, 0.24f),
+        AmbientLightSource = Godot.Environment.AmbientSource.Color,
+        AmbientLightColor = new Color(0.85f, 0.88f, 0.92f),
+        AmbientLightEnergy = 1.2f,
+        TonemapMode = Godot.Environment.ToneMapper.Linear,
+        GlowEnabled = false,
+        SsaoEnabled = false,
+        SsrEnabled = false,
+        SdfgiEnabled = false,
+        VolumetricFogEnabled = false,
+    };
+
+    private static ArrayMesh BuildArrayMesh(
+        System.Numerics.Vector3[] verts,
+        System.Numerics.Vector3[] norms,
+        System.Numerics.Vector2[] uvs,
+        int[] indices,
+        Material mat)
+    {
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = ToGodotVectors(verts);
+        arrays[(int)Mesh.ArrayType.Normal] = ToGodotVectors(norms);
+        arrays[(int)Mesh.ArrayType.TexUV] = ToGodotUvs(uvs);
+        arrays[(int)Mesh.ArrayType.Index] = indices;
+
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        mesh.SurfaceSetMaterial(0, mat);
+        return mesh;
+    }
+
+    private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+
+    private static Vector3[] ToGodotVectors(System.Numerics.Vector3[] src)
+    {
+        var dst = new Vector3[src.Length];
+        for (int i = 0; i < src.Length; i++)
+            dst[i] = new Vector3(src[i].X, src[i].Y, src[i].Z);
+        return dst;
+    }
+
+    private static Vector2[] ToGodotUvs(System.Numerics.Vector2[] src)
+    {
+        var dst = new Vector2[src.Length];
+        for (int i = 0; i < src.Length; i++)
+            dst[i] = new Vector2(src[i].X, src[i].Y);
+        return dst;
+    }
+}

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security, clean-room or copyright concern privately
+    url: https://github.com/FrostySL/deep-sea-runtime/security/advisories/new
+    about: Send the maintainer a confidential report through GitHub Private Vulnerability Reporting.
+  - name: Start a gameplay fork
+    url: https://docs.github.com/en/pull-requests/how-tos/work-with-forks/fork-a-repo
+    about: Use Discussions in your own GPLv3 fork for alternate controls, gameplay overhauls or custom campaigns.

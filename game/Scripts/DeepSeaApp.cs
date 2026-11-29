@@ -1,0 +1,1259 @@
+using System.Text.Json;
+using DeepSea.Core;
+using DeepSea.Packages;
+using Godot;
+
+namespace DeepSea.Game;
+
+/// <summary>Loads a campaign map, connects the player controls and runs the level simulation.</summary>
+public partial class DeepSeaApp : Node3D
+{
+    private static string QuickSavePath => ProjectSettings.GlobalizePath("user://saves/quicksave.json");
+
+    private string _originalRoot = "";
+    private string? _remasteredRoot;
+    private string _currentMap = "1-Welcome.bsm";
+    private string? _screenshotPath;
+    private const string CaptureProtocol = "primary-start-v1";
+    private sealed record CaptureRequest(string TextureMode, string CameraFile, bool Replay);
+    private sealed record CameraPose(string Protocol, string Map, float[] Transform, float Fov);
+    private CaptureRequest? _capture;
+    private bool _shuttingDown;
+    private int _smokeFrames;
+    private int _renderedFrames;
+    private double _steadyDeltaSum;
+    private int _steadyFrameCount;
+    private double _lastBuildMs;
+    private int _lightingMode; // 0 = Remastered+ (SSIL/SSR/Fog/Bloom), 1 = Ultra (+SDFGI), 2 = Neutral Debug
+    private int _landmarkIndex;
+    private int _requestedLandmark = -1;
+    private string? _requestedLandmarkName;
+    private bool _runIntroOnLoad;
+    private float _simulateSeconds;
+    private readonly List<(float TimeSeconds, string MessageClass, string SenderLabel)> _injectedEvents = new();
+    private int _nextInjectedEventIndex;
+    private Vector3? _overrideCameraPos;
+    private float? _overrideCameraYawDeg;
+    private float? _overrideCameraPitchDeg;
+    private Vector3? _pendingFloorSnapCenter;
+    private bool _showHud = true;
+
+    private BulkTextureCatalog? _origBulk;
+    private BulkTextureCatalog? _remBulk;
+    private GltfRigLoader _rigLoader = null!;
+    private IReadOnlyList<string> _availableMaps = Array.Empty<string>();
+    private GodotLevelBuilder.BuiltLevel? _builtLevel;
+    private LevelLoadStats? _currentStats;
+    private LevelAtmosphere? _currentAtmosphere;
+    private PlayerController _player = null!;
+    private AudioManager _audio = null!;
+    private PlayerState _playerState = null!;
+    private readonly HandControlProfile _handProfile = new();
+    private WorldRuntimeController? _worldRuntime;
+    private EnemyManager? _enemyManager;
+
+    private CanvasLayer _uiLayer = null!;
+    private ColorRect _damageFlash = null!;
+    private ColorRect _blurOverlay = null!;
+    private ColorRect _cutsceneFade = null!;
+    private ColorRect _letterboxTop = null!;
+    private ColorRect _letterboxBottom = null!;
+    private Label _hudLabel = null!;
+    private PanelContainer _mapPanel = null!;
+    private PanelContainer _vitalsPanel = null!;
+    private PanelContainer _weaponPanel = null!;
+    private ColorRect _crosshair = null!;
+    private ProgressBar _healthBar = null!;
+    private ProgressBar _eveBar = null!;
+    private Label _vitalsLabel = null!;
+    private Label _weaponLabel = null!;
+    private Label _promptLabel = null!;
+    private Label _toastLabel = null!;
+    private PanelContainer _objectivePanel = null!;
+    private Label _objectiveLabel = null!;
+    private PanelContainer _subtitlePanel = null!;
+    private Label _subtitleLabel = null!;
+    private Label _trainingLabel = null!;
+    private float _damageFlashTimer;
+    private float _toastTimer;
+
+    public override void _ExitTree()
+    {
+        _rigLoader?.ClearCaches();
+        _builtLevel = null;
+        _worldRuntime = null;
+        _enemyManager = null;
+    }
+
+    public override void _Ready()
+    {
+        GetTree().AutoAcceptQuit = false;
+        GetTree().Root.CloseRequested += OnWindowCloseRequested;
+        string[] args = OS.GetCmdlineUserArgs();
+        if (!args.Any(a => a is "--capture-preset" or "--read-camera" or "--write-camera"))
+        {
+            InitializeGame();
+            return;
+        }
+
+        try
+        {
+            _capture = ParseCaptureRequest(args);
+            GD.Seed(1);
+            InitializeGame();
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"Capture initialization failed: {ex.Message}");
+            ProcessMode = ProcessModeEnum.Disabled;
+            _ = QuitAsync(1);
+        }
+    }
+
+    private void InitializeGame()
+    {
+        ParseArgs();
+        if (_originalRoot.Length == 0 || !Directory.Exists(Path.Combine(_originalRoot, "Content", "Maps")))
+        {
+            GD.PushError("Original campaign maps were not found. Set DEEPSEA_ORIGINAL_ROOT or pass --original-root.");
+            ProcessMode = ProcessModeEnum.Disabled;
+            _ = QuitAsync(1);
+            return;
+        }
+
+        string origBdc = Path.Combine(_originalRoot, "Content", "BulkContent", "Catalog.bdc");
+        if (File.Exists(origBdc)) _origBulk = new BulkTextureCatalog(origBdc);
+
+        if (!string.IsNullOrEmpty(_remasteredRoot))
+        {
+            string remBdc = Path.Combine(_remasteredRoot, "ContentBaked", "pc", "BulkContent", "Catalog.bdc");
+            if (File.Exists(remBdc)) _remBulk = new BulkTextureCatalog(remBdc);
+        }
+
+        _rigLoader = new GltfRigLoader();
+
+        // Load real BioShock weapon/plasmid configs from ConfigINI.IBF
+        string iniPath = Path.Combine(_originalRoot, "Content", "ConfigINI.IBF");
+        if (File.Exists(iniPath))
+        {
+            var ini = new ConfigIniArchive(iniPath);
+            var (w, p, b) = ini.ReadCoreCombatConfigs();
+            _playerState = new PlayerState(
+                p.MagazineSize, p.MaxAmmoReserve,
+                w.BaseDamage, w.TraceDistanceMeters, w.ShockedBonusMultiplier,
+                p.BaseDamage, p.FireRate, p.ReloadRate,
+                b.EveCost, b.Damage, b.StunSeconds);
+        }
+        else
+        {
+            _playerState = new PlayerState();
+        }
+
+        _availableMaps = BsmLevelLoader.DiscoverCampaignMaps(_originalRoot);
+
+        _audio = new AudioManager { Name = "AudioManager" };
+        AddChild(_audio);
+        _audio.Initialize(_originalRoot);
+
+        _player = new PlayerController { Name = "Player" };
+        _player.FootstepTriggered += () => _audio.PlaySfx("step");
+        _player.MoverBumped += rid => _worldRuntime?.TryBumpMover(rid);
+        AddChild(_player);
+        _player.ViewModel.HandSequenceCompleted += seq => _worldRuntime?.CutsceneDirector.CompleteSequence(seq);
+
+        _handProfile.FireWeaponRequested += PerformPrimaryAttack;
+        _handProfile.CastPlasmidRequested += PerformElectroBolt;
+        _handProfile.SwapStarted += () => _audio.PlaySfx("switch");
+        _player.ViewModel.BindHandProfile(_handProfile);
+
+        BuildUi();
+        LoadMap(_currentMap);
+
+        if (_smokeFrames <= 0 && string.IsNullOrEmpty(_screenshotPath))
+        {
+            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
+            DisplayServer.WindowMoveToForeground();
+            Input.MouseMode = Input.MouseModeEnum.Visible;
+        }
+    }
+
+    private void ParseArgs()
+    {
+        var args = OS.GetCmdlineUserArgs();
+        bool originalTexturesOnly = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string a = args[i];
+            if (a == "--map" && i + 1 < args.Length) _currentMap = args[++i];
+            else if (a == "--original-root" && i + 1 < args.Length) _originalRoot = args[++i];
+            else if (a == "--remastered-root" && i + 1 < args.Length) _remasteredRoot = args[++i];
+            else if (a == "--no-remastered-textures") originalTexturesOnly = true;
+            else if (a == "--texture-mode" && i + 1 < args.Length)
+                originalTexturesOnly |= args[++i].Equals("original", StringComparison.OrdinalIgnoreCase);
+            else if (a == "--screenshot" && i + 1 < args.Length) _screenshotPath = args[++i];
+            else if (a == "--smoke-frames" && i + 1 < args.Length && int.TryParse(args[++i], out int sf)) _smokeFrames = sf;
+            else if (a == "--landmark" && i + 1 < args.Length)
+            {
+                string val = args[++i];
+                if (int.TryParse(val, out int lm)) _requestedLandmark = lm;
+                else _requestedLandmarkName = val;
+            }
+            else if (a == "--run-intro") _runIntroOnLoad = true;
+            else if (a == "--simulate-seconds" && i + 1 < args.Length &&
+                     float.TryParse(args[++i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sim))
+                _simulateSeconds = Math.Max(0f, sim);
+            else if (a == "--inject-event" && i + 1 < args.Length)
+            {
+                string[] parts = args[++i].Split(':', 3);
+                if (parts.Length == 3 &&
+                    float.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float evTime) &&
+                    !string.IsNullOrWhiteSpace(parts[1]) && !string.IsNullOrWhiteSpace(parts[2]))
+                {
+                    _injectedEvents.Add((evTime, parts[1].Trim(), parts[2].Trim()));
+                }
+            }
+            else if (a == "--camera-pos" && i + 1 < args.Length)
+            {
+                string[] parts = args[++i].Split(',');
+                if (parts.Length == 3 &&
+                    float.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cx) &&
+                    float.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cy) &&
+                    float.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cz))
+                {
+                    _overrideCameraPos = new Vector3(cx, cy, cz);
+                }
+            }
+            else if (a == "--camera-yaw" && i + 1 < args.Length &&
+                     float.TryParse(args[++i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cyaw))
+                _overrideCameraYawDeg = cyaw;
+            else if (a == "--camera-pitch" && i + 1 < args.Length &&
+                     float.TryParse(args[++i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cpitch))
+                _overrideCameraPitchDeg = cpitch;
+        }
+        _injectedEvents.Sort((a, b) => a.TimeSeconds.CompareTo(b.TimeSeconds));
+        _originalRoot = GamePaths.FindOriginalRoot(_originalRoot) ?? "";
+        _remasteredRoot = GamePaths.FindRemasteredRoot(_remasteredRoot, originalTexturesOnly);
+    }
+
+    private void LoadMap(string mapFile, PlayerSaveState? pendingRestore = null)
+    {
+        if (_builtLevel is not null)
+        {
+            _builtLevel.Root.QueueFree();
+            _builtLevel = null;
+            _worldRuntime = null;
+            _enemyManager = null;
+        }
+
+        string mapPath = Path.IsPathRooted(mapFile)
+            ? mapFile
+            : Path.Combine(_originalRoot, "Content", "Maps", mapFile);
+
+        GD.Print($"[Deep Sea Runtime] Loading {Path.GetFileName(mapPath)}...");
+        var data = BsmLevelLoader.LoadMap(mapPath, _origBulk, _remBulk, decodeTextures: true);
+        _currentStats = data.Stats;
+        _currentAtmosphere = data.Atmosphere;
+        _currentMap = Path.GetFileName(mapPath);
+
+        var buildSw = System.Diagnostics.Stopwatch.StartNew();
+        _builtLevel = GodotLevelBuilder.Build(data);
+        AddChild(_builtLevel.Root);
+
+        _worldRuntime = new WorldRuntimeController(
+            data, _builtLevel.Root, _builtLevel.ActorNodes,
+            _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
+            _rigLoader, _builtLevel.MaterialFactory,
+            _audio, _playerState, _originalRoot, ShowToast);
+        _worldRuntime.LevelChangeRequested += nextMap => CallDeferred(nameof(DeferredLoadMap), nextMap);
+
+        _enemyManager = new EnemyManager(
+            data, _builtLevel.Root, _builtLevel.SharedStaticMeshes, _builtLevel.SharedSkeletalMeshes,
+            _builtLevel.MaterialFactory, _rigLoader, _audio, _playerState, ShowToast, OnPlayerDamaged,
+            _worldRuntime.TryGetRootMotionTrack);
+        _enemyManager.SequenceCompleted += seq => _worldRuntime?.CutsceneDirector.CompleteSequence(seq);
+        _enemyManager.MovementGoalReached += (lbl, goal) => _worldRuntime?.NotifyMovementGoalReached(lbl, goal);
+        _worldRuntime.ActorVisibilityChanged += _enemyManager.OnActorVisibilityChanged;
+        _worldRuntime.MoverTagMoved += _enemyManager.OnMoverTagMoved;
+        _worldRuntime.ForcedPlayerMoveRequested += req =>
+        {
+            var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel);
+            _player.Teleport(pos, yaw);
+        };
+
+        var choreo = _worldRuntime.ChoreographyDirector;
+        choreo.PlayerMovementLockChanged += locked => _player.MovementDisabled = locked;
+        choreo.HudDisplayStateChanged += hidden => ApplyGameplayHudVisibility(!hidden);
+        choreo.AiSpawnRequested += req =>
+        {
+            var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.SpawnLocationLabel);
+            _enemyManager.SpawnDynamicEnemy(req, pos, yaw);
+        };
+        choreo.MovementGoalPosted += req =>
+        {
+            var (pos, _) = _worldRuntime.ResolveMarkerTransform(req.DestinationLabel);
+            _enemyManager.ApplyMovementGoal(req, pos);
+        };
+        choreo.PawnTeleportRequested += req =>
+        {
+            var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel);
+            if (req.PawnLabel.Equals("Player", StringComparison.OrdinalIgnoreCase))
+                _player.Teleport(pos, yaw);
+            else
+                _enemyManager.TeleportEnemy(req, pos, yaw);
+        };
+        choreo.PawnPhysicsChanged += req =>
+        {
+            if (!req.TargetLabel.Equals("Player", StringComparison.OrdinalIgnoreCase))
+                _enemyManager.ApplyPawnPhysics(req);
+        };
+
+        _worldRuntime.SequenceStarted += seq =>
+        {
+            if (seq.IsFirstPersonHands)
+                _player.ViewModel.PlayCutsceneHandClip(seq.ClipName, seq.AnimationRate, seq.HoldFinalPose, seq.Loop, seq);
+            else
+                _enemyManager.OnSequenceStarted(seq);
+        };
+        _worldRuntime.SequenceStopped += seq =>
+        {
+            if (seq.IsFirstPersonHands)
+                _player.ViewModel.StopCutsceneHandClip();
+            else
+                _enemyManager.OnSequenceStopped(seq);
+        };
+
+        _player.ViewModel.InitializeAnimatedHands(_rigLoader, data, _builtLevel.MaterialFactory);
+        _player.ViewModel.ApplyOriginalWeaponMeshes(_builtLevel.WrenchMesh, _builtLevel.PistolMesh);
+
+        buildSw.Stop();
+        _lastBuildMs = buildSw.Elapsed.TotalMilliseconds;
+        _steadyDeltaSum = 0;
+        _steadyFrameCount = 0;
+        ApplyLightingPreset();
+
+        _landmarkIndex = 0;
+        if (_requestedLandmark >= 0 && _builtLevel.Landmarks.Count > 0)
+        {
+            _landmarkIndex = _requestedLandmark % _builtLevel.Landmarks.Count;
+            _requestedLandmark = -1;
+        }
+        else if (!string.IsNullOrEmpty(_requestedLandmarkName) && _builtLevel.Landmarks.Count > 0)
+        {
+            for (int li = 0; li < _builtLevel.Landmarks.Count; li++)
+            {
+                if (_builtLevel.Landmarks[li].Label.Contains(_requestedLandmarkName, StringComparison.OrdinalIgnoreCase))
+                {
+                    _landmarkIndex = li;
+                    break;
+                }
+            }
+            _requestedLandmarkName = null;
+        }
+
+        _player.MovementDisabled = false;
+        ApplyGameplayHudVisibility(true);
+
+        if (pendingRestore is not null)
+        {
+            _worldRuntime.RestoreSave(pendingRestore);
+            _enemyManager.RestoreDefeated(pendingRestore.DefeatedEnemies);
+            _player.ViewModel.SetWeapon(_playerState.ActiveWeapon);
+            _player.Teleport(new Vector3(pendingRestore.PosX, pendingRestore.PosY, pendingRestore.PosZ),
+                pendingRestore.Yaw, pendingRestore.Pitch);
+            ShowToast($"Loaded Quicksave ({pendingRestore.MapName})");
+        }
+        else
+        {
+            var spawnLm = _builtLevel.Landmarks.Count > 0 ? _builtLevel.Landmarks[_landmarkIndex] : null;
+            var rawSpawn = spawnLm?.Position ?? _builtLevel.SpawnPosition;
+            float rawYaw = spawnLm?.Yaw ?? _builtLevel.SpawnYawRadians;
+            // UE2.5 PlayerStart.Location is the capsule center (+78 UU = 0.78m above feet), with eyes at +64 UU (+1.42m above feet).
+            bool isPlayerStart = _landmarkIndex < data.PlayerStarts.Count;
+            Vector3 feetPos = isPlayerStart ? rawSpawn - new Vector3(0f, _player.Profile.StandingHeightMeters * 0.5f, 0f) : rawSpawn;
+            _pendingFloorSnapCenter = isPlayerStart ? rawSpawn : null;
+            _player.Teleport(feetPos, rawYaw);
+        }
+
+        _player.Noclip = !_runIntroOnLoad && (!string.IsNullOrEmpty(_screenshotPath) || _smokeFrames > 0);
+        string localizedMapPath = Path.Combine(_originalRoot, "Content", "Maps", Path.GetFileNameWithoutExtension(mapPath) + "_int.bsm");
+        _audio.OnMapLoaded(data.MapName, data.Package, File.Exists(localizedMapPath) ? localizedMapPath : null);
+
+        _nextInjectedEventIndex = 0;
+        bool interactiveLoad = string.IsNullOrEmpty(_screenshotPath) && _smokeFrames <= 0;
+        if (pendingRestore is null && (interactiveLoad || _runIntroOnLoad))
+        {
+            _worldRuntime.TriggerLevelIntro(silentToast: true);
+            FlushDueInjectedEvents();
+            if (_simulateSeconds > 0f)
+            {
+                float rem = _simulateSeconds;
+                const float step = 0.05f;
+                var space = GetWorld3D().DirectSpaceState;
+                while (rem > 1e-4f)
+                {
+                    float dtStep = MathF.Min(step, rem);
+                    rem -= dtStep;
+                    _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
+                        _player.ApplyMoverCarry, _player.LastFloorRid);
+                    FlushDueInjectedEvents();
+                    _worldRuntime.AdvanceActiveAnimations(dtStep);
+                    _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space);
+                    _enemyManager.AdvanceActiveAnimations(dtStep);
+                }
+            }
+        }
+
+        if (_overrideCameraPos is Vector3 camOverride)
+        {
+            _player.Noclip = true;
+            _pendingFloorSnapCenter = null;
+            float yawRad = _overrideCameraYawDeg is float yd ? Mathf.DegToRad(yd) : _player.Yaw;
+            float pitchRad = _overrideCameraPitchDeg is float pd ? Mathf.DegToRad(pd) : 0f;
+            _player.Teleport(camOverride, yawRad, pitchRad);
+        }
+
+        GD.Print($"[Deep Sea Runtime] Loaded {_currentStats.MapName} in {_currentStats.LoadMilliseconds:F0} ms (Scene/VRAM build {_lastBuildMs:F0} ms) | " +
+                 $"Meshes={_builtLevel.RenderedMeshInstances} | Lights={_builtLevel.PlacedLights} (shadows={_builtLevel.ShadowedLights}) | " +
+                 $"Doors={_worldRuntime.DoorCount} (Anim={_worldRuntime.AnimatedDoorCount}, Att={_worldRuntime.DoorAttachmentCount}) Setpieces={_worldRuntime.AnimatedSetpieceCount} (Att={_worldRuntime.SetpieceAttachmentCount}, Alive={_worldRuntime.AliveSpawnCount}) Movers={_worldRuntime.MoverCount} Inter={_worldRuntime.InteractableCount} " +
+                 $"Enemies={_enemyManager.TotalCount} (Anim={_enemyManager.AnimatedCount}, Att={_enemyManager.MountedAttachmentCount}) AnimClips={_rigLoader.Catalog.Count} RootMotion={_worldRuntime.RootMotionLibrary.Clips.Count} " +
+                 $"FX={_worldRuntime.EffectsCatalog.SoundEffects.Count}/{_worldRuntime.EffectsCatalog.VisualEffects.Count}/{_worldRuntime.EffectsCatalog.ModEffects.Count} Scripts={data.ScriptGraph.Scripts.Count} (Fired={_worldRuntime.FiredScriptActions}) | " +
+                 $"Textures={_currentStats.TextureCount} (Remastered HiRes={_currentStats.RemasteredTextureCount})");
+        UpdateHud();
+        if (_capture is not null)
+            _ = CaptureViewportAsync(_capture, data.SelectPrimaryPlayerStart(), data.Stats);
+    }
+
+    private void DeferredLoadMap(string nextMap)
+    {
+        ShowToast($"Transitioning to {nextMap}...");
+        LoadMap(nextMap);
+    }
+
+    private void FlushDueInjectedEvents()
+    {
+        if (_worldRuntime is null || _nextInjectedEventIndex >= _injectedEvents.Count) return;
+        double now = _worldRuntime.ScriptRuntime.TimeSeconds;
+        while (_nextInjectedEventIndex < _injectedEvents.Count &&
+               _injectedEvents[_nextInjectedEventIndex].TimeSeconds <= now + 1e-4)
+        {
+            var ev = _injectedEvents[_nextInjectedEventIndex++];
+            _worldRuntime.ScriptRuntime.PublishMessage(ev.MessageClass, ev.SenderLabel, null);
+            _worldRuntime.ScriptRuntime.Advance(0);
+            GD.Print($"[Deep Sea Runtime] Injected event @ {now:F2}s: {ev.MessageClass}({ev.SenderLabel})");
+        }
+    }
+
+    private void OnPlayerDamaged(float damage)
+    {
+        if (_player.Noclip) return;
+        _playerState.ApplyDamage(damage);
+        _damageFlashTimer = 0.28f;
+        if (_playerState.Health <= 0f && _builtLevel is not null)
+        {
+            _playerState.RestoreFromSave(new PlayerSaveState(
+                _currentMap, 0, 0, 0, 0, 0, 75f, 60f,
+                _playerState.MedKits, _playerState.EveHypos, _playerState.Dollars, _playerState.Adam,
+                _playerState.PistolMagSize, _playerState.PistolReserve, _playerState.ActiveWeapon.ToString(),
+                new(), new(), new(), new(), null, null));
+            _player.Teleport(_builtLevel.SpawnPosition, _builtLevel.SpawnYawRadians);
+            _audio.PlaySfx("save");
+            ShowToast("Reconstructed at Vita-Chamber");
+        }
+    }
+
+    private void BuildUi()
+    {
+        _uiLayer = new CanvasLayer { Layer = 10 };
+        AddChild(_uiLayer);
+
+        // 0) Fullscreen Cinematic Fade + Letterbox Bars + Red Damage Flash
+        _cutsceneFade = new ColorRect
+        {
+            Color = new Color(0f, 0f, 0f, 0f),
+            AnchorLeft = 0f, AnchorTop = 0f, AnchorRight = 1f, AnchorBottom = 1f,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _uiLayer.AddChild(_cutsceneFade);
+
+        _letterboxTop = new ColorRect
+        {
+            Visible = false,
+            Color = new Color(0f, 0f, 0f, 1f),
+            AnchorLeft = 0f, AnchorRight = 1f, AnchorTop = 0f, AnchorBottom = 0f,
+            OffsetBottom = 72,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _uiLayer.AddChild(_letterboxTop);
+
+        _letterboxBottom = new ColorRect
+        {
+            Visible = false,
+            Color = new Color(0f, 0f, 0f, 1f),
+            AnchorLeft = 0f, AnchorRight = 1f, AnchorTop = 1f, AnchorBottom = 1f,
+            OffsetTop = -72,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _uiLayer.AddChild(_letterboxBottom);
+
+        _damageFlash = new ColorRect
+        {
+            Color = new Color(0.75f, 0.05f, 0.05f, 0f),
+            AnchorLeft = 0f, AnchorTop = 0f, AnchorRight = 1f, AnchorBottom = 1f,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _uiLayer.AddChild(_damageFlash);
+
+        _blurOverlay = new ColorRect
+        {
+            Color = new Color(0.10f, 0.28f, 0.34f, 0f),
+            AnchorLeft = 0f, AnchorTop = 0f, AnchorRight = 1f, AnchorBottom = 1f,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _uiLayer.AddChild(_blurOverlay);
+
+        // 1) Top-left collapsible telemetry HUD (F3)
+        var hudPanel = new PanelContainer { Position = new Vector2(14, 14), MouseFilter = Control.MouseFilterEnum.Ignore };
+        _hudLabel = new Label { Text = "Loading...", MouseFilter = Control.MouseFilterEnum.Ignore };
+        _hudLabel.AddThemeFontSizeOverride("font_size", 13);
+        hudPanel.AddChild(_hudLabel);
+        _uiLayer.AddChild(hudPanel);
+
+        // 1b) Top-right BioShock Quest Objective Banner
+        _objectivePanel = new PanelContainer
+        {
+            Visible = false,
+            AnchorLeft = 1f, AnchorRight = 1f, AnchorTop = 0f, AnchorBottom = 0f,
+            OffsetLeft = -420, OffsetRight = -18, OffsetTop = 18, OffsetBottom = 64,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _objectiveLabel = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Right,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _objectiveLabel.AddThemeFontSizeOverride("font_size", 15);
+        _objectiveLabel.AddThemeColorOverride("font_color", new Color(0.98f, 0.88f, 0.52f));
+        _objectivePanel.AddChild(_objectiveLabel);
+        _uiLayer.AddChild(_objectivePanel);
+
+        // 2) Bottom-left Classic BioShock Health (red) & EVE (blue) bars
+        _vitalsPanel = new PanelContainer
+        {
+            AnchorTop = 1f, AnchorBottom = 1f, AnchorLeft = 0f, AnchorRight = 0f,
+            OffsetLeft = 18, OffsetBottom = -18, OffsetTop = -114, OffsetRight = 340,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        var vitalsBox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        _healthBar = CreateBar(new Color(0.78f, 0.14f, 0.16f), 100f);
+        _eveBar = CreateBar(new Color(0.16f, 0.56f, 0.92f), 100f);
+        _vitalsLabel = new Label { Text = "HP 100 | EVE 100", MouseFilter = Control.MouseFilterEnum.Ignore };
+        _vitalsLabel.AddThemeFontSizeOverride("font_size", 13);
+        vitalsBox.AddChild(_healthBar);
+        vitalsBox.AddChild(_eveBar);
+        vitalsBox.AddChild(_vitalsLabel);
+        _vitalsPanel.AddChild(vitalsBox);
+        _uiLayer.AddChild(_vitalsPanel);
+
+        // 3) Bottom-right Weapon / Plasmid / Hand Mode HUD
+        _weaponPanel = new PanelContainer
+        {
+            AnchorTop = 1f, AnchorBottom = 1f, AnchorLeft = 1f, AnchorRight = 1f,
+            OffsetLeft = -450, OffsetBottom = -18, OffsetTop = -114, OffsetRight = -18,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _weaponLabel = new Label
+        {
+            Text = "[1] Wrench | [RMB] Swap Hand",
+            HorizontalAlignment = HorizontalAlignment.Right,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _weaponLabel.AddThemeFontSizeOverride("font_size", 14);
+        _weaponPanel.AddChild(_weaponLabel);
+        _uiLayer.AddChild(_weaponPanel);
+
+        // 4) Center Crosshair + [E] Context Interaction Prompt
+        _crosshair = new ColorRect
+        {
+            Color = new Color(0.95f, 0.92f, 0.78f, 0.85f),
+            AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 0.5f, AnchorBottom = 0.5f,
+            OffsetLeft = -2, OffsetRight = 2, OffsetTop = -2, OffsetBottom = 2,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _uiLayer.AddChild(_crosshair);
+
+        _promptLabel = new Label
+        {
+            AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 0.5f, AnchorBottom = 0.5f,
+            OffsetLeft = -340, OffsetRight = 340, OffsetTop = 26, OffsetBottom = 56,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _promptLabel.AddThemeFontSizeOverride("font_size", 17);
+        _promptLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.92f, 0.68f));
+        _promptLabel.AddThemeColorOverride("font_shadow_color", new Color(0f, 0f, 0f, 0.9f));
+        _promptLabel.AddThemeConstantOverride("shadow_offset_x", 1);
+        _promptLabel.AddThemeConstantOverride("shadow_offset_y", 1);
+        _uiLayer.AddChild(_promptLabel);
+
+        // 5) Top-center Toast & Training Tip Feeds
+        _toastLabel = new Label
+        {
+            AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 0f, AnchorBottom = 0f,
+            OffsetLeft = -360, OffsetRight = 360, OffsetTop = 98, OffsetBottom = 132,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _toastLabel.AddThemeFontSizeOverride("font_size", 16);
+        _toastLabel.AddThemeColorOverride("font_color", new Color(0.55f, 0.95f, 0.88f));
+        _toastLabel.AddThemeColorOverride("font_shadow_color", new Color(0f, 0f, 0f, 0.9f));
+        _toastLabel.AddThemeConstantOverride("shadow_offset_x", 1);
+        _toastLabel.AddThemeConstantOverride("shadow_offset_y", 1);
+        _uiLayer.AddChild(_toastLabel);
+
+        _trainingLabel = new Label
+        {
+            AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 0f, AnchorBottom = 0f,
+            OffsetLeft = -380, OffsetRight = 380, OffsetTop = 138, OffsetBottom = 178,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _trainingLabel.AddThemeFontSizeOverride("font_size", 15);
+        _trainingLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.95f, 0.72f));
+        _uiLayer.AddChild(_trainingLabel);
+
+        // 5b) Bottom-center Cinematic Subtitle Panel
+        _subtitlePanel = new PanelContainer
+        {
+            Visible = false,
+            AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 1f, AnchorBottom = 1f,
+            OffsetLeft = -420, OffsetRight = 420, OffsetTop = -170, OffsetBottom = -118,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _subtitleLabel = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _subtitleLabel.AddThemeFontSizeOverride("font_size", 16);
+        _subtitleLabel.AddThemeColorOverride("font_color", new Color(0.96f, 0.95f, 0.88f));
+        _subtitlePanel.AddChild(_subtitleLabel);
+        _uiLayer.AddChild(_subtitlePanel);
+
+        // 6) In-game 15-Map Switcher (F2)
+        _mapPanel = new PanelContainer
+        {
+            Visible = false,
+            Position = new Vector2(14, 150),
+            CustomMinimumSize = new Vector2(300, 480)
+        };
+        var vbox = new VBoxContainer();
+        var title = new Label { Text = "Campaign Maps (F2 to close)" };
+        title.AddThemeFontSizeOverride("font_size", 16);
+        vbox.AddChild(title);
+
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        var list = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        foreach (string map in _availableMaps)
+        {
+            string captured = map;
+            var btn = new Button { Text = map, Alignment = HorizontalAlignment.Left };
+            btn.Pressed += () =>
+            {
+                ToggleMapMenu(false);
+                LoadMap(captured);
+            };
+            list.AddChild(btn);
+        }
+        scroll.AddChild(list);
+        vbox.AddChild(scroll);
+        _mapPanel.AddChild(vbox);
+        _uiLayer.AddChild(_mapPanel);
+    }
+
+    private static ProgressBar CreateBar(Color fillColor, float maxValue)
+    {
+        var bar = new ProgressBar
+        {
+            MinValue = 0, MaxValue = maxValue, Value = maxValue,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(300, 18),
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        var bg = new StyleBoxFlat { BgColor = new Color(0.08f, 0.09f, 0.11f, 0.85f), CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3, CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3 };
+        var fg = new StyleBoxFlat { BgColor = fillColor, CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3, CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3 };
+        bar.AddThemeStyleboxOverride("background", bg);
+        bar.AddThemeStyleboxOverride("fill", fg);
+        return bar;
+    }
+
+    private void ShowToast(string message)
+    {
+        _toastLabel.Text = message;
+        _toastTimer = 3.5f;
+        GD.Print($"[Deep Sea Runtime] {message}");
+    }
+
+    private void ApplyGameplayHudVisibility(bool visible)
+    {
+        if (_vitalsPanel is not null) _vitalsPanel.Visible = visible;
+        if (_weaponPanel is not null) _weaponPanel.Visible = visible;
+        if (_crosshair is not null) _crosshair.Visible = visible;
+        if (_player?.ViewModel is not null) _player.ViewModel.Visible = visible;
+    }
+
+    private void ToggleMapMenu(bool open)
+    {
+        _mapPanel.Visible = open;
+        _player.InputLocked = open || (_worldRuntime?.CutsceneDirector.IsPlayerInputLocked ?? false);
+        Input.MouseMode = open ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
+    }
+
+    private void ApplyLightingPreset()
+    {
+        if (_builtLevel is null) return;
+        _builtLevel.Environment.Environment = _lightingMode switch
+        {
+            0 => GodotLevelBuilder.CreateRemasteredEnvironment(enableSdfgi: false, _currentAtmosphere),
+            1 => GodotLevelBuilder.CreateRemasteredEnvironment(enableSdfgi: true, _currentAtmosphere),
+            _ => GodotLevelBuilder.CreateNeutralDebugEnvironment()
+        };
+        _builtLevel.FillLight.LightEnergy = _lightingMode == 2 ? 0.65f : 0.0f;
+    }
+
+    public override void _Input(InputEvent @event)
+    {
+        if (@event is InputEventMouseButton mb && mb.Pressed && !_mapPanel.Visible)
+        {
+            if (Input.MouseMode != Input.MouseModeEnum.Captured)
+            {
+                if (mb.ButtonIndex == MouseButton.Left)
+                    Input.MouseMode = Input.MouseModeEnum.Captured;
+                return;
+            }
+
+            if (_worldRuntime?.CutsceneDirector.IsPlayerInputLocked == true) return;
+
+            if (mb.ButtonIndex == MouseButton.Left) _handProfile.PressPrimary();
+            else if (mb.ButtonIndex == MouseButton.Right) _handProfile.PressSecondary();
+        }
+
+        if (@event is InputEventKey key && key.Pressed && !key.Echo)
+        {
+            switch (key.Keycode)
+            {
+                case Key.Tab:
+                    if (_worldRuntime is not null)
+                    {
+                        _worldRuntime.CutsceneDirector.SkipActiveCutscene();
+                        _worldRuntime.ChoreographyDirector.ReleasePlayerLocks();
+                        _player.MovementDisabled = false;
+                        ApplyGameplayHudVisibility(true);
+                        ShowToast("Skipped active cutscene / unlocked movement & HUD");
+                    }
+                    break;
+                case Key.Escape:
+                    if (_mapPanel.Visible) ToggleMapMenu(false);
+                    else Input.MouseMode = Input.MouseMode == Input.MouseModeEnum.Captured
+                        ? Input.MouseModeEnum.Visible
+                        : Input.MouseModeEnum.Captured;
+                    break;
+                case Key.F2: ToggleMapMenu(!_mapPanel.Visible); break;
+                case Key.F3:
+                    _showHud = !_showHud;
+                    _hudLabel.GetParent<Control>().Visible = _showHud;
+                    break;
+                case Key.F4:
+                    _lightingMode = (_lightingMode + 1) % 3;
+                    ApplyLightingPreset();
+                    UpdateHud();
+                    break;
+                case Key.F5:
+                    if (_builtLevel is not null)
+                        _player.Teleport(_builtLevel.SpawnPosition, _builtLevel.SpawnYawRadians);
+                    break;
+                case Key.F6:
+                    if (_builtLevel is not null && _builtLevel.Landmarks.Count > 0)
+                    {
+                        _landmarkIndex = (_landmarkIndex + 1) % _builtLevel.Landmarks.Count;
+                        var lm = _builtLevel.Landmarks[_landmarkIndex];
+                        _player.Teleport(lm.Position, lm.Yaw);
+                        ShowToast($"Room {_landmarkIndex + 1}/{_builtLevel.Landmarks.Count}: {lm.Label}");
+                    }
+                    break;
+                case Key.F8: SaveQuickSave(); break;
+                case Key.F9: LoadQuickSave(); break;
+                case Key.F11: _worldRuntime?.TriggerLevelIntro(); break;
+                case Key.N:
+                    if (!_mapPanel.Visible) _player.Noclip = !_player.Noclip;
+                    break;
+                case Key.Key1:
+                    _playerState.SelectWeapon(ActiveWeaponKind.Wrench);
+                    _player.ViewModel.SetWeapon(ActiveWeaponKind.Wrench);
+                    if (_handProfile.ActiveHand == ActiveHandMode.Plasmid)
+                        _handProfile.PressSecondary();
+                    ShowToast("Equipped Pipe Wrench");
+                    break;
+                case Key.Key2:
+                    _playerState.SelectWeapon(ActiveWeaponKind.Pistol);
+                    _player.ViewModel.SetWeapon(ActiveWeaponKind.Pistol);
+                    if (_handProfile.ActiveHand == ActiveHandMode.Plasmid)
+                        _handProfile.PressSecondary();
+                    ShowToast($"Equipped Pistol ({_playerState.PistolMag}/{_playerState.PistolReserve})");
+                    break;
+                case Key.R:
+                    if (_playerState.StartReload())
+                    {
+                        _audio.PlaySfx("reload");
+                        _player.ViewModel.TriggerReload(_playerState.PistolReloadDuration);
+                        ShowToast("Reloading Pistol...");
+                    }
+                    break;
+                case Key.E:
+                    if (_enemyManager?.TryLootDeadBody(_player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z) != true)
+                        _worldRuntime?.TryInteract(_player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z);
+                    break;
+                case Key.Q:
+                    _handProfile.PressPlasmid();
+                    break;
+                case Key.H:
+                    if (_playerState.UseMedKit()) { _audio.PlaySfx("pickup"); ShowToast("Used First Aid Kit"); }
+                    break;
+                case Key.V:
+                    if (_playerState.UseEveHypo()) { _audio.PlaySfx("pickup"); ShowToast("Injected EVE Hypo"); }
+                    break;
+                case Key.M:
+                    _audio.ToggleMute();
+                    ShowToast(_audio.IsMuted ? "Audio Muted" : "Audio Unmuted");
+                    break;
+                case Key.J:
+                    ShowToast(_audio.SkipMusicTrack());
+                    break;
+            }
+        }
+    }
+
+    private void PerformPrimaryAttack()
+    {
+        var res = _playerState.TryPrimaryAttack();
+        if (!res.Fired)
+        {
+            if (res.NeedReload)
+            {
+                _audio.PlaySfx("reload");
+                if (_playerState.IsReloading) _player.ViewModel.TriggerReload(_playerState.PistolReloadDuration);
+                if (!string.IsNullOrEmpty(res.StatusText)) ShowToast(res.StatusText);
+            }
+            return;
+        }
+
+        bool isWrench = _playerState.ActiveWeapon == ActiveWeaponKind.Wrench;
+        if (isWrench)
+        {
+            _player.ViewModel.TriggerWrenchSwing();
+            _audio.PlaySfx("wrench_swing");
+        }
+        else
+        {
+            _player.ViewModel.TriggerPistolFire();
+            _audio.PlaySfx("pistol_shot");
+        }
+
+        if (RaycastFromCamera(res.RangeMeters, out var hitPos, out var hitRid))
+        {
+            if (isWrench) _audio.PlaySfx("wrench_hit");
+            _enemyManager?.TryHitEnemy(hitRid, hitPos, res.Damage, isShock: false, isWrench: isWrench);
+            _worldRuntime?.OnCombatImpact(hitPos, isShock: false, isMelee: isWrench, res.Damage);
+        }
+    }
+
+    private void PerformElectroBolt()
+    {
+        var res = _playerState.TryCastElectroBolt();
+        if (!res.Fired)
+        {
+            if (!string.IsNullOrEmpty(res.StatusText)) ShowToast(res.StatusText);
+            return;
+        }
+
+        _audio.PlaySfx("electro_bolt");
+        bool hit = RaycastFromCamera(res.RangeMeters, out var worldHit, out var hitRid);
+        if (!hit)
+            worldHit = _player.Camera.GlobalPosition - _player.Camera.GlobalBasis.Z * res.RangeMeters;
+
+        Vector3 localHit = _player.Camera.ToLocal(worldHit);
+        _player.ViewModel.TriggerElectroBolt(localHit);
+        _enemyManager?.TryHitEnemy(hitRid, worldHit, res.Damage, isShock: true, isWrench: false);
+        _worldRuntime?.OnCombatImpact(worldHit, isShock: true, isMelee: false, res.Damage);
+    }
+
+    private bool RaycastFromCamera(float maxRange, out Vector3 hitPoint, out Rid hitRid)
+    {
+        var from = _player.Camera.GlobalPosition;
+        var to = from - _player.Camera.GlobalBasis.Z * maxRange;
+        var query = PhysicsRayQueryParameters3D.Create(from, to);
+        query.Exclude = new Godot.Collections.Array<Rid> { _player.GetRid() };
+        var result = GetWorld3D().DirectSpaceState.IntersectRay(query);
+        if (result.Count > 0 && result.TryGetValue("position", out var posVar))
+        {
+            hitPoint = posVar.AsVector3();
+            hitRid = result.TryGetValue("rid", out var rVar) ? rVar.AsRid() : default;
+            return true;
+        }
+        hitPoint = to;
+        hitRid = default;
+        return false;
+    }
+
+    private void SaveQuickSave()
+    {
+        if (_worldRuntime is null) return;
+        try
+        {
+            var save = _worldRuntime.CaptureSave(_currentMap, _player.GlobalPosition, _player.Yaw, _player.Pitch, _enemyManager?.GetDefeatedIds());
+            string path = QuickSavePath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string pending = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(pending, JsonSerializer.Serialize(save, new JsonSerializerOptions { WriteIndented = true }));
+                File.Move(pending, path, overwrite: true);
+            }
+            finally
+            {
+                File.Delete(pending);
+            }
+            _audio.PlaySfx("save");
+            ShowToast($"Quicksave written ({_currentMap})");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Quicksave failed: {ex.Message}");
+        }
+    }
+
+    private void LoadQuickSave()
+    {
+        if (!File.Exists(QuickSavePath))
+        {
+            ShowToast("No Quicksave found yet (press F8 to save)");
+            return;
+        }
+        try
+        {
+            var save = JsonSerializer.Deserialize<PlayerSaveState>(File.ReadAllText(QuickSavePath));
+            if (save is null) return;
+            if (!string.Equals(save.MapName, _currentMap, StringComparison.OrdinalIgnoreCase))
+            {
+                string? map = _availableMaps.FirstOrDefault(name =>
+                    string.Equals(name, save.MapName, StringComparison.OrdinalIgnoreCase));
+                if (map is null)
+                {
+                    ShowToast("The saved map is missing from the Original installation.");
+                    return;
+                }
+                LoadMap(map, pendingRestore: save);
+            }
+            else if (_worldRuntime is not null)
+            {
+                _worldRuntime.RestoreSave(save);
+                _enemyManager?.RestoreDefeated(save.DefeatedEnemies);
+                _player.ViewModel.SetWeapon(_playerState.ActiveWeapon);
+                _player.Teleport(new Vector3(save.PosX, save.PosY, save.PosZ), save.Yaw, save.Pitch);
+                _audio.PlaySfx("save");
+                ShowToast($"Quickloaded ({save.MapName})");
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Quickload failed: {ex.Message}");
+        }
+    }
+
+    public override void _PhysicsProcess(double delta)
+    {
+        if (_pendingFloorSnapCenter is Vector3 center)
+        {
+            _pendingFloorSnapCenter = null;
+            if (!_player.MovementDisabled && !_player.Noclip)
+            {
+                var q = PhysicsRayQueryParameters3D.Create(center + new Vector3(0f, 0.35f, 0f), center - new Vector3(0f, 1.85f, 0f));
+                q.Exclude = new Godot.Collections.Array<Rid> { _player.GetRid() };
+                var hit = GetWorld3D().DirectSpaceState.IntersectRay(q);
+                if (hit.Count > 0 && hit.TryGetValue("position", out var hp))
+                    _player.GlobalPosition = new Vector3(_player.GlobalPosition.X, hp.AsVector3().Y + 0.04f, _player.GlobalPosition.Z);
+            }
+        }
+    }
+
+    public override void _Process(double delta)
+    {
+        float dt = (float)delta;
+        _renderedFrames++;
+        if (_renderedFrames > 15 && delta > 0.0001 && delta < 0.5)
+        {
+            _steadyDeltaSum += delta;
+            _steadyFrameCount++;
+        }
+
+        _playerState.Step(dt);
+        _handProfile.Advance(dt);
+        _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
+            _player.ApplyMoverCarry, _player.LastFloorRid);
+        FlushDueInjectedEvents();
+        _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState);
+
+        // Apply CutsceneDirector visual state (fade, letterbox, subtitles, objective, training tips, input lock) + Camera Shake/Blur
+        if (_worldRuntime is not null)
+        {
+            var fb = _worldRuntime.LatestCameraFeedback;
+            _player.ApplyCameraFeedback(new Vector3(fb.ShakeOffsetMeters.X, fb.ShakeOffsetMeters.Y, fb.ShakeOffsetMeters.Z), fb.ShakeRollRadians);
+            _blurOverlay.Color = new Color(0.10f, 0.28f, 0.34f, Math.Clamp(fb.ScreenBlurIntensity * 0.42f, 0f, 0.42f));
+            _player.Camera.Fov = 62f + fb.ScreenBlurIntensity * 6.0f;
+
+            var cs = _worldRuntime.CutsceneDirector.CaptureHudSnapshot();
+            _player.InputLocked = _mapPanel.Visible || cs.IsPlayerInputLocked;
+            _cutsceneFade.Color = new Color(cs.FadeColor.X, cs.FadeColor.Y, cs.FadeColor.Z, cs.FadeAlpha);
+            _letterboxTop.Visible = cs.IsLetterboxed;
+            _letterboxBottom.Visible = cs.IsLetterboxed;
+
+            if (cs.CurrentObjective is { } obj)
+            {
+                _objectivePanel.Visible = true;
+                _objectiveLabel.Text = obj.Completed ? $"[DONE] {obj.Text}" : $"Objective: {obj.Text}";
+            }
+            else _objectivePanel.Visible = false;
+
+            if (cs.ActiveSubtitle is { } sub)
+            {
+                _subtitlePanel.Visible = true;
+                _subtitleLabel.Text = sub.Text;
+                _subtitlePanel.Modulate = new Color(1f, 1f, 1f, sub.Opacity);
+            }
+            else _subtitlePanel.Visible = false;
+
+            if (cs.ActiveTrainingTip is { } tip)
+            {
+                _trainingLabel.Text = tip.Text;
+                _trainingLabel.Modulate = new Color(1f, 1f, 1f, tip.Opacity);
+            }
+            else _trainingLabel.Text = "";
+        }
+
+        if (_damageFlashTimer > 0f)
+        {
+            _damageFlashTimer = MathF.Max(0f, _damageFlashTimer - dt);
+            _damageFlash.Color = new Color(0.75f, 0.05f, 0.05f, (_damageFlashTimer / 0.28f) * 0.38f);
+        }
+
+        if (_toastTimer > 0f)
+        {
+            _toastTimer -= dt;
+            if (_toastTimer <= 0f) _toastLabel.Text = "";
+        }
+
+        if (_renderedFrames % 4 == 0) UpdateHud();
+
+        int targetFrames = _smokeFrames > 0 ? _smokeFrames : (!string.IsNullOrEmpty(_screenshotPath) ? 25 : 0);
+        if (targetFrames > 0 && _renderedFrames >= targetFrames)
+        {
+            UpdateHud();
+            if (!string.IsNullOrEmpty(_screenshotPath))
+            {
+                string abs = Path.GetFullPath(_screenshotPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(abs)!);
+                var img = GetViewport().GetTexture().GetImage();
+                img.SavePng(abs);
+                double steadyFps = _steadyFrameCount > 0 ? _steadyFrameCount / _steadyDeltaSum : Engine.GetFramesPerSecond();
+                double drawCalls = Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame);
+                GD.Print($"[Deep Sea Runtime] Saved screenshot: {Path.GetFileName(abs)} ({img.GetWidth()}x{img.GetHeight()}) | SteadyFPS={steadyFps:F1} (EngineFPS={Engine.GetFramesPerSecond():F0}) | DrawCalls={drawCalls:F0}");
+            }
+            _ = QuitAsync();
+        }
+    }
+
+    // A PR capture freezes the loaded scene and renders from a separate world-space camera.
+    // The normal screenshot and interactive paths continue to use the player's live camera.
+    private static CaptureRequest ParseCaptureRequest(string[] args)
+    {
+        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < args.Length; i += 2)
+        {
+            if (args[i] is not ("--map" or "--original-root" or "--remastered-root" or "--texture-mode" or
+                "--capture-preset" or "--write-camera" or "--read-camera" or "--screenshot") ||
+                i + 1 == args.Length || string.IsNullOrWhiteSpace(args[i + 1]) || !options.TryAdd(args[i], args[i + 1]))
+                throw new ArgumentException("Unknown, empty or duplicate capture option.");
+        }
+
+        string mode = options.GetValueOrDefault("--texture-mode", "");
+        if (options.GetValueOrDefault("--capture-preset") != CaptureProtocol ||
+            mode is not ("original" or "remastered-overlay") ||
+            (mode == "remastered-overlay") != options.ContainsKey("--remastered-root") ||
+            !options.ContainsKey("--map") || !options.ContainsKey("--original-root") || !options.ContainsKey("--screenshot"))
+            throw new ArgumentException("Specify the capture preset, map, install root, texture mode and screenshot.");
+
+        bool replay = options.ContainsKey("--read-camera");
+        if (replay == options.ContainsKey("--write-camera"))
+            throw new ArgumentException("Use exactly one of --write-camera and --read-camera.");
+        return new(mode, options[replay ? "--read-camera" : "--write-camera"], replay);
+    }
+
+    private static float[] PackTransform(Transform3D transform)
+    {
+        var (x, y, z) = (transform.Basis.X, transform.Basis.Y, transform.Basis.Z);
+        var p = transform.Origin;
+        return [x.X, x.Y, x.Z, y.X, y.Y, y.Z, z.X, z.Y, z.Z, p.X, p.Y, p.Z];
+    }
+
+    private static readonly JsonSerializerOptions CaptureJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    private static void WriteCaptureJson<T>(string path, T data)
+    {
+        using var file = new FileStream(path, FileMode.CreateNew, System.IO.FileAccess.Write, FileShare.None);
+        JsonSerializer.Serialize(file, data, CaptureJson);
+    }
+
+    private async Task CaptureViewportAsync(CaptureRequest request, LevelPlayerStart? start, LevelLoadStats stats)
+    {
+        const int warmupFrames = 25;
+        var tree = GetTree();
+        int exitCode = 0;
+        try
+        {
+            // --time-scale 0 freezes shader TIME from launch, even during the render warmup.
+            ProcessMode = ProcessModeEnum.Disabled;
+            tree.Paused = true;
+            _uiLayer.Visible = false;
+            _player.Visible = false;
+            if (start is not { Enabled: true, IsBacktrack: false })
+                throw new InvalidDataException("Map has no active forward PlayerStart.");
+            if (Engine.TimeScale != 0 || Engine.PhysicsTicksPerSecond != 120)
+                throw new InvalidDataException("Capture requires --time-scale 0 and 120 Hz physics.");
+
+            string renderer = RenderingServer.GetCurrentRenderingMethod();
+            string driver = RenderingServer.GetCurrentRenderingDriverName();
+            if (renderer != "forward_plus" || driver != "vulkan")
+                throw new InvalidDataException("Capture requires the Forward+ Vulkan renderer.");
+            bool overlay = stats.RemasteredTextureCount > 0;
+            if (overlay != (request.TextureMode == "remastered-overlay") || stats.TextureCount <= 0)
+                throw new InvalidDataException("The requested texture source was not loaded.");
+
+            var camera = new Camera3D { Fov = 62, Near = 0.06f, Far = 450, KeepAspect = Camera3D.KeepAspectEnum.Height };
+            AddChild(camera);
+            camera.GlobalTransform = _player.Camera.GlobalTransform;
+            float[] spawn = PackTransform(camera.GlobalTransform);
+            if (request.Replay)
+            {
+                var pose = JsonSerializer.Deserialize<CameraPose>(File.ReadAllText(request.CameraFile), CaptureJson);
+                if (pose is not { Transform.Length: 12, Fov: 62 } || pose.Protocol != CaptureProtocol ||
+                    pose.Map != _currentMap || !pose.Transform.All(float.IsFinite))
+                    throw new InvalidDataException("Incompatible before-camera pose.");
+                var t = pose.Transform;
+                camera.GlobalTransform = new Transform3D(
+                    new(t[0], t[1], t[2]), new(t[3], t[4], t[5]), new(t[6], t[7], t[8]), new(t[9], t[10], t[11]));
+            }
+
+            camera.MakeCurrent();
+            var viewport = GetViewport();
+            viewport.Scaling3DScale = 1;
+            for (int i = 0; i < warmupFrames; i++)
+            {
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                if (_shuttingDown) return;
+            }
+            if (viewport.GetCamera3D() != camera)
+                throw new InvalidDataException("The capture camera is not active.");
+            using var image = viewport.GetTexture().GetImage();
+            string output = Path.GetFullPath(_screenshotPath!);
+            if (image.GetSize() != new Vector2I(1440, 900) || File.Exists(output) || image.SavePng(output) != Error.Ok)
+                throw new IOException("Could not save a fresh 1440x900 viewport PNG.");
+            using var decoded = new Image();
+            if (decoded.LoadPngFromBuffer(File.ReadAllBytes(output)) != Error.Ok || decoded.GetSize() != image.GetSize())
+                throw new InvalidDataException("The saved viewport PNG failed to decode.");
+
+            float[] transform = PackTransform(camera.GlobalTransform);
+            if (!request.Replay)
+                WriteCaptureJson(request.CameraFile, new CameraPose(CaptureProtocol, _currentMap, transform, camera.Fov));
+            WriteCaptureJson(output + ".json", new
+            {
+                protocol = CaptureProtocol, map = _currentMap, transform, spawn, fov = camera.Fov,
+                projection = camera.Projection.ToString(), near = camera.Near, far = camera.Far,
+                textureMode = request.TextureMode, textures = stats.TextureCount, overlayTextures = stats.RemasteredTextureCount,
+                renderer, driver, gpu = RenderingServer.GetVideoAdapterName(), api = RenderingServer.GetVideoAdapterApiVersion(),
+                width = decoded.GetWidth(), height = decoded.GetHeight(), warmupFrames, seed = 1, simulationSeconds = 0,
+                physicsHz = Engine.PhysicsTicksPerSecond, msaa = viewport.Msaa3D.ToString(), postAA = viewport.ScreenSpaceAA.ToString(),
+                lightingPreset = _lightingMode, hud = "hidden", input = "disabled"
+            });
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"Viewport capture failed: {ex.Message}");
+            exitCode = 1;
+        }
+        tree.Paused = false;
+        await QuitAsync(exitCode);
+    }
+
+    private void OnWindowCloseRequested() => _ = QuitAsync();
+
+    private async Task QuitAsync(int exitCode = 0)
+    {
+        if (_shuttingDown) return;
+        _shuttingDown = true;
+        var tree = GetTree();
+        ProcessMode = ProcessModeEnum.Disabled;
+        if (_audio is not null) await _audio.StopPlaybackAsync();
+        QueueFree();
+
+        // Scene deletion releases the players. Let the audio driver retire their playbacks before quitting.
+        await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        ulong stoppedAt = Time.GetTicksUsec();
+        double elapsed;
+        do
+        {
+            await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+            elapsed = (Time.GetTicksUsec() - stoppedAt) / 1_000_000.0;
+        } while (AudioServer.GetTimeSinceLastMix() >= elapsed && elapsed < 0.25);
+        tree.Quit(exitCode);
+    }
+
+    private void UpdateHud()
+    {
+        if (_currentStats is null || _builtLevel is null) return;
+        double remPct = _currentStats.TextureCount > 0
+            ? 100.0 * _currentStats.RemasteredTextureCount / _currentStats.TextureCount
+            : 0;
+        double displayFps = _steadyFrameCount >= 5 ? _steadyFrameCount / _steadyDeltaSum : Engine.GetFramesPerSecond();
+        var p = _player.GlobalPosition;
+        string driverName = RenderingServer.GetCurrentRenderingDriverName().ToUpperInvariant();
+        string mouseHint = Input.MouseMode == Input.MouseModeEnum.Captured ? "[Esc] Release Mouse" : "[Left-Click] Look";
+        string modeLabel = _player.Noclip ? "NOCLIP" : (_player.MovementDisabled ? "SCRIPTED ([Tab] Skip)" : _player.Profile.Name);
+        _hudLabel.Text =
+            $"Deep Sea Runtime (Forward+ {driverName}) | Map: {_currentStats.MapName} | FPS: {displayFps:F0} (Load {_currentStats.LoadMilliseconds:F0}ms + GPU {_lastBuildMs:F0}ms)\n" +
+            $"Mode: {modeLabel} | Enemies: {_enemyManager?.AliveCount ?? 0}/{_enemyManager?.TotalCount ?? 0} (Anim {_enemyManager?.AnimatedCount ?? 0}) | Doors: {_worldRuntime?.DoorCount ?? 0} ({_worldRuntime?.AuthenticMeshDoorCount ?? 0} real) | Scripts: {_worldRuntime?.FiredScriptActions ?? 0}\n" +
+            $"Meshes: {_builtLevel.RenderedMeshInstances} | Lights: {_builtLevel.PlacedLights} | Setpieces: {_worldRuntime?.AnimatedSetpieceCount ?? 0} | VFX: {_worldRuntime?.EffectsRenderer.ActiveVisualCount ?? 0} | Clips: {_rigLoader.Catalog.Count}\n" +
+            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | {mouseHint}  [F2] Maps  [F6] Rooms  [F8/F9] Save  [F11] Intro  [N] Noclip";
+
+        _healthBar.Value = _playerState.Health;
+        _eveBar.Value = _playerState.Eve;
+        _vitalsLabel.Text = $"HP {_playerState.Health:F0}  [H] MedKits: {_playerState.MedKits}  |  EVE {_playerState.Eve:F0}  [V] Hypos: {_playerState.EveHypos}  |  ${_playerState.Dollars}  ADAM {_playerState.Adam}";
+
+        string weapStr = _playerState.ActiveWeapon == ActiveWeaponKind.Wrench
+            ? "[1] Pipe Wrench"
+            : _playerState.IsReloading
+                ? "[2] Pistol — Reloading..."
+                : $"[2] Pistol ({_playerState.PistolMag}/{_playerState.PistolReserve}) [R]";
+
+        string handLine = _handProfile.ActiveHand == ActiveHandMode.Weapon
+            ? $"ACTIVE: {weapStr}  |  [RMB] Switch to Plasmid"
+            : $"ACTIVE: Electro Bolt ({_playerState.ElectroBoltEveCost:g} EVE)  |  [RMB] Switch to Weapon";
+
+        string audioLine = !string.IsNullOrEmpty(_audio.CurrentVoiceName)
+            ? $"Diary: {_audio.CurrentVoiceName}"
+            : $"Music: {_audio.CurrentMusicName}";
+        _weaponLabel.Text = $"{handLine}\n{audioLine}  [M] Mute  [J] Next  [F3] HUD";
+
+        _promptLabel.Text = _worldRuntime?.CurrentPrompt ?? "";
+    }
+}

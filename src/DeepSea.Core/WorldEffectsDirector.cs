@@ -1,0 +1,409 @@
+using System.Numerics;
+using DeepSea.Packages;
+
+namespace DeepSea.Core;
+
+public sealed record ActiveVisualEffect(
+    long InstanceId, string Tag, int ActorRef, string ActorLabel, VisualEffectKind Kind,
+    string? AttachmentBone, bool AttachToSource, float ElapsedSeconds)
+{
+    public string? SpecName { get; init; }
+    public string? EffectClassName { get; init; }
+
+    /// <summary>The lifetime of a one-shot effect. A null lifetime requires an explicit stop.</summary>
+    public float? DurationSeconds { get; init; }
+}
+
+public sealed record SoundEffectRequest(
+    long RequestId, string Tag, string SpecName, IReadOnlyList<string> CandidateSoundNames,
+    int ActorRef, string ActorLabel, float Volume, float InnerRadiusMeters, float OuterRadiusMeters,
+    bool Looping, bool IsVoiceOrSpeech)
+{
+    public bool AttachToSource { get; init; }
+}
+
+public sealed record CameraFeedbackState(
+    Vector3 ShakeOffsetMeters, float ShakeRollRadians, float ScreenBlurIntensity, bool IsShaking);
+
+public sealed record ActiveCameraEffect(
+    string Tag, string SpecName, int ActorRef, string ActorLabel,
+    float ShakeIntensity, float BlurIntensity, float DurationSeconds, float ElapsedSeconds);
+
+public sealed record WorldEffectsSnapshot(IReadOnlyList<ActiveVisualEffect> ActiveVisuals, float ScreenBlurIntensity)
+{
+    public IReadOnlyList<ActiveCameraEffect> CameraEffects { get; init; } = [];
+}
+
+public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
+{
+    private readonly Dictionary<long, ActiveVisualEffect> _visuals = [];
+    private readonly Dictionary<long, SoundEffectRequest> _sounds = [];
+    private readonly List<ActiveCameraEffect> _cameraEffects = [];
+    private long _lastVisualId;
+    private long _lastSoundId;
+
+    public event Action<ActiveVisualEffect>? VisualEffectStarted;
+    public event Action<ActiveVisualEffect>? VisualEffectStopped;
+    public event Action<SoundEffectRequest>? SoundEffectRequested;
+
+    /// <summary>A request ID of zero stops speech by the supplied actor and tag scope.</summary>
+    public event Action<SoundEffectRequest>? SoundEffectStopRequested;
+
+    public bool HandleWorldAction(WorldActionRequest request)
+    {
+        switch (request.ActionClass)
+        {
+            case "ActionPlayEffect":
+            case "ActionPlayEffectAndWaitForStart":
+                return ReadEffectTag(request.Args) is { } playTag && PlayEffects(request, playTag);
+            case "ActionStopEffect":
+                if (ReadEffectTag(request.Args) is not { } stopTag) return false;
+                StopEffects(request, stopTag, speechOnly: false);
+                return true;
+            case "ActionAISpeech":
+                return HandleSpeech(request);
+            default:
+                return false;
+        }
+    }
+
+    private bool PlayEffects(WorldActionRequest request, string tag)
+    {
+        var visuals = catalog?.TryGetVisuals(tag) ?? [];
+        var sounds = catalog?.TryGetSounds(tag) ?? [];
+        var mods = catalog?.TryGetMods(tag) ?? [];
+        if (visuals.Count == 0)
+        {
+            var kind = EffectsCatalogReader.ClassifyVisualEffect(tag);
+            if (kind != VisualEffectKind.Generic)
+                visuals = [new(tag, "", null, kind, null, AttachToSource: false)];
+        }
+
+        bool hasCameraEffect = mods.Any(HasCameraFeedback);
+        if (!hasCameraEffect && GetCameraFallback(tag) is { } fallback)
+        {
+            mods = [fallback];
+            hasCameraEffect = true;
+        }
+
+        bool voice = IsVoice(tag);
+        bool hasSound = sounds.Any(sound => sound.SoundNames.Count > 0);
+        if (!hasSound && voice)
+        {
+            sounds = [SpeechFallback(tag)];
+            hasSound = true;
+        }
+
+        if (visuals.Count == 0 && !hasSound && !hasCameraEffect) return false;
+
+        string label = ReadActorLabel(request.Args);
+        var references = ReadActorRefs(request);
+        foreach (int actorRef in references.DefaultIfEmpty(0))
+        {
+            foreach (var visual in visuals)
+                StartVisual(request.Args, tag, actorRef, label, visual, mods);
+            foreach (var sound in sounds)
+                RequestSound(tag, actorRef, label, sound, voice);
+            foreach (var mod in mods)
+                StartCameraEffect(tag, actorRef, label, mod);
+        }
+        return true;
+    }
+
+    private bool HandleSpeech(WorldActionRequest request)
+    {
+        var args = request.Args;
+        string? tag = ReadText(args, "SpeechEventLabel", "SpeechKey", "Schema_Name", "SchemaName");
+        if ((ScriptActionArgs.Boolean(args.GetValueOrDefault("bStopSpeech"))
+            ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("StopSpeech"))) == true)
+        {
+            StopEffects(request, tag, speechOnly: true);
+            return true;
+        }
+        if (tag is null) return false;
+
+        var sounds = catalog?.TryGetSounds(tag);
+        if (sounds is null || !sounds.Any(sound => sound.SoundNames.Count > 0))
+            sounds = [SpeechFallback(tag)];
+        string label = ReadActorLabel(args);
+        foreach (int actorRef in ReadActorRefs(request).DefaultIfEmpty(0))
+            foreach (var sound in sounds)
+                RequestSound(tag, actorRef, label, sound, voice: true);
+        return true;
+    }
+
+    private void StartVisual(IReadOnlyDictionary<string, object?> args, string tag, int actorRef,
+        string label, VisualEffectBinding binding, IReadOnlyList<ModEffectBinding> mods)
+    {
+        double duration = ScriptActionArgs.Number(args, 0, "DurationSeconds", "Duration", "EffectDuration");
+        bool? looping = ScriptActionArgs.Boolean(args.GetValueOrDefault("Loop"))
+            ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("bLoop"))
+            ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("Looping"));
+        float? lifetime = null;
+        if (duration is > 0 and <= float.MaxValue)
+            lifetime = (float)duration;
+        else if (looping != true)
+        {
+            // Rumble and screen classes are catalogued as visuals as well as camera feedback.
+            float? feedbackDuration = mods.FirstOrDefault(mod => SameName(mod.SpecName, binding.SpecName) &&
+                HasCameraFeedback(mod) && PositiveFinite(mod.DurationSeconds))?.DurationSeconds;
+            lifetime = GetVisualLifetime(binding.Kind) ?? feedbackDuration ?? (looping == false ? 1f : null);
+        }
+
+        var effect = new ActiveVisualEffect(++_lastVisualId, tag, actorRef, label, binding.Kind,
+            binding.AttachmentBone, binding.AttachToSource, ElapsedSeconds: 0)
+        {
+            SpecName = binding.SpecName,
+            EffectClassName = binding.EffectClassName,
+            DurationSeconds = lifetime
+        };
+        _visuals.Add(effect.InstanceId, effect);
+        VisualEffectStarted?.Invoke(effect);
+    }
+
+    /// <summary>Releases a visual when its native or host-side presentation finishes.</summary>
+    public bool CompleteVisualEffect(long instanceId)
+    {
+        if (!_visuals.Remove(instanceId, out var effect)) return false;
+        VisualEffectStopped?.Invoke(effect);
+        return true;
+    }
+
+    private void RequestSound(string tag, int actorRef, string label, SoundEffectBinding binding, bool voice)
+    {
+        if (binding.SoundNames.Count == 0) return;
+        var sound = new SoundEffectRequest(++_lastSoundId, tag, binding.SpecName, binding.SoundNames,
+            actorRef, label, binding.Volume, binding.InnerRadiusMeters, binding.OuterRadiusMeters,
+            binding.Looping, voice || IsVoice(binding.SpecName) || binding.SoundNames.Any(IsVoice))
+        {
+            AttachToSource = binding.AttachToSource
+        };
+        _sounds.Add(sound.RequestId, sound);
+        SoundEffectRequested?.Invoke(sound);
+    }
+
+    /// <summary>Releases a request after the audio host finishes playback or fails to resolve a clip.</summary>
+    public bool CompleteSoundEffect(long requestId) => _sounds.Remove(requestId);
+
+    private void StartCameraEffect(string tag, int actorRef, string label, ModEffectBinding binding)
+    {
+        float shake = binding.IsCameraShake ? ClampIntensity(binding.ShakeIntensity) : 0f;
+        float blur = binding.IsScreenBlur ? ClampIntensity(binding.BlurIntensity) : 0f;
+        if (shake == 0f && blur == 0f) return;
+
+        float duration = PositiveFinite(binding.DurationSeconds) ? binding.DurationSeconds : 1f;
+        _cameraEffects.Add(new(tag, binding.SpecName, actorRef, label, shake, blur, duration, 0f));
+    }
+
+    private void StopEffects(WorldActionRequest request, string? tag, bool speechOnly)
+    {
+        var references = ReadActorRefs(request);
+        string label = ReadActorLabel(request.Args);
+        bool Matches(string effectTag, string? specName, int actorRef, string actorLabel)
+        {
+            if (tag is not null && !SameName(tag, effectTag) && !SameName(tag, specName))
+                return false;
+            if (references.Count == 0)
+                return label.Length == 0 || SameName(label, actorLabel);
+            return references.Contains(actorRef) || (actorRef == 0 && label.Length != 0 && SameName(label, actorLabel));
+        }
+
+        var stoppedVisuals = speechOnly ? [] : _visuals.Values.Where(effect =>
+            Matches(effect.Tag, effect.SpecName, effect.ActorRef, effect.ActorLabel)).ToArray();
+        var stoppedSounds = _sounds.Values.Where(sound => (!speechOnly || sound.IsVoiceOrSpeech) &&
+            Matches(sound.Tag, sound.SpecName, sound.ActorRef, sound.ActorLabel)).ToArray();
+        if (!speechOnly)
+            _cameraEffects.RemoveAll(effect => Matches(effect.Tag, effect.SpecName, effect.ActorRef, effect.ActorLabel));
+
+        foreach (var effect in stoppedVisuals)
+            _visuals.Remove(effect.InstanceId);
+        foreach (var sound in stoppedSounds)
+            _sounds.Remove(sound.RequestId);
+        foreach (var effect in stoppedVisuals)
+            VisualEffectStopped?.Invoke(effect);
+        foreach (var sound in stoppedSounds)
+            SoundEffectStopRequested?.Invoke(sound);
+
+        if (speechOnly && stoppedSounds.Length == 0)
+            foreach (int actorRef in references.DefaultIfEmpty(0))
+                SoundEffectStopRequested?.Invoke(new(0, tag ?? "", "", [], actorRef, label,
+                    0f, 0f, 0f, Looping: false, IsVoiceOrSpeech: true));
+    }
+
+    public CameraFeedbackState Update(float dt)
+    {
+        if (!float.IsFinite(dt) || dt < 0f) throw new ArgumentOutOfRangeException(nameof(dt));
+        if (dt == 0f) return GetCameraFeedback();
+
+        foreach (long id in _visuals.Keys.ToArray())
+        {
+            if (!_visuals.TryGetValue(id, out var effect)) continue;
+            float elapsed = Math.Min(float.MaxValue, effect.ElapsedSeconds + dt);
+            if (effect.DurationSeconds is float lifetime && elapsed >= lifetime)
+            {
+                _visuals.Remove(id);
+                VisualEffectStopped?.Invoke(effect with { ElapsedSeconds = lifetime });
+            }
+            else
+                _visuals[id] = effect with { ElapsedSeconds = elapsed };
+        }
+
+        for (int i = _cameraEffects.Count - 1; i >= 0; i--)
+        {
+            var effect = _cameraEffects[i];
+            float elapsed = effect.ElapsedSeconds + dt;
+            if (elapsed >= effect.DurationSeconds)
+                _cameraEffects.RemoveAt(i);
+            else
+                _cameraEffects[i] = effect with { ElapsedSeconds = elapsed };
+        }
+        return GetCameraFeedback();
+    }
+
+    private CameraFeedbackState GetCameraFeedback()
+    {
+        float shake = 0f;
+        float shakeTime = 0f;
+        float blur = 0f;
+        foreach (var effect in _cameraEffects)
+        {
+            float remaining = 1f - effect.ElapsedSeconds / effect.DurationSeconds;
+            float gain = remaining * remaining;
+            float amplitude = effect.ShakeIntensity * gain;
+            if (amplitude > shake)
+            {
+                shake = amplitude;
+                shakeTime = effect.ElapsedSeconds;
+            }
+            blur = Math.Max(blur, effect.BlurIntensity * gain);
+        }
+
+        double phase = shakeTime * Math.Tau;
+        var offset = new Vector3(
+            (float)Math.Sin(phase * 11.1 + 0.8),
+            (float)Math.Sin(phase * 13.7 + 1.6),
+            (float)Math.Sin(phase * 9.3 + 0.4)) * (0.04f * shake);
+        float roll = (float)Math.Sin(phase * 10.3 + 0.6) * (0.035f * shake);
+        return new(offset, roll, blur, IsShaking: shake > 0f);
+    }
+
+    public void StopAll()
+    {
+        var visuals = _visuals.Values.ToArray();
+        var sounds = _sounds.Values.ToArray();
+        _visuals.Clear();
+        _sounds.Clear();
+        _cameraEffects.Clear();
+        foreach (var visual in visuals)
+            VisualEffectStopped?.Invoke(visual);
+        foreach (var sound in sounds)
+            SoundEffectStopRequested?.Invoke(sound);
+    }
+
+    public WorldEffectsSnapshot CaptureSnapshot() => new(
+        _visuals.Values.ToArray(), GetCameraFeedback().ScreenBlurIntensity)
+    {
+        CameraEffects = _cameraEffects.ToArray()
+    };
+
+    public void RestoreSnapshot(WorldEffectsSnapshot snapshot)
+    {
+        StopAll();
+        foreach (var effect in snapshot.CameraEffects)
+            if (PositiveFinite(effect.DurationSeconds) && float.IsFinite(effect.ElapsedSeconds) &&
+                effect.ElapsedSeconds >= 0f && effect.ElapsedSeconds < effect.DurationSeconds)
+                _cameraEffects.Add(effect with
+                {
+                    ShakeIntensity = ClampIntensity(effect.ShakeIntensity),
+                    BlurIntensity = ClampIntensity(effect.BlurIntensity)
+                });
+
+        float blur = ClampIntensity(snapshot.ScreenBlurIntensity);
+        if (_cameraEffects.Count == 0 && blur > 0f)
+            _cameraEffects.Add(new("", "", 0, "", 0f, blur, 1f, 0f));
+
+        foreach (var visual in snapshot.ActiveVisuals)
+        {
+            if (visual.InstanceId <= 0 || !float.IsFinite(visual.ElapsedSeconds) || visual.ElapsedSeconds < 0f ||
+                visual.DurationSeconds is float duration &&
+                (!PositiveFinite(duration) || visual.ElapsedSeconds >= duration))
+                continue;
+            if (!_visuals.TryAdd(visual.InstanceId, visual)) continue;
+            _lastVisualId = Math.Max(_lastVisualId, visual.InstanceId);
+            VisualEffectStarted?.Invoke(visual);
+        }
+    }
+
+    private static IReadOnlyList<int> ReadActorRefs(WorldActionRequest request)
+    {
+        var refs = request.TargetActorRefs.Where(reference => reference > 0).ToHashSet();
+        foreach (string key in new[] { "ActorRef", "TargetActorRef" })
+            if (ScriptActionArgs.TryNumber(request.Args.GetValueOrDefault(key), out double value) &&
+                value is > 0 and <= int.MaxValue && value == Math.Truncate(value))
+                refs.Add((int)value);
+        return refs.ToArray();
+    }
+
+    private static string? ReadEffectTag(IReadOnlyDictionary<string, object?> args) =>
+        ReadText(args, "EffectTag", "Tag", "EffectName");
+
+    private static string ReadActorLabel(IReadOnlyDictionary<string, object?> args) =>
+        ReadText(args, "ActorLabel", "AILabel", "SpeakerLabel", "TargetLabel", "Speaker") ?? "";
+
+    private static string? ReadText(IReadOnlyDictionary<string, object?> args, params string[] keys)
+    {
+        foreach (string key in keys)
+            if (args.GetValueOrDefault(key) is string raw && raw.Trim() is { Length: > 0 } text &&
+                !SameName(text, "None"))
+                return text;
+        return null;
+    }
+
+    private static bool SameName(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsVoice(string name) =>
+        name.StartsWith("vo_S_", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("1_at_", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("1_Ryan", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("Speech", StringComparison.OrdinalIgnoreCase);
+
+    private static SoundEffectBinding SpeechFallback(string tag)
+    {
+        IReadOnlyList<string> names = tag.StartsWith("vo_S_", StringComparison.OrdinalIgnoreCase)
+            ? [tag] : ["vo_S_" + tag, tag];
+        return new(tag, tag, names, 1f, 0f, 0f, Looping: false, AttachToSource: false);
+    }
+
+    private static float? GetVisualLifetime(VisualEffectKind kind) => kind switch
+    {
+        VisualEffectKind.ElectricFlash => 0.35f,
+        VisualEffectKind.LightPulse => 0.5f,
+        VisualEffectKind.Blood => 0.75f,
+        VisualEffectKind.Sparks or VisualEffectKind.FadeOut => 1f,
+        VisualEffectKind.WaterSplash or VisualEffectKind.Explosion => 1.25f,
+        VisualEffectKind.DustDebris => 2f,
+        _ => null
+    };
+
+    private static ModEffectBinding? GetCameraFallback(string tag)
+    {
+        string name = string.Concat(tag.Where(char.IsLetterOrDigit));
+        bool rumble = name.Contains("Rumble", StringComparison.OrdinalIgnoreCase);
+        bool shake = rumble || name.Contains("CameraShake", StringComparison.OrdinalIgnoreCase);
+        bool blur = name.Contains("DoubleVision", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("ScreenBlur", StringComparison.OrdinalIgnoreCase);
+        if (!shake && !blur) return null;
+
+        bool strong = name.Contains("Big", StringComparison.OrdinalIgnoreCase);
+        bool longEffect = name.Contains("Long", StringComparison.OrdinalIgnoreCase);
+        return new(tag, tag, shake, strong ? 0.8f : 0.45f, longEffect ? 3f : 1.25f, blur, 0.65f);
+    }
+
+    private static bool HasCameraFeedback(ModEffectBinding effect) =>
+        (effect.IsCameraShake && ClampIntensity(effect.ShakeIntensity) > 0f) ||
+        (effect.IsScreenBlur && ClampIntensity(effect.BlurIntensity) > 0f);
+
+    private static bool PositiveFinite(float value) => float.IsFinite(value) && value > 0f;
+
+    private static float ClampIntensity(float value) => float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
+}

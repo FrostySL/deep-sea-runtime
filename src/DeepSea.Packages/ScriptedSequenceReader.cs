@@ -1,0 +1,120 @@
+using System.Numerics;
+
+namespace DeepSea.Packages;
+
+public sealed record ScriptedSequenceStep(
+    string? AnimationName, float Rate, bool Loop, float WaitSeconds, string? TriggerEvent, bool HoldFinalPose);
+
+public sealed record LevelActorMarker(
+    int ActorExportRef, string ActorName, string ClassName, string Label, Vector3 Position, float YawRadians,
+    string? AttachTag, string? Tag);
+
+public static class ScriptedSequenceReader
+{
+    public static IReadOnlyList<ScriptedSequenceStep> ReadSteps(UnrealPackage ownerPackage, PropertyBag properties)
+    {
+        if (properties.TryGet("ScriptedSequence", out var sequence) && sequence.Kind == PropertyKind.Array)
+        {
+            try
+            {
+                var steps = new List<ScriptedSequenceStep>();
+                foreach (var group in ReadTaggedArray(ownerPackage, sequence))
+                {
+                    bool repeats = Repeats(ownerPackage, group);
+                    if (group.TryGet("ScriptedAnimations", out var animations))
+                    {
+                        foreach (var animation in ReadTaggedArray(ownerPackage, animations))
+                            AddStep(steps, animation, group, repeats);
+                    }
+                    else
+                    {
+                        AddStep(steps, group, group, repeats);
+                    }
+                }
+
+                if (steps.Count > 0) return steps.AsReadOnly();
+            }
+            catch (Exception exception) when (exception is InvalidDataException or ArgumentOutOfRangeException)
+            {
+                // A malformed sequence does not prevent loading the actor or its default clip.
+            }
+        }
+
+        string? fallback = ReadCleanName(properties, "AnimSequence") ?? ReadCleanName(properties, "DefaultAnim");
+        return fallback is null ? [] : Array.AsReadOnly(new[] { new ScriptedSequenceStep(fallback, 1f, false, 0f, null, false) });
+    }
+
+    public static string? ReadCleanName(PropertyBag props, string field)
+    {
+        string? name = props.GetString(field)?.Trim();
+        return string.IsNullOrEmpty(name) || name.Equals("None", StringComparison.OrdinalIgnoreCase) ? null : name;
+    }
+
+    private static void AddStep(List<ScriptedSequenceStep> steps, PropertyBag animation, PropertyBag group, bool repeats)
+    {
+        string? clip = ReadCleanName(animation, "Animation") ?? ReadCleanName(animation, "AnimationName") ??
+            ReadCleanName(animation, "AnimSequence");
+        float rate = animation.GetFloat("AnimationRate", animation.GetFloat("Rate",
+            group.GetFloat("AnimationRate", group.GetFloat("Rate", 1f))));
+        float wait = animation.GetFloat("WaitSeconds", group.GetFloat("WaitSeconds"));
+        string? trigger = ReadCleanName(animation, "TriggerEvent") ?? ReadCleanName(group, "TriggerEvent");
+        if (!float.IsFinite(rate)) rate = 1f;
+        if (!float.IsFinite(wait) || wait < 0f) wait = 0f;
+        if (clip is null && wait == 0f && trigger is null) return;
+
+        bool loop = animation.GetBool("bLoop", animation.GetBool("Loop",
+            group.GetBool("bLoop", group.GetBool("Loop", repeats))));
+        bool hold = animation.GetBool("bHoldFinalPose", animation.GetBool("HoldFinalPose",
+            group.GetBool("bHoldFinalPose", group.GetBool("HoldFinalPose"))));
+        steps.Add(new(clip, rate, loop, wait, trigger, hold));
+    }
+
+    private static bool Repeats(UnrealPackage owner, PropertyBag group)
+    {
+        if (!group.TryGet("LoopCount", out var count) || count.Kind != PropertyKind.Struct ||
+            !string.Equals(count.StructName, "Range", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var reader = WithEndGuard(count.RawBytes);
+        var range = PropertyReader.ReadTaggedProperties(owner, ref reader);
+        if (reader.Remaining != 1)
+            throw new InvalidDataException("Invalid scripted sequence loop range.");
+
+        // The step exposes whether the authored range can request more than one play.
+        return range.GetFloat("Max", range.GetFloat("Min")) > 1f;
+    }
+
+    private static IReadOnlyList<PropertyBag> ReadTaggedArray(UnrealPackage owner, PropertyValue array)
+    {
+        if (array.Kind != PropertyKind.Array)
+            throw new InvalidDataException("Expected a scripted sequence array.");
+        if (array.Value is IReadOnlyList<PropertyBag> decoded)
+            return decoded;
+        if (array.RawBytes.Length == 0)
+            return [];
+
+        // BioShock serializes both the sequence groups and their animation entries as
+        // compact counts followed by None-terminated tagged property structs.
+        var reader = WithEndGuard(array.RawBytes);
+        int count = reader.ReadCompactIndex();
+        if (count < 0 || count > (reader.Remaining - 1) / 5)
+            throw new InvalidDataException("Invalid scripted sequence array count.");
+
+        var entries = new List<PropertyBag>(count);
+        for (int i = 0; i < count; i++)
+            entries.Add(PropertyReader.ReadTaggedProperties(owner, ref reader));
+        if (reader.Remaining != 1)
+            throw new InvalidDataException("Invalid scripted sequence array length.");
+        return entries;
+    }
+
+    private static UnrealReader WithEndGuard(byte[] bytes)
+    {
+        // The generic reader also stops at EOF. An incomplete compact index makes a missing
+        // None tag fail even when the preceding property ends exactly at the declared boundary.
+        var guarded = new byte[bytes.Length + 1];
+        bytes.CopyTo(guarded, 0);
+        guarded[^1] = 0x40;
+        return new(guarded);
+    }
+}

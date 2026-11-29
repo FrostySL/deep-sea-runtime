@@ -1,0 +1,325 @@
+using System.Numerics;
+using DeepSea.Core;
+using DeepSea.Packages;
+
+namespace DeepSea.Tests;
+
+internal static class Wave3EffectsEventsTests
+{
+    private const string EffectTag = "FixtureEffect";
+    private const string SpeechTag = "FixtureLine";
+    private static readonly SoundEffectBinding EffectSound =
+        new(EffectTag, "FixtureSoundSpec", ["FixtureSound"], 0.75f, 2f, 15f, true, true);
+    private static readonly SoundEffectBinding SpeechSound =
+        new(SpeechTag, "vo_S_FixtureLine", ["FixtureVoice"], 1f, 0f, 0f, false, false);
+    private static readonly VisualEffectBinding EffectVisual =
+        new(EffectTag, "FixtureVisualSpec", "FixtureEmitter", VisualEffectKind.Sparks, "Socket", true);
+    private static readonly ModEffectBinding EffectMod =
+        new(EffectTag, "FixtureModSpec", true, 0.8f, 2f, true, 0.6f);
+
+    public static void RunUnit(Action<string, bool, string?> check)
+    {
+        void Assert(string name, bool result) => check(name, result, null);
+
+        var catalog = FixtureCatalog();
+        CheckCatalogLookup(catalog, Assert);
+        CheckPlayAndStop(catalog, Assert);
+        CheckSpeech(catalog, Assert);
+        CheckCameraAndSnapshots(catalog, Assert);
+        CheckCutscenes(Assert);
+    }
+
+    private static void CheckCatalogLookup(EffectsCatalog catalog, Action<string, bool> check)
+    {
+        check("wave3_catalog_normalizes_effect_keys_and_falls_back_to_spec_names",
+            catalog.TryGetSounds("  FIXTUREEFFECT ").SequenceEqual([EffectSound]) &&
+            catalog.TryGetSounds(" fixturesoundspec ").SequenceEqual([EffectSound]) &&
+            catalog.TryGetVisuals(" fixturevisualspec ").SequenceEqual([EffectVisual]) &&
+            catalog.TryGetMods(" fixturemodspec ").SequenceEqual([EffectMod]) &&
+            catalog.TryGetSounds("UnknownTag").Count == 0);
+    }
+
+    private static void CheckPlayAndStop(EffectsCatalog catalog, Action<string, bool> check)
+    {
+        var director = new WorldEffectsDirector(catalog);
+        var visualStarts = new List<ActiveVisualEffect>();
+        var visualStops = new List<ActiveVisualEffect>();
+        var soundStarts = new List<SoundEffectRequest>();
+        var soundStops = new List<SoundEffectRequest>();
+        director.VisualEffectStarted += visualStarts.Add;
+        director.VisualEffectStopped += visualStops.Add;
+        director.SoundEffectRequested += soundStarts.Add;
+        director.SoundEffectStopRequested += soundStops.Add;
+
+        bool handled = director.HandleWorldAction(Request("ActionPlayEffect", [17, 29, 17],
+            ("EffectTag", "  fixtureeffect "), ("ActorLabel", "Emitter")));
+        CameraFeedbackState feedback = director.Update(0.125f);
+        check("wave3_play_effect_dispatches_visual_sound_shake_and_blur_for_distinct_targets",
+            handled && visualStarts.Count == 2 && soundStarts.Count == 2 &&
+            visualStarts.Select(effect => effect.ActorRef).ToHashSet().SetEquals([17, 29]) &&
+            soundStarts.Select(sound => sound.ActorRef).ToHashSet().SetEquals([17, 29]) &&
+            visualStarts.All(effect => effect is
+                { ActorLabel: "Emitter", Kind: VisualEffectKind.Sparks, EffectClassName: "FixtureEmitter",
+                    AttachmentBone: "Socket", AttachToSource: true }) &&
+            soundStarts.All(sound => sound is
+                { ActorLabel: "Emitter", SpecName: "FixtureSoundSpec", Volume: 0.75f, InnerRadiusMeters: 2f,
+                    OuterRadiusMeters: 15f, Looping: true, AttachToSource: true, IsVoiceOrSpeech: false } &&
+                sound.CandidateSoundNames.SequenceEqual(["FixtureSound"])) &&
+            feedback is { IsShaking: true, ScreenBlurIntensity: > 0f });
+
+        handled = director.HandleWorldAction(Request("ActionStopEffect", [17], ("EffectTag", "FIXTUREEFFECT")));
+        feedback = director.Update(0f);
+        check("wave3_stop_effect_matches_only_the_addressed_actor",
+            handled && visualStops is [{ ActorRef: 17 } stoppedVisual] &&
+            soundStops is [{ ActorRef: 17 } stoppedSound] &&
+            visualStarts.Any(effect => effect.InstanceId == stoppedVisual.InstanceId) &&
+            soundStarts.Any(sound => sound.RequestId == stoppedSound.RequestId) &&
+            director.CaptureSnapshot().ActiveVisuals is [{ ActorRef: 29 }] &&
+            feedback is { IsShaking: true, ScreenBlurIntensity: > 0f });
+
+        director.StopAll();
+        check("wave3_stop_all_clears_active_effects_and_attached_audio",
+            visualStops.Count == 2 && soundStops.Count == 2 &&
+            director.CaptureSnapshot().ActiveVisuals.Count == 0 &&
+            director.Update(0f) is { IsShaking: false, ScreenBlurIntensity: 0f });
+
+        handled = director.HandleWorldAction(Request("ActionPlayEffectAndWaitForStart", [],
+            ("EffectName", "FixtureSparks"), ("DurationSeconds", 0.25f)));
+        director.Update(0.125f);
+        bool advanced = director.CaptureSnapshot().ActiveVisuals is
+            [{ Kind: VisualEffectKind.Sparks, ElapsedSeconds: 0.125f }];
+        director.Update(0.125f);
+        check("wave3_wait_for_start_handles_fallback_visual_and_expires_one_shot",
+            handled && advanced && director.CaptureSnapshot().ActiveVisuals.Count == 0 &&
+            visualStops.LastOrDefault()?.InstanceId == visualStarts.LastOrDefault()?.InstanceId);
+
+        director.HandleWorldAction(Request("ActionPlayEffect", [], ("EffectTag", "FixtureFire")));
+        long fireId = visualStarts[^1].InstanceId;
+        check("wave3_completed_host_visual_is_removed_once",
+            director.CompleteVisualEffect(fireId) && !director.CompleteVisualEffect(fireId) &&
+            visualStops.Count(effect => effect.InstanceId == fireId) == 1 &&
+            director.CaptureSnapshot().ActiveVisuals.Count == 0);
+    }
+
+    private static void CheckSpeech(EffectsCatalog catalog, Action<string, bool> check)
+    {
+        var director = new WorldEffectsDirector(catalog);
+        var starts = new List<SoundEffectRequest>();
+        var stops = new List<SoundEffectRequest>();
+        director.SoundEffectRequested += starts.Add;
+        director.SoundEffectStopRequested += stops.Add;
+
+        bool handled = director.HandleWorldAction(Request("ActionAISpeech", [231],
+            ("SpeechEventLabel", "FixtureLine"), ("ActorLabel", "Speaker")));
+        check("wave3_ai_speech_requests_catalogued_voice",
+            handled && starts is [{ ActorRef: 231, ActorLabel: "Speaker", SpecName: "vo_S_FixtureLine",
+                IsVoiceOrSpeech: true, Looping: false } speech] &&
+            speech.CandidateSoundNames.SequenceEqual(["FixtureVoice"]));
+
+        handled = director.HandleWorldAction(Request("ActionAISpeech", [231], ("bStopSpeech", true)));
+        check("wave3_ai_stop_speech_matches_request",
+            handled && starts is [var start] && stops is [var stop] && stop.RequestId == start.RequestId);
+
+        handled = director.HandleWorldAction(Request("ActionAISpeech", [], ("SpeechEventLabel", "UncataloguedLine")));
+        check("wave3_ai_speech_supplies_candidates_when_definition_is_unavailable",
+            handled && starts.LastOrDefault() is { IsVoiceOrSpeech: true } fallback &&
+            fallback.CandidateSoundNames.SequenceEqual(["vo_S_UncataloguedLine", "UncataloguedLine"]));
+    }
+
+    private static void CheckCameraAndSnapshots(EffectsCatalog catalog, Action<string, bool> check)
+    {
+        WorldActionRequest play = Request("ActionPlayEffect", [17], ("EffectTag", EffectTag));
+        CameraFeedbackState[] Trace()
+        {
+            var run = new WorldEffectsDirector(catalog);
+            run.HandleWorldAction(play);
+            return Enumerable.Range(0, 32).Select(_ => run.Update(0.0625f)).ToArray();
+        }
+
+        static float ShakeMagnitude(CameraFeedbackState state) =>
+            state.ShakeOffsetMeters.Length() + MathF.Abs(state.ShakeRollRadians);
+
+        CameraFeedbackState[] firstTrace = Trace();
+        float earlyPeak = firstTrace.Take(8).Max(ShakeMagnitude);
+        float latePeak = firstTrace.Skip(24).Max(ShakeMagnitude);
+        check("wave3_camera_shake_is_deterministic_decays_and_expires",
+            firstTrace.SequenceEqual(Trace()) && earlyPeak > latePeak && latePeak > 0 &&
+            firstTrace[^1] is { IsShaking: false, ScreenBlurIntensity: 0f } end &&
+            end.ShakeOffsetMeters == Vector3.Zero && end.ShakeRollRadians == 0f);
+
+        var original = new WorldEffectsDirector(catalog);
+        original.HandleWorldAction(play);
+        original.Update(0.375f);
+        WorldEffectsSnapshot snapshot = original.CaptureSnapshot();
+        var restored = new WorldEffectsDirector(catalog);
+        var restarted = new List<ActiveVisualEffect>();
+        restored.VisualEffectStarted += restarted.Add;
+        restored.RestoreSnapshot(snapshot);
+        WorldEffectsSnapshot roundTrip = restored.CaptureSnapshot();
+        check("wave3_snapshot_restores_active_visual_elapsed_time_and_camera_feedback",
+            snapshot.ActiveVisuals is [{ ElapsedSeconds: 0.375f }] && snapshot.ScreenBlurIntensity > 0f &&
+            roundTrip.ActiveVisuals.SequenceEqual(snapshot.ActiveVisuals) &&
+            roundTrip.ScreenBlurIntensity == snapshot.ScreenBlurIntensity &&
+            restarted.SequenceEqual(snapshot.ActiveVisuals) &&
+            restored.Update(0.125f) == original.Update(0.125f));
+    }
+
+    private static void CheckCutscenes(Action<string, bool> check)
+    {
+        var director = new CutsceneDirector();
+        var starts = new List<ActiveSequenceActor>();
+        var stops = new List<ActiveSequenceActor>();
+        director.SequenceStarted += starts.Add;
+        director.SequenceStopped += stops.Add;
+
+        bool animated = director.HandleWorldAction(Request("ActionPlayAnimation", [17],
+            ("AnimationName", "FixtureClip"), ("AnimationRate", 0.5f), ("EndBehavior", 3)));
+        bool heldByName = director.HandleWorldAction(Request("ActionPlayAnimation", [29],
+            ("AnimationName", "FixtureClip"), ("AnimationRate", 1.5f), ("EndBehavior", "EndBehavior_Hold")));
+        check("wave3_cutscene_retains_animation_rate_and_native_hold_flags",
+            animated && heldByName && starts is
+            [
+                { ActorRef: 17, ClipName: "FixtureClip", AnimationRate: 0.5f, HoldFinalPose: true, IsFirstPersonHands: false },
+                { ActorRef: 29, ClipName: "FixtureClip", AnimationRate: 1.5f, HoldFinalPose: true, IsFirstPersonHands: false }
+            ]);
+
+        bool playedHands = director.HandleWorldAction(Request("ActionPlayScriptedHandAnimation", [],
+            ("HandAnimation", "FixtureHands")));
+        ActiveSequenceActor? hands = starts.LastOrDefault();
+        bool stoppedHands = director.HandleWorldAction(Request("ActionStopScriptedHandAnimationSequence", []));
+        check("wave3_cutscene_dispatches_and_stops_first_person_hand_animation",
+            playedHands && stoppedHands &&
+            hands is { ClipName: "FixtureHands", IsFirstPersonHands: true, AnimationRate: 1f } &&
+            stops.Any(actor => actor.SequenceId == hands.SequenceId && actor.IsFirstPersonHands) &&
+            director.ActiveSequenceActors.Count == 2);
+
+        bool startedHandSequence = director.HandleWorldAction(Request("ActionStartScriptedHandAnimationSequence", []));
+        check("wave3_cutscene_dispatches_first_person_hand_sequence_start",
+            startedHandSequence && starts.LastOrDefault() is { IsFirstPersonHands: true } &&
+            director.ActiveSequenceActors.Any(actor => actor.IsFirstPersonHands));
+    }
+
+    public static void RunGameData(string root, Action<string, bool, string?> check)
+    {
+        string maps = Path.Combine(root, "Content", "Maps");
+
+        foreach (string map in new[] { "0-Lighthouse", "1-Welcome", "1-Medical", "4-Recreation" })
+        {
+            string path = Path.Combine(maps, map + ".bsm");
+            if (!File.Exists(path))
+            {
+                check($"wave3_effects_real_{map}", false, "Original map missing");
+                continue;
+            }
+
+            var package = new UnrealPackage(path);
+            EffectsCatalog catalog = EffectsCatalogReader.Read(package);
+            string counts = $"sound keys={catalog.SoundEffects.Count} ({catalog.SoundEffects.Values.Sum(list => list.Count)} bindings), " +
+                $"visual keys={catalog.VisualEffects.Count} ({catalog.VisualEffects.Values.Sum(list => list.Count)} bindings), " +
+                $"mod keys={catalog.ModEffects.Count} ({catalog.ModEffects.Values.Sum(list => list.Count)} bindings)";
+            Console.WriteLine($"  WAVE3_REAL {map}: {counts}");
+            check($"wave3_effects_real_{map}",
+                catalog.SoundEffects.Count > 0 && catalog.VisualEffects.Count > 0 && catalog.ModEffects.Count > 0, counts);
+
+            if (map == "1-Welcome")
+                CheckWelcomeTags(package, catalog, check);
+        }
+    }
+
+    private static void CheckWelcomeTags(UnrealPackage package, EffectsCatalog catalog, Action<string, bool, string?> check)
+    {
+        HashSet<string> NativeSpecs(string className) =>
+            package.Exports.Where(export => package.GetClassName(export) == className).Select(export => export.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var soundSpecs = NativeSpecs("SoundEffectSpecification");
+        var visualSpecs = NativeSpecs("VisualEffectSpecification");
+        (string Tag, string Clip)[] nativeVoiceClips =
+        [
+            ("1_at_BuckUp", "vo_S_1_At_BuckUp"),
+            ("1_Br_NawCharley", "vo_S_1_Br_NawCharley")
+        ];
+        foreach (var (tag, clip) in nativeVoiceClips)
+        {
+            var sounds = catalog.TryGetSounds(tag);
+            check($"wave3_welcome_sound_{tag}", sounds.Any(binding =>
+                soundSpecs.Contains(binding.SpecName) && binding.SoundNames.Any(name => IsObjectNamed(name, clip))),
+                Describe(tag));
+        }
+
+        const string scriptedPrefix = "scripted_";
+        var scriptedSounds = NativeSpecs("Sound").Where(name =>
+            name.StartsWith(scriptedPrefix, StringComparison.OrdinalIgnoreCase));
+        check("wave3_welcome_tag_resolves_embedded_scripted_sound", scriptedSounds.Any(name =>
+            catalog.TryGetSounds(name[scriptedPrefix.Length..]).Any(binding =>
+                soundSpecs.Contains(binding.SpecName) && binding.SoundNames.Any(clip => IsObjectNamed(clip, name)))), null);
+
+        check("wave3_welcome_reads_native_volume_radius_and_loop_sentinel",
+            catalog.TryGetSounds("1_Br_NawCharley").Any(binding =>
+                binding is { OuterRadiusMeters: 60f, Looping: false } && MathF.Abs(binding.Volume - 0.6f) < 0.001f),
+            Describe("1_Br_NawCharley"));
+
+        (string Tag, string[] Classes)[] nativeVisuals =
+        [
+            ("DoorSparks", ["Welcome_DoorFlash", "Welcome_LiveWireSparking"]),
+            ("StandFire", ["Welcome_StandingFireNoDamage"])
+        ];
+        foreach (var (tag, expectedClasses) in nativeVisuals)
+        {
+            var visuals = catalog.TryGetVisuals(tag);
+            check($"wave3_welcome_visual_{tag}", expectedClasses.All(effectClass => visuals.Any(binding =>
+                visualSpecs.Contains(binding.SpecName) && IsObjectNamed(binding.EffectClassName, effectClass))),
+                Describe(tag));
+        }
+
+        check("wave3_welcome_sound_CrackGlassA",
+            catalog.TryGetSounds("CrackGlassA").Any(binding =>
+                soundSpecs.Contains(binding.SpecName) && IsObjectNamed(binding.SpecName, "scripted_1_glass") &&
+                Enumerable.Range(1, 5).All(take => binding.SoundNames.Any(clip =>
+                    IsObjectNamed(clip, $"scripted_1_glass_{take:D2}")))), Describe("CrackGlassA"));
+
+        check("wave3_welcome_mod_BigLongRumble", catalog.TryGetMods("BigLongRumble").Any(binding =>
+            visualSpecs.Contains(binding.SpecName) && binding.SpecName == "LargeLongRumbleSpec" &&
+            binding is { IsCameraShake: true, ShakeIntensity: >= 0.1f and <= 1f, DurationSeconds: > 0f }),
+            Describe("BigLongRumble"));
+
+        var director = new WorldEffectsDirector(catalog);
+        director.HandleWorldAction(Request("ActionPlayEffect", [], ("EffectTag", "BigLongRumble")));
+        var rumbleVisuals = director.CaptureSnapshot().ActiveVisuals;
+        float longestRumble = catalog.TryGetMods("BigLongRumble").Select(binding => binding.DurationSeconds).DefaultIfEmpty().Max();
+        CameraFeedbackState rested = director.Update(longestRumble);
+        check("wave3_welcome_rumble_visual_expires_with_camera_feedback",
+            rumbleVisuals is [{ DurationSeconds: > 0f }] &&
+            director.CaptureSnapshot().ActiveVisuals.Count == 0 && !rested.IsShaking, Describe("BigLongRumble"));
+
+        string Describe(string tag)
+        {
+            string sounds = string.Join(", ", catalog.TryGetSounds(tag)
+                .Select(binding => $"{binding.SpecName} -> [{string.Join(", ", binding.SoundNames)}]").Distinct());
+            string visuals = string.Join(", ", catalog.TryGetVisuals(tag)
+                .Select(binding => $"{binding.SpecName} -> {binding.EffectClassName} ({binding.Kind})").Distinct());
+            string mods = string.Join(", ", catalog.TryGetMods(tag).Select(binding =>
+                $"{binding.SpecName} (shake={binding.ShakeIntensity:F2}, blur={binding.BlurIntensity:F2}, " +
+                $"duration={binding.DurationSeconds:F2}s)").Distinct());
+            return $"sound=[{sounds}] visual=[{visuals}] mod=[{mods}]";
+        }
+    }
+
+    private static bool IsObjectNamed(string? actual, string name) =>
+        string.Equals(actual, name, StringComparison.OrdinalIgnoreCase) ||
+        actual?.EndsWith("." + name, StringComparison.OrdinalIgnoreCase) == true;
+
+    private static EffectsCatalog FixtureCatalog() =>
+        new(
+            new Dictionary<string, IReadOnlyList<SoundEffectBinding>>
+            {
+                [EffectTag] = [EffectSound],
+                [SpeechTag] = [SpeechSound]
+            },
+            new Dictionary<string, IReadOnlyList<VisualEffectBinding>> { [EffectTag] = [EffectVisual] },
+            new Dictionary<string, IReadOnlyList<ModEffectBinding>> { [EffectTag] = [EffectMod] });
+
+    private static WorldActionRequest Request(string action, IReadOnlyList<int> targets,
+        params (string Key, object? Value)[] args) =>
+        new(0, 1, 1, action, args.ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase), targets);
+}

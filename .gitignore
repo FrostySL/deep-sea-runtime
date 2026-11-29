@@ -1,0 +1,75 @@
+# Local tools, extracted data and generated output
+/local/
+/checkouts/
+/artifacts/
+/tmp/
+/logs/
+/target/
+bin/
+obj/
+.godot/
+.vs/
+TestResults/
+
+# Local environments and secrets
+/.venv/
+/.cache/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+
+# Match mixed-case extensions on case-sensitive file systems as well.
+# Retail packages, maps, textures and exported models
+*.[bB][sS][mM]
+*.[bB][lL][kK]
+*.[uU]
+*.[uU][tT][xX]
+*.[uU][kK][xX]
+*.[uU][sS][xX]
+*.[uU][aA][xX]
+*.[iI][bB][fF]
+*.[bB][dD][cC]
+*.[fF][sS][bB]
+*.[dD][dD][sS]
+*.[bB][iI][kK]
+*.[lL][bB][fF]
+*.[pP][kK][gG]
+*.[pP][aA][kK]
+*.[gG][lL][tT][fF]
+*.[gG][lL][bB]
+
+# Captures, images and audio
+*.[pP][nN][gG]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[gG][iI][fF]
+*.[wW][eE][bB][pP]
+*.[mM][pP]3
+*.[wW][aA][vV]
+*.[oO][gG][gG]
+*.[mM][pP]4
+*.[wW][eE][bB][mM]
+*.[mM][oO][vV]
+
+# Compiled binaries, packages and archives
+*.[eE][xX][eE]
+*.[dD][lL][lL]
+*.[pP][dD][bB]
+*.[sS][oO]
+*.[dD][yY][lL][iI][bB]
+*.[bB][iI][nN]
+*.[pP][cC][kK]
+*.[tT][pP][zZ]
+*.[nN][uU][pP][kK][gG]
+*.[zZ][iI][pP]
+*.7[zZ]
+*.[rR][aA][rR]
+*.[tT][aA][rR]
+*.[gG][zZ]
+*.[bB][uU][nN][dD][lL][eE]
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
