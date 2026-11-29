@@ -9,6 +9,20 @@ Deep Sea Runtime is an independent, clean-room C# engine for the original BioSho
 
 > **Work in progress:** Campaign support is under active development. `0-Lighthouse.bsm`, `1-Welcome.bsm` and `1-Medical.bsm` load and render with both original textures and the optional Remastered high-resolution texture overlay, while several gameplay systems and bindings remain early prototypes or placeholders.
 
+![Kashmir Restaurant Art-Deco Doors and Clock rendered in Deep Sea Runtime (1-Welcome.bsm)](https://github.com/user-attachments/assets/42c780c2-1207-4ebf-b412-e0223f1e0755)
+
+## Showcase
+
+*Captured directly in Deep Sea Runtime (Godot 4.7.2 .NET, Forward+ / Vulkan, 1440×900) from locally installed original campaign maps with the optional Remastered high-resolution texture overlay. No game assets are stored in this repository.*
+
+| Welcome — Plasmids Neon Staircase (`1-Welcome.bsm`) | Welcome — Gatherer's Garden Balcony (`1-Welcome.bsm`) |
+| --- | --- |
+| ![Plasmids Neon Staircase](https://github.com/user-attachments/assets/ac339714-f2b5-442e-bccd-5e128339b0a5) | ![Gatherer's Garden Balcony](https://github.com/user-attachments/assets/168df116-4e70-49a3-85f8-339e4d81a57e) |
+
+| Medical Pavilion — Entrance Archway (`1-Medical.bsm`) | Medical Pavilion — Flooded Corridor (`1-Medical.bsm`) |
+| --- | --- |
+| ![Medical Pavilion Entrance](https://github.com/user-attachments/assets/e33e72e9-8628-4794-90c6-0adbd568f766) | ![Flooded Medical Corridor](https://github.com/user-attachments/assets/5dbba1d2-bc75-4c7d-90b8-25a9b38742eb) |
+
 ## Current status
 
 | Area | Status | Notes |
