@@ -55,7 +55,7 @@ body:
       options:
         - label: This proposal supports the base game only. Alternate or immersive controls, alternate gameplay modes, overhauls and custom campaigns belong in a separate GPLv3 fork.
           required: true
-        - label: I will obtain maintainer agreement in this issue before starting any feature or exceeding either size limit. The maintainer applies large-pr-approved to the agreed PR.
+        - label: If the implementation will exceed 500 changed lines or 15 files, I will obtain maintainer agreement in this issue first. The maintainer applies large-pr-approved to the agreed large PR.
           required: true
         - label: I wrote this proposal in English and included only material I can share publicly.
           required: true

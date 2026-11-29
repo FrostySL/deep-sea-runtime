@@ -1,5 +1,7 @@
 # Contributing to Deep Sea Runtime
 
+Contributions are welcome — including AI-assisted PRs. We use AI tools ourselves during development and PR reviews, so our guidelines focus on keeping changes small, clean-room, verifiable, and easy to review rather than adding bureaucracy.
+
 Mainline recreates the original PC base game. A proposal should identify the campaign behavior it restores or the part of the engine, tooling or documentation it improves. Rendering improvements can use the optional Remastered texture overlay. Immersive controls, dual-wield combat, custom modes, custom campaigns and gameplay overhauls belong in separate GPLv3 forks.
 
 Use English for code, identifiers, comments, UI, command output, documentation, commit messages, issues, pull requests and reviews. Preserve the spelling of on-disk identifiers required to read game data.
@@ -8,11 +10,10 @@ Use English for code, identifiers, comments, UI, command output, documentation, 
 
 | Change | Before starting work | In the pull request |
 | --- | --- | --- |
-| Small, ordinary bug fix | An issue is optional. | Link the issue, or put `None` in the related-issue field. |
-| Feature of any size | Agree on scope and a test plan with the maintainer in an issue. | Link the agreed issue and obtain the maintainer's `large-pr-approved` label on the PR. |
-| Any change over 500 lines or 15 files | Obtain the maintainer's agreement in an issue before implementation. | Link the issue, list commits in review order and obtain `large-pr-approved` on the PR. |
+| Small PR (up to 500 lines and up to 15 files) | An issue is optional (open one if you want early feedback on scope or design). | Link an existing issue (`#123`), or put `None` in the related-issue field. |
+| Large PR (over 500 lines or over 15 files) | Obtain the maintainer's agreement in an issue before implementation. | Link the agreed issue (`#123`), list commits in review order, and obtain `large-pr-approved` on the PR. |
 
-Count additions **plus** deletions. Either more than 500 changed lines **or** more than 15 changed files makes a PR large, including a bug fix. For example, a one-file feature needs advance agreement. A fix with 251 additions and 250 deletions does too. Give the issue number as `#123` in the template. The `Issue: None` exception is reserved for small, ordinary bug fixes.
+Count additions **plus** deletions. Either more than 500 changed lines **or** more than 15 changed files makes a PR large (whether it is a bug fix, feature or maintenance change). Small PRs of any type — bug fixes, documentation/CI updates, or focused base-game features — can be opened directly without prior approval.
 
 ## Clean-room contributions
 
@@ -20,13 +21,13 @@ Submit work you have the right to license under GPL version 3 only. Identify the
 
 ## Evidence required for review
 
-Every PR needs a before-and-after comparison and personal verification. Keep the template's section markers. In **Before**, give the full commit SHA of the merge base with main. In **After**, give the full SHA of the PR head. Run the same case on both revisions and record the expected and observed results.
+Every PR needs a clear before-and-after comparison and local verification so reviewers can see what changed and reproduce the result. Keep the template's section markers. Run the same scenario before and after your change and record the expected and observed results in **Before** and **After**.
 
 | Change | What to show |
 | --- | --- |
 | Visuals, animation, UI or player-facing gameplay | Link a matched pair of screenshots (including synthetic images) or the corresponding time ranges in a comparison clip. Alternatively, report the result of the same named synthetic test in both sections. Include all three map observations with either form of evidence. |
-| Parsers, engine logic, scripting, AI, audio or save/load | Name the unit or integration check and its input. Show the result on each revision and record observations for all three maps. |
-| Documentation, CI or map-independent tooling | Exercise the changed instruction, job or tool on both revisions and show what happened. |
+| Parsers, engine logic, scripting, AI, audio or save/load | Name the unit or integration check and its input. Show the result before and after, and record observations for all three maps. |
+| Documentation, CI or map-independent tooling | Exercise the changed instruction, job or tool before and after and show what happened. |
 
 For a visual comparison, put the link to each view in its corresponding section. Use `./scripts/capture-pr.ps1` with PowerShell 7.2 or later for repeatable captures. Match the map, camera pose, field of view, input, frame, renderer, resolution and texture settings. Upload only media you have the right to share to the GitHub PR description. Keep screenshots, clips and other binaries out of Git.
 
@@ -45,8 +46,8 @@ Run the applicable commands from the repository root with the toolchain in the R
 ./scripts/test.ps1 -Mode WithGameData -Configuration Release
 ```
 
-Read every changed line and make sure you can explain it. Record the platform, tool versions, commands, results and exit status you personally verified. For text-only changes, check the rendered text, links and commands. Record any gaps in coverage.
+Review and verify your changes yourself so you can explain what the PR does, how you tested it, and any trade-offs. Record the platform, tool versions, commands, results and exit status you verified locally. For text-only changes, check the rendered text, links and commands. Record any gaps in coverage.
 
-Select the applicable AI involvement level in every PR, including hand-written work. Count research, drafting, code, tests and review. For any AI assistance, identify each tool and interface, its exact model ID or version, its task and the files it affected. Describe the setup and workflow, including any agents, and distinguish their work from your own checks. A product name alone does not identify the model.
+AI-assisted work is welcome at any level (research, drafting, code, tests or review). Select the applicable AI disclosure level in every PR, including hand-written work. When AI assisted, name the tool, the specific model ID or version (a generic product name alone is not enough), and give a short summary of what the AI handled versus what you checked locally.
 
 The maintainer reviews the evidence before merging. Missing evidence blocks review. The labels `needs-evidence` and `out-of-scope` block merging.

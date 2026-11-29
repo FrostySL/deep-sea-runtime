@@ -16,7 +16,7 @@ Select every type that applies. For an engine or importer refactor, also select 
 
 ## Before <!-- ds:before -->
 
-<!-- Give the full commit SHA of the merge base with main. Describe what you observed.
+<!-- Describe what you observed on the merge base before this change.
      For a visual change, choose one form of evidence for both revisions.
      For media, attach a shareable before image or link to the before segment of a comparison clip.
      Synthetic image pairs are welcome. Use ./scripts/capture-pr.ps1 for repeatable in-game captures.
@@ -28,7 +28,7 @@ Select every type that applies. For an engine or importer refactor, also select 
 
 ## After <!-- ds:after -->
 
-<!-- Give the full commit SHA of the PR head. Repeat the same case and show the result.
+<!-- Repeat the same case on this branch and describe the observed result.
      For media, attach the matching after image or link to the after segment of the comparison clip.
      Match the map, camera pose, FOV, input, frame, renderer, resolution and texture settings.
      For synthetic test output, rerun the same test on the PR head. Add the following line outside
@@ -61,28 +61,27 @@ Select every type that applies. For an engine or importer refactor, also select 
 
 ## Related issue and review order <!-- ds:issue -->
 
-<!-- Replace this comment with # and the issue number in this repository (for example, #123).
-     You may enter None only for a bugfix with at most 500 additions plus deletions and at most 15 files. -->
+<!-- Replace this comment with # and the issue number in this repository (for example, #123),
+     or enter None for a small PR (at most 500 additions plus deletions and at most 15 files). -->
 
 Change purpose:
 
 <!-- Enter exactly one of bugfix, feature or maintenance in the field above. Use lowercase.
-     Every feature, and every PR over 500 additions plus deletions or over 15 changed files, requires
-     prior maintainer agreement in the linked issue. The maintainer applies large-pr-approved to the PR.
-     For a large PR, list the commits in review order below and say what each demonstrates. -->
+     Small PRs (up to 500 additions plus deletions and up to 15 files) can be opened directly.
+     Any PR over 500 additions plus deletions or over 15 changed files requires prior maintainer
+     agreement in the linked issue, the large-pr-approved label, and a commit review order below. -->
 
 ## AI disclosure <!-- ds:ai -->
 
-Choose one. Include help with research, drafting, implementation, tests and review.
+AI-assisted contributions are welcome. Choose one level (include help with research, drafting, implementation, tests or review).
 
 - [ ] None (hand-written) <!-- ds:ai-none -->
 - [ ] Assisted (research, review, small snippets) <!-- ds:ai-assisted -->
 - [ ] Substantial / Agent-driven <!-- ds:ai-substantial -->
 
-<!-- For assisted or agent-driven work, complete all three fields below. Identify the actual model for
-     each tool or agent group, including review agents. Record the displayed model version or model ID
-     and any reasoning setting separately. Describe the setup (single chat, agents, prompts or scripts),
-     their tasks or files, and the work you checked or wrote yourself. Leave these lines empty for None. -->
+<!-- For assisted or agent-driven work, complete all three fields below so reviewers know what was generated
+     and what you verified. Name the tool, the specific model ID or version (not just a generic product name),
+     and a brief summary of what the AI did vs. what you checked yourself. Leave these lines empty for None. -->
 - Tools and interfaces:
 - Models and versions:
 - Workflow and affected work:
@@ -91,7 +90,7 @@ Choose one. Include help with research, drafting, implementation, tests and revi
 
 <!-- Verify that engine and importer changes work without hardcoded map-specific export IDs, actor names or controllers. -->
 
-- [ ] I have read every changed line and can explain the implementation, tests and trade-offs myself. <!-- ds:read -->
+- [ ] I reviewed and verified the changes myself and can explain what this PR does, how it was tested, and its trade-offs. <!-- ds:read -->
 - [ ] I personally ran the applicable local build and tests, including documentation checks for docs changes, and recorded my commands and results above. <!-- ds:tested -->
 - [ ] I verified the change against the base-game scope and the map coverage described above. <!-- ds:scope -->
 - [ ] I used independently sourced implementation material and no decompiled original source. I included no original game files or extracted assets in commits or attachments. I have the right to share the evidence above. <!-- ds:clean -->

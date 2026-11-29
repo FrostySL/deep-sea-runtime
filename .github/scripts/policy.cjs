@@ -144,14 +144,13 @@ function inspectPolicy(pr, { base, head, template }, faults) {
   if (!kinds.some(selected)) faults.add('Select the applicable change types.')
   const visual = selected('visual')
   const comparisons = {}
-  for (const [field, sha] of [['before', base], ['after', head]]) {
+  for (const field of ['before', 'after']) {
     const text = value(field)
     const { narrative, name, result } = visual ? readVisualComparison(rows(field)) : { narrative: text }
-    const shas = text.match(/\b[0-9a-f]{40}\b/gi) || []
     const observation = narrative.replace(/\b[0-9a-f]{40}\b/gi, '').replace(/<[^>]+>|https?:\/\/\S+/gi, '')
       .replace(/[`*#[\]()!:|+-]/g, '').trim()
-    if (shas.length !== 1 || shas[0].toLowerCase() !== sha || (!meaningful(observation) && !result)) {
-      faults.add(`Complete the ${field} comparison with the correct full commit SHA and an observation.`)
+    if (!meaningful(observation) && !result) {
+      faults.add(`Complete the ${field} comparison with a concrete observation.`)
     }
     comparisons[field] = { media: /https:\/\/[^\s"')<>]+/i.test(narrative), name }
   }
@@ -187,16 +186,16 @@ function inspectPolicy(pr, { base, head, template }, faults) {
   const purpose = purposeLines.length === 1 &&
     /^Change purpose: (bugfix|feature|maintenance)$/.exec(purposeLines[0])?.[1]
   if (!purpose) faults.add('Complete Change purpose with exactly one of bugfix, feature or maintenance.')
-  const requiresApproval = large || purpose === 'feature'
-  if (!issue && (large || purpose !== 'bugfix')) {
-    faults.add('Link a repository issue. Only a small bugfix can use None.')
+  const requiresApproval = large
+  if (large && !issue) {
+    faults.add('Link a repository issue for any PR over 500 changed lines or 15 files.')
   }
   if (requiresApproval && !labels.has('large-pr-approved')) {
     faults.add('Ask a maintainer to confirm the agreed scope with the large-pr-approved label.')
   }
   const reviewOrder = lines.slice(1).filter(line => !purposeLines.includes(line)).join(' ')
-  if (large && (!issue || !meaningful(reviewOrder))) {
-    faults.add('Link the prior issue and describe the commit review order for this large change.')
+  if (large && !meaningful(reviewOrder)) {
+    faults.add('Describe the commit review order for this large change.')
   }
   const ai = readFields(rows('ai'), aiFields, faults)
   if (aiFields.some(key => ai(key) === undefined)) faults.add('Restore the three AI detail field names.')
