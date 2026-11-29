@@ -1,8 +1,11 @@
 name: Continuous integration
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,21 +25,24 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Check the pull request's changes against its base
+      - name: Check changed lines against base commit
         shell: bash
         run: |
-          if ! git diff --no-ext-diff --no-textconv --check HEAD^1 HEAD -- >/dev/null; then
+          base="$(git rev-parse --verify -q HEAD^1 || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904)"
+          if ! git diff --no-ext-diff --no-textconv --check "$base" HEAD -- >/dev/null; then
             echo "::error::The changed lines failed the Git whitespace check."
             exit 1
           fi
-          python3 - <<'PY'
+          BASE_REF="$base" python3 - <<'PY'
+          import os
           import subprocess
           import sys
 
           def git(*args):
               return subprocess.check_output(["git", *args])
 
-          changed = git("diff", "--no-renames", "--diff-filter=AMT", "--name-only", "-z", "HEAD^1", "HEAD")
+          base_ref = os.environ["BASE_REF"]
+          changed = git("diff", "--no-renames", "--diff-filter=AMT", "--name-only", "-z", base_ref, "HEAD")
           for name in changed.split(b"\0"):
               if not name:
                   continue
