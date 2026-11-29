@@ -6,3 +6,5 @@ Use **GitHub Private Vulnerability Reporting** to report a security vulnerabilit
 - **Clean-room and copyright concerns.** Give the repository path, commit and relevant lines. Identify the work or source in question, explain the concern and link to a public reference if one is available.
 
 Keep sensitive details in the private report. Exclude credentials, personal information, proprietary source, original game files and extracted assets. Use the private thread for follow-up. The maintainer can investigate, correct or remove the affected material and coordinate disclosure there.
+
+<!-- live CI and PR policy verification probe -->
