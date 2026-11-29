@@ -7,8 +7,8 @@ function filledBody(template, { purpose = 'bugfix', issue = 'None', kind = 'docs
   const selected = new Set([kind, ai ? 'ai-assisted' : 'ai-none', 'read', 'tested', 'scope', 'clean', 'english'])
   const evidence = {
     summary: 'Retain the tested revision in the comparison output.',
-    before: base + ' The old output omitted the revision.',
-    after: head + ' The output now includes the tested revision.',
+    before: 'The old output omitted the revision.',
+    after: 'The output now includes the tested revision.',
     maps: kind === 'logic' || kind === 'visual'
       ? maps.map(map => '- ' + map + ' | capture with original textures | blank revision | revision present').join('\n')
       : 'Map-independent: the comparison tool reads two result records.',

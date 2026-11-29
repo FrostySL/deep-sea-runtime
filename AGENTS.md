@@ -18,6 +18,6 @@ Use independent implementations and synthetic fixtures. Check the origin and lic
 
 ## Before submitting a pull request
 
-1. Confirm the change fits the base game. Features of any size and all large PRs require an agreed issue and the maintainer's `large-pr-approved` label on the PR. Only small, ordinary bug fixes can use `None` in the issue field. [Contribution rules](CONTRIBUTING.md)
+1. Confirm the change fits the base game. Small PRs (at most 500 changed lines and at most 15 files) can be opened directly with a linked issue or `None`. Any PR over 500 changed lines or 15 files requires a prior agreed issue, a commit review order and the maintainer's `large-pr-approved` label on the PR. [Contribution rules](CONTRIBUTING.md)
 2. Run `./scripts/test.ps1 -Mode UnitOnly -Configuration Release`. For campaign changes, run `./scripts/test.ps1 -Mode WithGameData -Configuration Release` and the three-map checks. For Godot changes, run a smoke test that exercises the affected behavior. Use `DEEPSEA_SILENT_AUDIO=1` for automation.
-3. Check the diff and staged files. Provide before-and-after results, commands and coverage gaps. Disclose every AI tool, exact model and workflow used. The submitter must read and understand every changed line and personally verify the relevant checks before opening the PR.
+3. Check the diff and staged files. Provide before-and-after observations, commands and coverage gaps. Disclose the AI tool, specific model ID and brief workflow used. The submitter must review the changes and personally verify the relevant checks before opening the PR.

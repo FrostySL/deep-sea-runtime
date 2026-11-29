@@ -66,15 +66,22 @@ test('approves a complete bugfix on the merge commit, including a file without a
   assert.equal(ex.failures.length, 0)
 })
 
-function feature() {
-  const ex = example({ purpose: 'feature', issue: '#123' })
+test('approves a small feature without prior approval or a linked issue', async () => {
+  const ex = example({ purpose: 'feature', issue: 'None' })
+  assert.deepEqual(await ex.run(), ['pending', 'success'])
+  assert.equal(ex.failures.length, 0)
+})
+
+function largePr() {
+  const ex = example({ purpose: 'feature', issue: '#123', reviewOrder: 'Read the parser before the test fixture.' })
+  ex.pr.additions = 501
   ex.pr.labels.push({ name: 'large-pr-approved' })
   ex.events.push({ event: 'labeled', id: 5, created_at: '2026-04-03T00:00:00Z', label: { name: 'large-pr-approved' }, actor: { id: 42 } })
   return ex
 }
 
 test('recognizes an earlier agreement and the latest effective maintainer approval', async () => {
-  const ex = feature()
+  const ex = largePr()
   assert.deepEqual(await ex.run(), ['pending', 'success'])
 })
 
@@ -91,7 +98,7 @@ for (const [name, arrange] of [
   ['over-limit file listing', ex => { ex.pr.changed_files = 3001 }]
 ]) {
   test('rejects ' + name, async () => {
-    const ex = feature()
+    const ex = largePr()
     arrange(ex)
     assert.deepEqual(await ex.run(), ['pending', 'failure'])
     assert.equal(ex.comments.length, 1)
@@ -133,7 +140,7 @@ test('changes a single bot comment after a body edit, ignoring a copied marker',
 })
 
 test('rechecks the approval event immediately before success', async () => {
-  const ex = feature()
+  const ex = largePr()
   const readBlob = ex.rest.git.getBlob
   ex.rest.git.getBlob = async args => {
     ex.events.push({ ...ex.events[0], id: 6, actor: { id: 3 } })
