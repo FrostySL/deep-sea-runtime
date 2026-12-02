@@ -125,7 +125,11 @@ public sealed record LevelDoor(
     public string? CloseAnimationName { get; init; }
 }
 
-public enum InteractableKind { Switch, AudioDiary, MedKit, EveHypo, Adam, FoodOrDrink, AmmoOrCash, VendingOrStation }
+public enum InteractableKind
+{
+    Switch, AudioDiary, MedKit, EveHypo, Adam, FoodOrDrink, AmmoOrCash, VendingOrStation,
+    Weapon, Plasmid, KeyOrQuestItem
+}
 
 public sealed record LevelInteractable(
     int ActorExportRef,
@@ -134,7 +138,28 @@ public sealed record LevelInteractable(
     string Label,
     InteractableKind Kind,
     Vector3 Position,
-    float YawRadians);
+    float YawRadians)
+{
+    public string? ItemClassName { get; init; }
+    /// <summary>The signed object reference in the loot specification's owning package.</summary>
+    public int ItemClassRef { get; init; }
+    public int StackSize { get; init; } = 1;
+    public string? FriendlyName { get; init; }
+    public string? UseVerbText { get; init; }
+    public bool IsHealingStation { get; init; }
+}
+
+public sealed record LevelDestructible(
+    int ActorExportRef,
+    string ActorName,
+    string ClassName,
+    string Label,
+    Vector3 Position,
+    bool DestroysOnDamage,
+    bool NotifiesScriptingOnDamage,
+    string? NotifyReason,
+    string? EffectTag,
+    string? DamageResistanceSetName);
 
 public sealed record LevelTriggerZone(
     int ActorExportRef,
@@ -216,6 +241,7 @@ public sealed record BsmLevelData(
     LevelLoadStats Stats)
 {
     public IReadOnlyList<ActorPlacementMetadata> PlacementMetadata { get; init; } = [];
+    public IReadOnlyList<LevelDestructible> Destructibles { get; init; } = [];
     public IReadOnlyList<PlacedSkeletalInstance> PlacedSkeletalInstances { get; init; } = [];
     /// <summary>Class-triggered visual spawns with mesh keys in this level's mesh dictionaries.</summary>
     public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
@@ -244,7 +270,10 @@ public static class BsmLevelLoader
 {
     private const uint FlagPlacedActor = 0x02000000;
     private static readonly string[] SceneDefaultFields =
-        ["ScriptedSequence", "AnimSequence", "DefaultAnim", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label"];
+    [
+        "ScriptedSequence", "AnimSequence", "DefaultAnim", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
+        "LootSlot", "FriendlyName", "UseVerbText"
+    ];
 
     private sealed record EnemyArchetype(string Name, PackageObjectReference Pawn, PropertyBag Properties);
 
@@ -623,7 +652,6 @@ public static class BsmLevelLoader
         var playerStarts = new List<LevelPlayerStart>(8);
         var walkableNodes = new List<Vector3>(512);
         var doors = new List<LevelDoor>(64);
-        var interactables = new List<LevelInteractable>(128);
         var triggerZones = new List<LevelTriggerZone>(128);
         var soundZones = new List<LevelSoundZone>(64);
         var enemySpawns = new List<LevelEnemySpawn>(64);
@@ -633,6 +661,7 @@ public static class BsmLevelLoader
         // Resolve actor defaults and the script graph before collecting scene metadata and mesh materials.
         var scriptGraph = ScriptGraphReader.Extract(pkg);
         var placement = ReadPlacementMetadata(pkg, link, defaults, scriptGraph: scriptGraph);
+        var (interactables, destructibles) = InteractableMetadataReader.Read(pkg, defaults, placement);
         var placementByActor = placement.ToDictionary(actor => actor.Actor.Index);
         var (scriptedNames, scriptedRefs) = FindScriptedActorTargets(scriptGraph);
 
@@ -804,13 +833,6 @@ public static class BsmLevelLoader
                 float height = Math.Clamp(props.GetFloat("CollisionHeight", 125f) * 2f * UnrealCoords.UnitToMeters, 2.2f, 4.2f);
                 bool locked = props.GetBool("bLocked", false);
                 doors.Add(new LevelDoor(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(dloc), dyaw, width, height, locked));
-            }
-            else if (TryClassifyInteractable(cls) is { } ikind && props.GetVector3("Location") is { } iloc)
-            {
-                var irot = props.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
-                var (_, ifwd, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, irot, 1f, Vector3.One, Vector3.Zero);
-                float iyaw = MathF.Atan2(-ifwd.X, -ifwd.Z);
-                interactables.Add(new LevelInteractable(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, ikind, UnrealCoords.ToGodotPoint(iloc), iyaw));
             }
             else if (TryClassifyEnemySpawn(cls) is { } ekind && props.GetVector3("Location") is { } eloc)
             {
@@ -1029,6 +1051,7 @@ public static class BsmLevelLoader
             materials, textures, stats)
         {
             PlacementMetadata = placement,
+            Destructibles = destructibles,
             PlacedSkeletalInstances = skeletalPlacements,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),
             MarkersByLabel = markers,
@@ -1306,7 +1329,7 @@ public static class BsmLevelLoader
         }
     }
 
-    private static float ReadYaw(PropertyBag properties)
+    internal static float ReadYaw(PropertyBag properties)
     {
         var (_, forward, _, _) = UnrealCoords.ComputeActorTransform(
             Vector3.Zero, properties.GetRotator("Rotation") ?? default, 1f, Vector3.One, Vector3.Zero);
@@ -1434,35 +1457,6 @@ public static class BsmLevelLoader
         if (cls.Equals("ProtectorSpawner", StringComparison.OrdinalIgnoreCase) ||
             cls.Contains("Bouncer", StringComparison.OrdinalIgnoreCase))
             return EnemySpawnKind.BigDaddy;
-        return null;
-    }
-
-    private static InteractableKind? TryClassifyInteractable(string cls)
-    {
-        if (cls.Contains("DoorSwitch", StringComparison.OrdinalIgnoreCase) ||
-            cls.Contains("Button", StringComparison.OrdinalIgnoreCase) ||
-            cls.Contains("Switch", StringComparison.OrdinalIgnoreCase))
-            return InteractableKind.Switch;
-        if (cls.Contains("LogPickup", StringComparison.OrdinalIgnoreCase) ||
-            cls.Contains("AudioDiary", StringComparison.OrdinalIgnoreCase))
-            return InteractableKind.AudioDiary;
-        if (cls.Contains("MedHypo", StringComparison.OrdinalIgnoreCase))
-            return InteractableKind.MedKit;
-        if (cls.Contains("EVEHypo", StringComparison.OrdinalIgnoreCase))
-            return InteractableKind.EveHypo;
-        if (cls.Contains("AdamPickup", StringComparison.OrdinalIgnoreCase))
-            return InteractableKind.Adam;
-        if (cls.Contains("Vending", StringComparison.OrdinalIgnoreCase) ||
-            cls.Contains("HealthStation", StringComparison.OrdinalIgnoreCase))
-            return InteractableKind.VendingOrStation;
-        if (cls.EndsWith("Pickup", StringComparison.OrdinalIgnoreCase))
-        {
-            if (cls.Contains("Ammo", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Money", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Dollar", StringComparison.OrdinalIgnoreCase))
-                return InteractableKind.AmmoOrCash;
-            return InteractableKind.FoodOrDrink;
-        }
         return null;
     }
 
