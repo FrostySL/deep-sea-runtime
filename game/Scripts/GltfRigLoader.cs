@@ -236,6 +236,18 @@ public sealed class GltfRigLoader
         return true;
     }
 
+    public string? ResolveInitialAnimation(RigInstance rig, string meshHint, string? firstScriptedClip)
+    {
+        if (rig.Player is not { } player) return null;
+
+        // A placed actor can inherit a sequence for a different rig.
+        if (!string.IsNullOrWhiteSpace(firstScriptedClip) && ResolveAnimName(player, firstScriptedClip) is { } scripted)
+            return scripted;
+        if (Catalog.TryResolveActorClip(meshHint, null) is { } clip && ResolveAnimName(player, clip.Name) is { } initial)
+            return initial;
+        return rig.ClipNames.FirstOrDefault();
+    }
+
     public static bool PlayClip(
         AnimationPlayer? player,
         string? clipName,
