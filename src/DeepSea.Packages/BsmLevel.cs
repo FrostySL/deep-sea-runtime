@@ -243,6 +243,8 @@ public sealed record BsmLevelData(
 {
     public IReadOnlyList<ActorPlacementMetadata> PlacementMetadata { get; init; } = [];
     public IReadOnlyDictionary<int, SecurityCameraBot> SecurityCameraBots { get; init; } = new Dictionary<int, SecurityCameraBot>();
+    public IReadOnlyDictionary<int, PropImpulseBox> PropForces { get; init; } = new Dictionary<int, PropImpulseBox>();
+    public IReadOnlyDictionary<int, PropBodyMaterial> PhysicalProps { get; init; } = new Dictionary<int, PropBodyMaterial>();
     public IReadOnlyList<LevelDestructible> Destructibles { get; init; } = [];
     public IReadOnlyList<PlacedSkeletalInstance> PlacedSkeletalInstances { get; init; } = [];
     /// <summary>Class-triggered visual spawns with mesh keys in this level's mesh dictionaries.</summary>
@@ -663,6 +665,7 @@ public static class BsmLevelLoader
         // Resolve actor defaults and the script graph before collecting scene metadata and mesh materials.
         var scriptGraph = ScriptGraphReader.Extract(pkg);
         var placement = ReadPlacementMetadata(pkg, link, defaults, scriptGraph: scriptGraph);
+        var (propForces, physicalProps) = PropDynamicsReader.Read(pkg, defaults, placement);
         var (interactables, destructibles) = InteractableMetadataReader.Read(pkg, defaults, placement);
         var placementByActor = placement.ToDictionary(actor => actor.Actor.Index);
         var (scriptedNames, scriptedRefs) = FindScriptedActorTargets(scriptGraph);
@@ -1063,6 +1066,8 @@ public static class BsmLevelLoader
         {
             PlacementMetadata = placement,
             SecurityCameraBots = cameraBots,
+            PropForces = propForces,
+            PhysicalProps = physicalProps,
             Destructibles = destructibles,
             PlacedSkeletalInstances = skeletalPlacements,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),

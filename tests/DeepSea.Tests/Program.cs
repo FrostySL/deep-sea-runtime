@@ -213,6 +213,7 @@ internal static class Program
         Wave4ChoreographyCoreTests.RunUnit(Check);
         Wave4TimelineTests.RunUnit(Check);
         Wave5HavokRootMotionTests.RunUnit(Check);
+        Wave9PropImpulseTests.RunUnit(Check);
         Wave5AliveSpawnsTests.RunUnit(Check);
         Wave5ActorStateTests.RunUnit(Check);
         SecurityCameraSightTests.Run(Check);
