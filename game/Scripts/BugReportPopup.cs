@@ -236,7 +236,7 @@ public partial class BugReportPopup : CanvasLayer
 
         _comment = new TextEdit
         {
-            PlaceholderText = "Describe expected vs. observed behavior or steps leading up to the issue...",
+            PlaceholderText = "Describe what happened and any steps that led to it...",
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(0, 92),
             WrapMode = TextEdit.LineWrappingMode.Boundary,
@@ -541,10 +541,10 @@ public partial class BugReportPopup : CanvasLayer
         _gitHubConfirmGuide.Text = """
             Deep Sea Runtime will save this report locally, open the report folder, and open a pre-filled GitHub issue draft in your browser. Nothing is submitted automatically.
 
-            On the GitHub page, complete these 3 quick steps before clicking Create:
+            Your comment is pre-filled under Observed result. Review the draft before clicking Create.
 
-            1. Expected result
-               Describe what the original base game should do instead.
+            1. Expected result (optional)
+               If you know what should have happened, describe it here. Otherwise, leave it blank.
 
             2. Screenshot (required)
                Drag and drop "screenshot.png" from the opened report folder into the Screenshot box (or type "N/A (headless)" if no visual applies).
@@ -552,7 +552,7 @@ public partial class BugReportPopup : CanvasLayer
             3. Submission checks
                Confirm English text and no private paths or game files, then click Create.
 
-            Title, Revision, Environment, Map, Texture Mode, Comment, Crosshair raycast, CLI repro command, and recent runtime logs are already pre-filled. Please check existing issues first to avoid duplicates.
+            Title, Revision, Environment, Map, Texture Mode, Crosshair raycast, CLI repro command, and recent runtime logs are already pre-filled. Please check existing issues first to avoid duplicates.
             """;
         _gitHubConfirmBackdrop.Visible = true;
         _gitHubConfirmGuide.ScrollToLine(0);
