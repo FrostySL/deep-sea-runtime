@@ -37,7 +37,8 @@ public sealed class EnemyManager
         public RootMotionInstance? ActiveRootMotion { get; set; }
         public bool HoldCutscenePose { get; set; }
         public bool HiddenByScript { get; set; }
-        public bool PhysicsDisabled { get; set; }
+        public PawnPhysicsChangeRequest? PawnPhysics { get; set; }
+        public bool PhysicsDisabled => PawnPhysics?.PhysicsDisabled == true;
         public bool DeathClipPlayed { get; set; }
         public bool LootSpawned { get; set; }
         public bool Grounded { get; set; }
@@ -382,13 +383,15 @@ public sealed class EnemyManager
 
     public void ApplyPawnPhysics(PawnPhysicsChangeRequest req)
     {
-        bool disable = req.DisablePhysics ||
-                       string.Equals(req.PhysicsMode, "PHYS_None", StringComparison.OrdinalIgnoreCase);
         foreach (var e in MatchEnemies(req.TargetActorRefs, req.TargetLabel))
         {
-            e.PhysicsDisabled = disable;
-            if (disable)
+            e.PawnPhysics = req;
+            if (req.PhysicsDisabled)
+            {
                 e.Unit.ScriptedLock = true;
+                if (!req.EnableRootMotionWhenPhysicsDisabled)
+                    e.ActiveRootMotion = null;
+            }
             else
             {
                 e.HoldCutscenePose = false;
@@ -494,7 +497,14 @@ public sealed class EnemyManager
             SwapEnemyRig(target, resolved);
         }
 
-        if (target.AnimPlayer is null) return;
+        var track = _tryGetRootMotionTrack?.Invoke(seq.ClipName) ?? _tryGetRootMotionTrack?.Invoke(clipToPlay);
+        var motion = target.Unit.StartSequenceMotion(seq, track, target.PawnPhysics);
+        if (target.AnimPlayer is { } player)
+            player.Active = true;
+        bool playingClip = GltfRigLoader.PlayClip(target.AnimPlayer, clipToPlay, loop: seq.Loop,
+            blendSeconds: seq.TweenSeconds ?? 0.12f, forceRestart: true, speedScale: seq.AnimationRate);
+        if (!playingClip && motion is null) return;
+        if (!playingClip) target.AnimPlayer?.Stop();
 
         // Preserve explicit ActionHideOrShowActor hiding (e.g. HiddenThug2 starts CR_S_WelcomeAmbush 50ms before HideActor=False!).
         if (!target.HiddenByScript)
@@ -504,19 +514,9 @@ public sealed class EnemyManager
         }
         target.Unit.ScriptedLock = true;
         target.HoldCutscenePose = false;
-        target.AnimPlayer.Active = true;
-        if (GltfRigLoader.PlayClip(target.AnimPlayer, clipToPlay, loop: seq.Loop,
-                blendSeconds: seq.TweenSeconds ?? 0.12f, forceRestart: true, speedScale: seq.AnimationRate))
-        {
-            target.CutsceneOverrideClip = clipToPlay;
-            target.ActiveSequence = seq;
-
-            var rmTrack = _tryGetRootMotionTrack?.Invoke(seq.ClipName) ?? _tryGetRootMotionTrack?.Invoke(clipToPlay);
-            target.ActiveRootMotion = rmTrack is not null
-                ? new RootMotionInstance(target.Unit.Position, target.Unit.YawRadians, rmTrack,
-                    seq.AnimationRate, seq.Loop, seq.HoldFinalPose)
-                : null;
-        }
+        target.CutsceneOverrideClip = clipToPlay;
+        target.ActiveSequence = seq;
+        target.ActiveRootMotion = motion;
     }
 
     public void OnSequenceStopped(ActiveSequenceActor seq)
@@ -577,7 +577,7 @@ public sealed class EnemyManager
             if (!e.Root.Visible)
             {
                 if (e.ActiveSequence is { } hiddenSeq && !hiddenSeq.Loop &&
-                    e.AnimPlayer is not null && !e.AnimPlayer.IsPlaying() &&
+                    e.AnimPlayer?.IsPlaying() != true &&
                     (e.ActiveRootMotion is null || e.ActiveRootMotion.IsFinished))
                 {
                     e.ActiveSequence = null;
@@ -619,7 +619,7 @@ public sealed class EnemyManager
             {
                 if (e.AnimPlayer is not null && !e.AnimPlayer.Active)
                     e.AnimPlayer.Active = true;
-                if (!activeSeq.Loop && e.AnimPlayer is not null && !e.AnimPlayer.IsPlaying() &&
+                if (!activeSeq.Loop && e.AnimPlayer?.IsPlaying() != true &&
                     (e.ActiveRootMotion is null || e.ActiveRootMotion.IsFinished))
                 {
                     bool holdPose = activeSeq.HoldFinalPose || e.PhysicsDisabled;

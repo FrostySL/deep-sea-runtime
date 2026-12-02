@@ -16,7 +16,26 @@ internal static class Wave5ActorStateTests
     public static void RunUnit(Action<string, bool, string?> check)
     {
         CheckRootMotion(check);
+        CheckPawnSequenceMotion(check);
         CheckSyntheticActorState(check);
+    }
+
+    private static void CheckPawnSequenceMotion(Action<string, bool, string?> check)
+    {
+        Vector3 origin = new(3f, 4f, 5f);
+        var pawn = new EnemyAiUnit("Runner", EnemyArchetype.Splicer, origin, 0f);
+        var sequence = new ActiveSequenceActor(17, "Runner", "Vault", false, 0f) { AnimationRate = 2f, HoldFinalPose = true };
+        var track = new RootMotionTrack("Vault", 1f, [new(0f, Vector3.Zero, 0f), new(1f, Vector3.UnitZ, 0f)]);
+        var frozen = new PawnPhysicsChangeRequest("Runner", [17], "PHYS_None");
+        var motion = pawn.StartSequenceMotion(sequence, track, frozen with { EnableRootMotionWhenPhysicsDisabled = true });
+        check("pawn_sequence_native_motion_advances_and_completes_without_a_skin_clip",
+            motion is not null && motion.Advance(0.25f).WorldPosition == origin + Vector3.UnitZ / 2f &&
+            motion.Advance(0.25f).CompletedThisTick && motion.IsPoseActive, null);
+        check("pawn_sequence_respects_disabled_physics_and_missing_track",
+            pawn.StartSequenceMotion(sequence, track, frozen) is null &&
+            pawn.StartSequenceMotion(sequence, track, frozen with { PhysicsMode = null, DisablePhysics = true }) is null &&
+            pawn.StartSequenceMotion(sequence, null, null) is null &&
+            pawn.StartSequenceMotion(sequence, track, null) is not null, null);
     }
 
     private static void CheckRootMotion(Action<string, bool, string?> check)
