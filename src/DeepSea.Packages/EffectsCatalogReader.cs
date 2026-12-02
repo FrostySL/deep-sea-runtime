@@ -9,7 +9,10 @@ public enum VisualEffectKind
 }
 
 public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyList<string> SoundNames,
-    float Volume, float InnerRadiusMeters, float OuterRadiusMeters, bool Looping, bool AttachToSource);
+    float Volume, float InnerRadiusMeters, float OuterRadiusMeters, bool Looping, bool AttachToSource)
+{
+    public bool IsLocal { get; init; }
+}
 
 public sealed record VisualEffectBinding(string Tag, string SpecName, string? EffectClassName,
     VisualEffectKind Kind, string? AttachmentBone, bool AttachToSource)
@@ -105,6 +108,7 @@ public static partial class EffectsCatalogReader
         var visuals = new Dictionary<string, HashSet<VisualEffectBinding>>(StringComparer.OrdinalIgnoreCase);
         var mods = new Dictionary<string, HashSet<ModEffectBinding>>(StringComparer.OrdinalIgnoreCase);
         var soundSpecs = new Dictionary<string, SoundEffectBinding>(StringComparer.OrdinalIgnoreCase);
+        var soundClassDefaults = new Dictionary<int, PropertyBag>();
         var visualSpecs = new Dictionary<string, VisualSpecification>(StringComparer.OrdinalIgnoreCase);
         var aliveSpawns = new List<AliveVisualSpawnBinding>();
         var effectClasses = new Dictionary<int, EffectClassMetadata>();
@@ -120,7 +124,12 @@ public static partial class EffectsCatalogReader
                 switch (package.GetClassName(export).ToUpperInvariant())
                 {
                     case "SOUNDEFFECTSPECIFICATION":
-                        if (ReadSound(package, export) is { } sound) soundSpecs.TryAdd(export.Name, sound);
+                        if (!soundClassDefaults.TryGetValue(export.ClassIndex, out var soundDefaults))
+                        {
+                            soundDefaults = defaults.ResolveClass(package, export.ClassIndex).Properties;
+                            soundClassDefaults.Add(export.ClassIndex, soundDefaults);
+                        }
+                        if (ReadSound(package, export, soundDefaults) is { } sound) soundSpecs.TryAdd(export.Name, sound);
                         break;
                     case "VISUALEFFECTSPECIFICATION":
                         visualSpecs.TryAdd(export.Name, ReadVisualSpecification(package, export));
@@ -345,7 +354,7 @@ public static partial class EffectsCatalogReader
         return VisualEffectKind.Generic;
     }
 
-    private static SoundEffectBinding? ReadSound(UnrealPackage package, ExportEntry export)
+    private static SoundEffectBinding? ReadSound(UnrealPackage package, ExportEntry export, PropertyBag defaults)
     {
         var properties = PropertyReader.ReadObjectProperties(package, export, out _);
         var names = ReadTaggedArray(package, properties, "SoundSpecs")
@@ -368,12 +377,15 @@ public static partial class EffectsCatalogReader
             (properties.GetBool("IsThreePartSound") || HasLoopRange(mono) ||
                 HasLoopRange(ReadStruct(package, poly, "PolyLoopRange")));
         float volumePercent = properties.GetFloat("Volume", properties.GetInt("Volume", 100));
-        float inner = Math.Max(0f, Number(properties, "InnerRadius")) * UnrealCoords.UnitToMeters;
-        float outer = Math.Max(0f, Number(properties, "OuterRadius")) * UnrealCoords.UnitToMeters;
+        float Radius(string name) =>
+            Math.Max(0f, Number(properties, name, Number(defaults, name))) * UnrealCoords.UnitToMeters;
 
         return new SoundEffectBinding(export.Name, export.Name, Array.AsReadOnly(names),
             Math.Clamp(float.IsFinite(volumePercent) ? volumePercent / 100f : 1f, 0f, 1f),
-            inner, outer, looping, properties.GetBool("AttachToSource"));
+            Radius("InnerRadius"), Radius("OuterRadius"), looping, properties.GetBool("AttachToSource"))
+        {
+            IsLocal = properties.GetBool("Local", defaults.GetBool("Local"))
+        };
     }
 
     private static VisualSpecification ReadVisualSpecification(UnrealPackage package, ExportEntry export)

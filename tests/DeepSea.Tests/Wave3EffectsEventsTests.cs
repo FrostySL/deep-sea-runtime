@@ -12,7 +12,7 @@ internal static class Wave3EffectsEventsTests
     private static readonly SoundEffectBinding EffectSound =
         new(EffectTag, "FixtureSoundSpec", ["FixtureSound"], 0.75f, 2f, 15f, true, true);
     private static readonly SoundEffectBinding SpeechSound =
-        new(SpeechTag, "vo_S_FixtureLine", ["FixtureVoice"], 1f, 0f, 0f, false, false);
+        new(SpeechTag, "vo_S_FixtureLine", ["FixtureVoice"], 1f, 0f, 10f, false, false) { IsLocal = true };
     private static readonly VisualEffectBinding EffectVisual =
         new(EffectTag, "FixtureVisualSpec", "FixtureEmitter", VisualEffectKind.Sparks, "Socket", true);
     private static readonly ModEffectBinding EffectMod =
@@ -24,12 +24,30 @@ internal static class Wave3EffectsEventsTests
 
         var catalog = FixtureCatalog();
         CheckCatalogLookup(catalog, Assert);
+        CheckEffectStart(catalog, Assert);
+        CheckSoundRange(Assert);
         CheckPlayAndStop(catalog, Assert);
         CheckSpeech(catalog, Assert);
         CheckCameraAndSnapshots(catalog, Assert);
         CheckPlayerCameraEffect(catalog, Assert);
         CheckCameraLoops(Assert);
         CheckCutscenes(Assert);
+    }
+
+    private static void CheckSoundRange(Action<string, bool> check)
+    {
+        var cue = new SoundEffectRequest(1, "Tone", "TestTone", ["Tone"], 7, "Door",
+            0.6f, 4f, 12f, Looping: false, IsVoiceOrSpeech: false);
+        check("world_sound_retains_near_gain_and_fades_to_silence_at_outer_radius",
+            SoundEffectRange.Gain(cue, 1f) == 1f && SoundEffectRange.Gain(cue, 4f) == 1f &&
+            SoundEffectRange.Gain(cue, 8f) == 0.5f && SoundEffectRange.Gain(cue, 12f) == 0f &&
+            SoundEffectRange.Gain(cue, 27f) == 0f);
+        check("local_and_unbounded_sounds_keep_gain_at_distant_listener",
+            SoundEffectRange.Gain(cue with { IsLocal = true }, 27f) == 1f &&
+            SoundEffectRange.Gain(cue with { OuterRadiusMeters = 0f }, 27f) == 1f);
+        var step = cue with { InnerRadiusMeters = 12f };
+        check("coincident_sound_radii_yield_a_finite_step_at_the_limit",
+            SoundEffectRange.Gain(step, 11f) == 1f && SoundEffectRange.Gain(step, 12f) == 0f);
     }
 
     private static void CheckCameraLoops(Action<string, bool> check)
@@ -59,6 +77,58 @@ internal static class Wave3EffectsEventsTests
             catalog.TryGetSounds("UnknownTag").Count == 0);
     }
 
+    private static void CheckEffectStart(EffectsCatalog catalog, Action<string, bool> check)
+    {
+        var layers = catalog with { SoundEffects = new Dictionary<string, IReadOnlyList<SoundEffectBinding>>
+            { [EffectTag] = [EffectSound, SpeechSound] } };
+        var cue = Request("ActionPlayEffectAndWaitForStart", [1], ("EffectTag", EffectTag));
+        var visible = Request("ActionPlayEffectAndWaitForStart", [], ("EffectName", "FixtureSparks"));
+        foreach (bool voiceIsWarm in new[] { true, false })
+        {
+            var cold = new TaskCompletionSource();
+            int sceneLayers = 0, control = 0;
+            var director = new WorldEffectsDirector(layers, (sound, start) =>
+            {
+                if (start is null) { control++; return Task.CompletedTask; }
+                start.AddLayer(() => sceneLayers++);
+                return sound.IsVoiceOrSpeech == voiceIsWarm ? Task.CompletedTask : cold.Task;
+            });
+            director.HandleWorldAction(cue);
+            director.HandleWorldAction(visible);
+            director.HandleWorldAction(Request("ActionAISpeech", [], ("SpeechKey", "Control")));
+            bool waiting = !director.HasEffectStarted(cue) && sceneLayers == 0 &&
+                director.HasEffectStarted(visible) && control == 1;
+            cold.SetResult();
+            check($"script_starts_streamed_layers_together_with_warm_{(voiceIsWarm ? "voice" : "effect")}",
+                waiting && sceneLayers == 0 && director.HasEffectStarted(cue) &&
+                director.HasEffectStarted(cue) && sceneLayers == 2);
+        }
+
+        int submitted = 0;
+        var delayed = new TaskCompletionSource();
+        var orphans = new WorldEffectsDirector(catalog, (_, start) =>
+        {
+            start!.AddLayer(() => submitted++);
+            return delayed.Task;
+        });
+        orphans.HandleWorldAction(cue);
+        delayed.SetResult();
+        orphans.Update(0.05f, _ => true);
+        bool heldForScript = submitted == 0;
+        orphans.Update(0.05f, _ => false);
+        orphans.HandleWorldAction(cue);
+        orphans.StopAll();
+        orphans.Update(0.05f);
+        check("unobserved_effect_can_start_after_timeout_and_stop_all_cancels_pending_playback",
+            heldForScript && submitted == 1 && !orphans.HasEffectStarted(cue));
+
+        var silent = new WorldEffectsDirector(catalog);
+        var missing = Request("ActionPlayEffectAndWaitForStart", [], ("EffectTag", "Missing"));
+        check("effect_start_preserves_immediate_silent_and_missing_effect_behavior",
+            silent.HandleWorldAction(cue) && silent.HasEffectStarted(cue) &&
+            !silent.HandleWorldAction(missing) && !silent.HasEffectStarted(missing));
+    }
+
     private static void CheckPlayAndStop(EffectsCatalog catalog, Action<string, bool> check)
     {
         var director = new WorldEffectsDirector(catalog);
@@ -83,7 +153,7 @@ internal static class Wave3EffectsEventsTests
                     AttachmentBone: "Socket", AttachToSource: true }) &&
             soundStarts.All(sound => sound is
                 { ActorLabel: "Emitter", SpecName: "FixtureSoundSpec", Volume: 0.75f, InnerRadiusMeters: 2f,
-                    OuterRadiusMeters: 15f, Looping: true, AttachToSource: true, IsVoiceOrSpeech: false } &&
+                    OuterRadiusMeters: 15f, Looping: true, AttachToSource: true, IsVoiceOrSpeech: false, IsLocal: false } &&
                 sound.CandidateSoundNames.SequenceEqual(["FixtureSound"])) &&
             feedback is { IsShaking: true, ScreenBlurIntensity: > 0f });
 
@@ -133,7 +203,7 @@ internal static class Wave3EffectsEventsTests
             ("SpeechEventLabel", "FixtureLine"), ("ActorLabel", "Speaker")));
         check("wave3_ai_speech_requests_catalogued_voice",
             handled && starts is [{ ActorRef: 231, ActorLabel: "Speaker", SpecName: "vo_S_FixtureLine",
-                IsVoiceOrSpeech: true, Looping: false } speech] &&
+                IsVoiceOrSpeech: true, Looping: false, IsLocal: true, OuterRadiusMeters: 10f } speech] &&
             speech.CandidateSoundNames.SequenceEqual(["FixtureVoice"]));
 
         handled = director.HandleWorldAction(Request("ActionAISpeech", [231], ("bStopSpeech", true)));
@@ -142,7 +212,7 @@ internal static class Wave3EffectsEventsTests
 
         handled = director.HandleWorldAction(Request("ActionAISpeech", [], ("SpeechEventLabel", "UncataloguedLine")));
         check("wave3_ai_speech_supplies_candidates_when_definition_is_unavailable",
-            handled && starts.LastOrDefault() is { IsVoiceOrSpeech: true } fallback &&
+            handled && starts.LastOrDefault() is { IsVoiceOrSpeech: true, IsLocal: true } fallback &&
             fallback.CandidateSoundNames.SequenceEqual(["vo_S_UncataloguedLine", "UncataloguedLine"]));
     }
 
@@ -281,7 +351,7 @@ internal static class Wave3EffectsEventsTests
             }
 
             var package = new UnrealPackage(path);
-            EffectsCatalog catalog = EffectsCatalogReader.Read(package);
+            EffectsCatalog catalog = EffectsCatalogReader.Read(package, BsmLevelLoader.CreateClassDefaultsReader(root));
             string counts = $"sound keys={catalog.SoundEffects.Count} ({catalog.SoundEffects.Values.Sum(list => list.Count)} bindings), " +
                 $"visual keys={catalog.VisualEffects.Count} ({catalog.VisualEffects.Values.Sum(list => list.Count)} bindings), " +
                 $"mod keys={catalog.ModEffects.Count} ({catalog.ModEffects.Values.Sum(list => list.Count)} bindings)";
@@ -302,6 +372,11 @@ internal static class Wave3EffectsEventsTests
 
         var soundSpecs = NativeSpecs("SoundEffectSpecification");
         var visualSpecs = NativeSpecs("VisualEffectSpecification");
+        check("welcome_lift_bell_has_world_range_and_ride_mix_is_local_with_inherited_range",
+            catalog.TryGetSounds("ElevatorDing") is [{ IsLocal: false, InnerRadiusMeters: 10f, OuterRadiusMeters: 40f }] &&
+            catalog.TryGetSounds("1_BathesphereConversation").Any(binding =>
+                binding.IsLocal && binding.OuterRadiusMeters == 30f && binding.SpecName == "scripted_1_bathymurder_SFX"),
+            null);
         (string Tag, string Clip)[] nativeVoiceClips =
         [
             ("1_at_BuckUp", "vo_S_1_At_BuckUp"),
