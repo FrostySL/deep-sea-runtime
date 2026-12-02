@@ -16,8 +16,18 @@ public sealed record PlacedMeshInstance(
     bool Visible,
     bool Collidable)
 {
+    /// <summary>Level material keys by native mesh slot. Missing and zero slots use the mesh material.</summary>
+    public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? Tag { get; init; }
     public string? AttachTag { get; init; }
+
+    public int EffectiveMaterialRef(StaticMeshSection section)
+    {
+        int slot = section.MaterialIndex;
+        if ((uint)slot >= (uint)MaterialOverrideRefs.Count) return section.MaterialRef;
+        int material = MaterialOverrideRefs[slot];
+        return material > 0 ? material : section.MaterialRef;
+    }
 }
 
 public sealed record PlacedSkeletalInstance(
@@ -898,6 +908,7 @@ public static class BsmLevelLoader
                 exp.Index, exp.Name, cls, actorLabel, meshRef,
                 pos, bx, by, bz, !hidden, collidable)
             {
+                MaterialOverrideRefs = LoadSkinMaterials(actorInfo?.EffectiveProperties),
                 AttachTag = ReadCleanName(sceneProps, "AttachTag"),
                 Tag = ReadCleanName(sceneProps, "Tag")
             });
@@ -926,6 +937,7 @@ public static class BsmLevelLoader
                         info.Actor.Index, info.Actor.Name, info.ClassName, info.Label, meshRef,
                         info.Position, info.BasisX, info.BasisY, info.BasisZ, info.Visible, col)
                     {
+                        MaterialOverrideRefs = LoadSkinMaterials(info.EffectiveProperties),
                         AttachTag = ReadCleanName(props, "AttachTag"),
                         Tag = ReadCleanName(props, "Tag")
                     });
@@ -1293,6 +1305,19 @@ public static class BsmLevelLoader
                     { MaterialRef = LoadMeshMaterial(mesh.Package, section.MaterialRef) }).ToArray()
             };
             return id;
+        }
+
+        IReadOnlyList<int> LoadSkinMaterials(ActorPropertyMetadata? actor)
+        {
+            if (actor?.Skins is not { Count: > 0 } skins) return [];
+            var slots = new int[skins.Count];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                var skin = skins[i];
+                if (skin.Index != 0)
+                    slots[i] = Math.Max(0, LoadMeshMaterial(skin.Package, skin.Index));
+            }
+            return slots;
         }
 
         int LoadMeshMaterial(UnrealPackage owner, int index)

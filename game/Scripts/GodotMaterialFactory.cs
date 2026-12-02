@@ -19,6 +19,7 @@ public sealed class GodotMaterialFactory
     private readonly Shader _pbrCutout;
     private readonly Shader _pbrTransparent;
     private readonly Shader _pbrAdditive;
+    private readonly Shader _modulate;
     private readonly Shader _waterShader;
     private readonly Shader _beamShader;
     private readonly Shader _refractionShader;
@@ -33,6 +34,7 @@ public sealed class GodotMaterialFactory
         _pbrCutout = GD.Load<Shader>("res://shaders/PbrCutout.gdshader");
         _pbrTransparent = GD.Load<Shader>("res://shaders/PbrTransparent.gdshader");
         _pbrAdditive = GD.Load<Shader>("res://shaders/PbrAdditive.gdshader");
+        _modulate = GD.Load<Shader>("res://shaders/Modulate.gdshader");
         _waterShader = GD.Load<Shader>("res://shaders/Water.gdshader");
         _beamShader = GD.Load<Shader>("res://shaders/LightBeam.gdshader");
         _refractionShader = GD.Load<Shader>("res://shaders/Refraction.gdshader");
@@ -116,6 +118,17 @@ public sealed class GodotMaterialFactory
     private Material BuildPbrMaterial(ResolvedMaterial m, BsmLevelData level)
     {
         bool isGlass = m.ShaderKind == MaterialShaderKind.Glass;
+
+        if (m.BlendMode == MaterialBlendMode.Modulate)
+        {
+            var modulate = new ShaderMaterial { Shader = _modulate };
+            var texture = GetTexture(m.AlbedoTextureRef, level);
+            modulate.SetShaderParameter("missing_albedo", m.AlbedoTextureRef > 0 && texture is null);
+            if (texture is not null) modulate.SetShaderParameter("albedo_tex", texture);
+            modulate.SetShaderParameter("diffuse_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf));
+            modulate.SetShaderParameter("two_sided", m.TwoSided);
+            return modulate;
+        }
 
         if (m.BlendMode == MaterialBlendMode.Additive)
         {

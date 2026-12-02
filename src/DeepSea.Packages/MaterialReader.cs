@@ -1,6 +1,6 @@
 namespace DeepSea.Packages;
 
-public enum MaterialBlendMode { Opaque, Cutout, Transparent, Additive, Modulate }
+public enum MaterialBlendMode { Opaque, Cutout, Transparent, Additive, Modulate, Translucent }
 public enum MaterialShaderKind { Standard, Fluid, LightBeam, Glass, Facing, Plant }
 
 public sealed record ResolvedMaterial(
@@ -214,8 +214,8 @@ public static class MaterialReader
             var outputBlendMode = blendVal switch
             {
                 1 => MaterialBlendMode.Transparent,
-                2 => MaterialBlendMode.Modulate,
-                3 => MaterialBlendMode.Additive,
+                2 => MaterialBlendMode.Translucent,
+                3 => MaterialBlendMode.Modulate,
                 _ => MaterialBlendMode.Opaque
             };
             var blendMode = maskedFlag ? MaterialBlendMode.Cutout : outputBlendMode;

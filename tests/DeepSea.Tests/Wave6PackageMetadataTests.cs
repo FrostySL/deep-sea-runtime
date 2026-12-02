@@ -33,6 +33,8 @@ internal static class Wave6PackageMetadataTests
             string maps = Path.Combine(fixture.FullName, "Content", "Maps");
             Directory.CreateDirectory(maps);
             string path = Path.Combine(maps, "Fixture.bsm");
+            var classes = Directory.CreateDirectory(Path.Combine(fixture.FullName, "Builds", "Release"));
+            WritePackageFixture(Path.Combine(classes.FullName, "FixtureSkins.u"), skinLibrary: true);
             WritePackageFixture(path);
             var level = BsmLevelLoader.LoadMap(path, decodeTextures: false);
             check("wave6_pickup_inherits_loot_slot_and_prompts_and_uses_min_stack",
@@ -40,6 +42,13 @@ internal static class Wave6PackageMetadataTests
                     ItemClassName: "FixtureItems.FixtureItem", ItemClassRef: -4, StackSize: 3,
                     FriendlyName: "Fixture Pickup", UseVerbText: "Collect" }] && level.Destructibles.Count == 0,
                 level.Interactables.FirstOrDefault()?.ToString());
+
+            CheckMeshSkins(level, check);
+
+            var beam = level.Package.Exports.Single(e => e.Name == "FixtureBeam");
+            var beamMaterial = MaterialReader.Resolve(level.Package, beam.Index, [], []);
+            check("light_beam_retains_additive_blend",
+                beamMaterial is { ShaderKind: MaterialShaderKind.LightBeam, BlendMode: MaterialBlendMode.Additive }, null);
 
             foreach (var (name, expected) in new[] { ("ByteDistortion", 173f), ("FloatDistortion", 61.5f), ("PlainSurface", 0f) })
             {
@@ -55,53 +64,126 @@ internal static class Wave6PackageMetadataTests
         }
     }
 
-    private static void WritePackageFixture(string path)
+    private static void CheckMeshSkins(BsmLevelData level, Action<string, bool, string?> check)
+    {
+        var inherited = level.Instances.Single(instance => instance.ActorName == "InheritedSkin");
+        var painted = level.Instances.Single(instance => instance.ActorName == "Painted");
+        var plain = level.Instances.Single(instance => instance.ActorName == "Plain");
+        var mesh = level.StaticMeshes[plain.StaticMeshRef];
+        var skin = level.Materials.Values.SingleOrDefault(material => material.FullName == "ExternalSkin");
+        check("placed_skin_loads_material_from_inherited_property_owner",
+            skin is not null && skin.ExportRef > level.Package.Exports.Count, $"loaded: {skin?.FullName ?? "(missing)"}");
+
+        var first = mesh.Sections[0];
+        var last = mesh.Sections[1]; // Empty native slot 1 has no render section.
+        int localSkin = level.Package.Exports.Single(e => e.Name == "TranslucentSkin").Index;
+        int plainMaterial = level.Package.Exports.Single(e => e.Name == "PlainSurface").Index;
+        var translucent = level.Materials[painted.EffectiveMaterialRef(first)];
+        check("placed_skin_preserves_native_translucent_blend",
+            translucent.BlendMode == MaterialBlendMode.Translucent, translucent.BlendMode.ToString());
+        var modulate = level.Materials[inherited.EffectiveMaterialRef(last)];
+        check("placed_skin_preserves_native_modulate_blend_and_texture",
+            modulate.BlendMode == MaterialBlendMode.Modulate && modulate.AlbedoTextureRef > level.Package.Exports.Count &&
+            modulate.OpacityTextureRef == 0, $"{modulate.BlendMode}, diffuse={modulate.AlbedoTextureRef}");
+        check("placed_skin_uses_native_slot_with_sparse_and_partial_overrides",
+            first.MaterialIndex == 0 && last.MaterialIndex == 2 &&
+            inherited.EffectiveMaterialRef(first) == plainMaterial && inherited.EffectiveMaterialRef(last) == skin?.ExportRef &&
+            painted.EffectiveMaterialRef(first) == localSkin && painted.EffectiveMaterialRef(last) == plainMaterial, null);
+        check("placed_skin_preserves_shared_mesh_defaults_and_collision",
+            inherited.StaticMeshRef == plain.StaticMeshRef && painted.StaticMeshRef == plain.StaticMeshRef &&
+            first.MaterialRef == plainMaterial && last.MaterialRef == plainMaterial &&
+            plain.EffectiveMaterialRef(last) == plainMaterial && plain.Visible && inherited.Visible &&
+            first.EnableCollision && last.EnableCollision && inherited.Collidable && painted.Collidable && plain.Collidable, null);
+    }
+
+    private static void WritePackageFixture(string path, bool skinLibrary = false)
     {
         var names = new Dictionary<string, int> { ["None"] = 0 };
         var exports = new List<(string Name, int Class, int Super, byte[] Payload)>();
-        int pickup = Add("Pickup", 0, []);
-        int spec = Add("TestSpec", -5, Object(writer =>
+        if (skinLibrary)
         {
-            Reference(writer, "ItemClass", -4);
-            Tag(writer, "MinStackSize", PropertyKind.Int, body => body.Write(3));
-            Tag(writer, "MaxStackSize", PropertyKind.Int, body => body.Write(9));
-        }));
-        int slot = Add("TestSlot", -6, Object(writer => Reference(writer, "LootSpec", spec)));
-        int weaponPickup = Add("WeaponPickups", 0, ClassDefaults(pickup, writer =>
+            int shader = Add("Shader", 0, []);
+            int texture = Add("Texture", 0, []);
+            int decal = Add("DecalColor", texture, Object(_ => { }));
+            int skin = Add("ExternalSkin", shader, Object(w =>
+            {
+                Tag(w, "OutputBlending", PropertyKind.Byte, b => b.Write((byte)3));
+                Reference(w, "Diffuse", decal);
+            }));
+            Add("FixtureScriptMover", 0, ClassDefaults(0, w =>
+            {
+                Skins(w, 0, 0, skin);
+                Bool(w, "bCollideActors");
+                Bool(w, "bBlockPlayers");
+            }));
+        }
+        else
         {
-            Reference(writer, "LootSlot", slot);
-            Text(writer, "FriendlyName", "Fixture Pickup");
-            Text(writer, "UseVerbText", "Collect");
-        }), pickup);
-        int fixtureClass = Add("FixtureContainer", 0, [], weaponPickup);
-        int actor = Add("FixtureActor", fixtureClass, Object(_ => { }));
-        int model = Add("Model", -2, Object(_ => { }, writer =>
-        {
-            writer.Write(new byte[41]); // Empty bounds and sphere.
-            writer.Write(4);
-            writer.Write(7);
-            writer.Write(new byte[5]); // Empty geometry arrays.
-        }));
-        Add("MyLevel", -1, Object(_ => { }, writer =>
-        {
-            writer.Write(1);
-            writer.Write(1);
-            Compact(writer, actor);
-            writer.Write(new byte[13]); // Empty URL strings and options, port and valid flag.
-            writer.Write(4);
-            writer.Write(19);
-            Compact(writer, model);
-        }));
+            int pickup = Add("Pickup", 0, []);
+            int spec = Add("TestSpec", -5, Object(writer =>
+            {
+                Reference(writer, "ItemClass", -4);
+                Tag(writer, "MinStackSize", PropertyKind.Int, body => body.Write(3));
+                Tag(writer, "MaxStackSize", PropertyKind.Int, body => body.Write(9));
+            }));
+            int slot = Add("TestSlot", -6, Object(writer => Reference(writer, "LootSpec", spec)));
+            int weaponPickup = Add("WeaponPickups", 0, ClassDefaults(pickup, writer =>
+            {
+                Reference(writer, "LootSlot", slot);
+                Text(writer, "FriendlyName", "Fixture Pickup");
+                Text(writer, "UseVerbText", "Collect");
+            }), pickup);
+            int fixtureClass = Add("FixtureContainer", 0, [], weaponPickup);
+            int actor = Add("FixtureActor", fixtureClass, Object(_ => { }));
+            int model = Add("Model", -2, Object(_ => { }, writer =>
+            {
+                writer.Write(new byte[41]); // Empty bounds and sphere.
+                writer.Write(4);
+                writer.Write(7);
+                writer.Write(new byte[5]); // Empty geometry arrays.
+            }));
+            int beamClass = Add("LightBeamShader", 0, []);
+            Add("FixtureBeam", beamClass, Object(_ => { }));
+            int shaderClass = Add("Shader", 0, []);
+            int localSkin = Add("TranslucentSkin", shaderClass, Object(w => Tag(w, "OutputBlending", PropertyKind.Byte, b => b.Write((byte)2))));
+            Add("ByteDistortion", shaderClass, Object(w => Tag(w, "DistortionStrength", PropertyKind.Byte, b => b.Write((byte)173))));
+            Add("FloatDistortion", shaderClass, Object(w => Tag(w, "DistortionStrength", PropertyKind.Float, b => b.Write(61.5f))));
+            int plainMaterial = Add("PlainSurface", shaderClass, Object(_ => { }));
+            int mesh = Add("FixtureMesh", -9, Object(w => Tag(w, "Materials", PropertyKind.Array, body =>
+            {
+                Compact(body, 3);
+                for (int i = 0; i < 3; i++)
+                {
+                    Reference(body, "Material", plainMaterial);
+                    Bool(body, "EnableCollision");
+                    Name(body, "None");
+                }
+            }), MeshWithEmptyMiddleSection));
+            int prop = Add("FixtureProp", 0, []);
+            int plain = Add("Plain", prop, Object(w => Reference(w, "StaticMesh", mesh)));
+            int painted = Add("Painted", prop, Object(w =>
+            {
+                Reference(w, "StaticMesh", mesh);
+                Skins(w, localSkin);
+            }));
+            int inherited = Add("InheritedSkin", -8, Object(w => Reference(w, "StaticMesh", mesh)));
+            Add("MyLevel", -1, Object(_ => { }, writer =>
+            {
+                writer.Write(4);
+                writer.Write(4);
+                foreach (int reference in new[] { actor, plain, painted, inherited }) Compact(writer, reference);
+                writer.Write(new byte[13]); // Empty URL strings and options, port and valid flag.
+                writer.Write(4);
+                writer.Write(19);
+                Compact(writer, model);
+            }));
+        }
 
-        int shaderClass = Add("Shader", 0, []);
-        Add("ByteDistortion", shaderClass, Object(w => Tag(w, "DistortionStrength", PropertyKind.Byte, b => b.Write((byte)173))));
-        Add("FloatDistortion", shaderClass, Object(w => Tag(w, "DistortionStrength", PropertyKind.Float, b => b.Write(61.5f))));
-        Add("PlainSurface", shaderClass, Object(_ => { }));
-
-        (string Name, string Class, int Outer)[] imports =
+        (string Name, string Class, int Outer)[] imports = skinLibrary ? [] :
         [
             ("Level", "Class", 0), ("Model", "Class", 0), ("FixtureItems", "Package", 0),
-            ("FixtureItem", "Class", -3), ("LootItemSpecification", "Class", 0), ("LootSlot", "Class", 0)
+            ("FixtureItem", "Class", -3), ("LootItemSpecification", "Class", 0), ("LootSlot", "Class", 0),
+            ("FixtureSkins", "Package", 0), ("FixtureScriptMover", "Class", -7), ("StaticMesh", "Class", 0)
         ];
         byte[] importTable = Encode(writer =>
         {
@@ -160,6 +242,18 @@ internal static class Wave6PackageMetadataTests
             return exports.Count;
         }
 
+        void Bool(BinaryWriter writer, string field)
+        {
+            Name(writer, field);
+            writer.Write((byte)(0x80 | (int)PropertyKind.Bool));
+        }
+
+        void Skins(BinaryWriter writer, params int[] refs) => Tag(writer, "Skins", PropertyKind.Array, body =>
+        {
+            Compact(body, refs.Length);
+            foreach (int reference in refs) Compact(body, reference);
+        });
+
         byte[] ClassDefaults(int super, Action<BinaryWriter> tags) => Encode(writer =>
         {
             writer.Write(4);
@@ -212,6 +306,31 @@ internal static class Wave6PackageMetadataTests
             Compact(writer, index);
             writer.Write(0);
         }
+    }
+
+    private static void MeshWithEmptyMiddleSection(BinaryWriter writer)
+    {
+        writer.Write(new byte[41]); // Primitive bounds.
+        writer.Write(4);
+        writer.Write(8);
+        Compact(writer, 3);
+        foreach (ushort triangles in new ushort[] { 1, 0, 1 })
+        {
+            writer.Write(new byte[12]); // Sections share the same index range.
+            writer.Write(triangles);
+        }
+        writer.Write(new byte[25]); // Render bounds.
+        Compact(writer, 3);
+        foreach (var point in new[] { Vector3.Zero, Vector3.UnitX, Vector3.UnitY })
+        {
+            writer.Write(point.X);
+            writer.Write(point.Y);
+            writer.Write(point.Z);
+            writer.Write(new byte[12]); // Packed tangents and normal.
+        }
+        Compact(writer, 0); // UV streams.
+        Compact(writer, 3);
+        foreach (ushort index in new ushort[] { 0, 1, 2 }) writer.Write(index);
     }
 
     private static byte[] Encode(Action<BinaryWriter> write)

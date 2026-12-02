@@ -10,6 +10,8 @@ namespace DeepSea.Game;
 /// </summary>
 public static class GodotLevelBuilder
 {
+    private sealed record StaticMeshLayout(StaticMeshSection[] Sections, ArrayMesh Mesh);
+
     public sealed record LevelLandmark(string Label, Vector3 Position, float Yaw);
 
     public sealed record BuiltLevel(
@@ -80,26 +82,35 @@ public static class GodotLevelBuilder
                 new(null, "WorldBSP", null, "BspSolidCollision", 0, IsBspWorld: true));
         }
 
-        // 3) Build shared Godot ArrayMesh & CollisionShape per unique StaticMesh ONCE
+        // 3) The default mesh and its collision are independent of actor skins.
         var sharedMeshes = new Dictionary<int, ArrayMesh>(level.StaticMeshes.Count);
         var sharedShapes = new Dictionary<int, ConcavePolygonShape3D>();
-        var primaryMaterialRefs = new Dictionary<int, int>();
+        var meshLayouts = new Dictionary<int, List<StaticMeshLayout>>(level.StaticMeshes.Count);
 
         foreach (var (meshRef, data) in level.StaticMeshes)
         {
-            var arrayMesh = new ArrayMesh();
             var colTris = new List<Vector3>();
-            int? primaryMaterialRef = null;
+            var sections = data.Sections.Where(s => IsDrawable(s.MaterialRef)).ToArray();
+            var layout = BuildLayout(data, sections, colTris);
+            meshLayouts[meshRef] = [layout];
+            if (layout.Mesh.GetSurfaceCount() > 0)
+                sharedMeshes[meshRef] = layout.Mesh;
+            if (colTris.Count >= 3)
+                sharedShapes[meshRef] = new ConcavePolygonShape3D { Data = colTris.ToArray(), BackfaceCollision = true };
+        }
+
+        bool IsDrawable(int materialRef) => !level.Materials.TryGetValue(materialRef, out var material) ||
+                                             !GodotMaterialFactory.IsHiddenEditorMaterial(material);
+
+        StaticMeshLayout BuildLayout(StaticMeshData data, StaticMeshSection[] sections, List<Vector3>? colTris = null)
+        {
+            var arrayMesh = new ArrayMesh();
             var gVerts = ToGodotVectors(data.Positions);
             var gNorms = ToGodotVectors(data.Normals);
             var gUvs = ToGodotUvs(data.Uvs);
 
-            foreach (var sec in data.Sections)
+            foreach (var sec in sections)
             {
-                if (level.Materials.TryGetValue(sec.MaterialRef, out var rm) && GodotMaterialFactory.IsHiddenEditorMaterial(rm))
-                    continue;
-
-                primaryMaterialRef ??= sec.MaterialRef;
                 int idxCount = sec.TriangleCount * 3;
                 var secIdx = new int[idxCount];
                 Array.Copy(data.Indices, sec.FirstIndex, secIdx, 0, idxCount);
@@ -113,22 +124,17 @@ public static class GodotLevelBuilder
 
                 int surfIdx = arrayMesh.GetSurfaceCount();
                 arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-                arrayMesh.SurfaceSetMaterial(surfIdx, matFactory.GetOrCreate(sec.MaterialRef, level));
+                if (IsDrawable(sec.MaterialRef))
+                    arrayMesh.SurfaceSetMaterial(surfIdx, matFactory.GetOrCreate(sec.MaterialRef, level));
 
-                if (sec.EnableCollision)
+                if (colTris is not null && sec.EnableCollision)
                 {
                     for (int i = 0; i < secIdx.Length; i++)
                         colTris.Add(gVerts[secIdx[i]]);
                 }
             }
 
-            if (arrayMesh.GetSurfaceCount() > 0)
-                sharedMeshes[meshRef] = arrayMesh;
-            if (colTris.Count >= 3)
-            {
-                sharedShapes[meshRef] = new ConcavePolygonShape3D { Data = colTris.ToArray(), BackfaceCollision = true };
-                primaryMaterialRefs.Add(meshRef, primaryMaterialRef.GetValueOrDefault());
-            }
+            return new StaticMeshLayout(sections, arrayMesh);
         }
 
         // 3b) Build shared Godot ArrayMeshes for extracted USkeletalMeshes (Splicers, Turrets, Bots, Big Daddies!)
@@ -180,13 +186,28 @@ public static class GodotLevelBuilder
 
         foreach (var inst in level.Instances)
         {
-            if (!sharedMeshes.TryGetValue(inst.StaticMeshRef, out var mesh))
+            if (!meshLayouts.TryGetValue(inst.StaticMeshRef, out var layouts))
                 continue;
 
             var basis = new Basis(ToGodot(inst.BasisX), ToGodot(inst.BasisY), ToGodot(inst.BasisZ));
             if (MathF.Abs(basis.Determinant()) < 1e-6f) continue;
 
             var xform = new Transform3D(basis, ToGodot(inst.Position));
+            var layout = layouts[0];
+            if (inst.MaterialOverrideRefs.Count > 0)
+            {
+                var data = level.StaticMeshes[inst.StaticMeshRef];
+                var drawable = data.Sections.Where(s => IsDrawable(inst.EffectiveMaterialRef(s))).ToArray();
+                var cached = layouts.Find(candidate => drawable.AsSpan().SequenceEqual(candidate.Sections));
+                if (cached is null)
+                {
+                    cached = BuildLayout(data, drawable);
+                    layouts.Add(cached);
+                }
+                layout = cached;
+            }
+            var sections = layout.Sections;
+            if (sections.Length == 0 && layouts[0].Sections.Length == 0) continue;
 
             // Scripts can reveal a hidden pickup after its animated counterpart disappears.
             if (inst.Visible || pickupRefs.Contains(inst.ActorExportRef))
@@ -194,19 +215,26 @@ public static class GodotLevelBuilder
                 var mi = new MeshInstance3D
                 {
                     Name = inst.ActorName,
-                    Mesh = mesh,
+                    Mesh = layout.Mesh,
                     Transform = xform,
                     Visible = inst.Visible
                 };
-                if (level.StaticMeshes.TryGetValue(inst.StaticMeshRef, out var md) &&
-                    md.Sections.All(s => level.Materials.TryGetValue(s.MaterialRef, out var rm) &&
-                                         rm.ShaderKind is MaterialShaderKind.LightBeam or MaterialShaderKind.Fluid))
+                bool castsShadow = false;
+                for (int surface = 0; surface < sections.Length; surface++)
                 {
-                    mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                    var section = sections[surface];
+                    int materialRef = inst.EffectiveMaterialRef(section);
+                    if (materialRef != section.MaterialRef)
+                        mi.SetSurfaceOverrideMaterial(surface, matFactory.GetOrCreate(materialRef, level));
+                    if (!level.Materials.TryGetValue(materialRef, out var material) ||
+                        material.ShaderKind is not (MaterialShaderKind.LightBeam or MaterialShaderKind.Fluid))
+                        castsShadow = true;
                 }
+                if (!castsShadow)
+                    mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
                 propsRoot.AddChild(mi);
                 RegisterNode(inst.ActorExportRef, mi);
-                if (inst.Visible) meshInstances++;
+                if (inst.Visible && sections.Length > 0) meshInstances++;
             }
 
             if (inst.Collidable && sharedShapes.TryGetValue(inst.StaticMeshRef, out var colShape))
@@ -217,7 +245,7 @@ public static class GodotLevelBuilder
                 RegisterNode(inst.ActorExportRef, body);
                 colliderMetadata.Add(body.GetInstanceId(), new(inst.Label ?? inst.ActorName, inst.ClassName,
                     inst.ActorExportRef, level.StaticMeshes[inst.StaticMeshRef].Name,
-                    primaryMaterialRefs[inst.StaticMeshRef], inst.StaticMeshRef));
+                    sections.Length > 0 ? inst.EffectiveMaterialRef(sections[0]) : 0, inst.StaticMeshRef));
             }
         }
 
