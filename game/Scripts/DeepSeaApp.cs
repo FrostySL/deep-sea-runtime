@@ -14,6 +14,11 @@ public partial class DeepSeaApp : Node3D
     private string? _remasteredRoot;
     private string _currentMap = "1-Welcome.bsm";
     private string? _screenshotPath;
+    private string? _bugReportDirOverride;
+    private string? _captureBugReportDir;
+    private bool _bugReportCaptureStarted;
+    private Input.MouseModeEnum _preBugReportMouseMode;
+    private Image? _bugReportScreenshot;
     private const string CaptureProtocol = "primary-start-v1";
     private sealed record CaptureRequest(string TextureMode, string CameraFile, bool Replay);
     private sealed record CameraPose(string Protocol, string Map, float[] Transform, float Fov);
@@ -48,6 +53,7 @@ public partial class DeepSeaApp : Node3D
     private GltfRigLoader _rigLoader = null!;
     private IReadOnlyList<string> _availableMaps = Array.Empty<string>();
     private GodotLevelBuilder.BuiltLevel? _builtLevel;
+    private BsmLevelData? _currentLevelData;
     private LevelLoadStats? _currentStats;
     private LevelAtmosphere? _currentAtmosphere;
     private PlayerController _player = null!;
@@ -66,6 +72,7 @@ public partial class DeepSeaApp : Node3D
     private ColorRect _letterboxBottom = null!;
     private Label _hudLabel = null!;
     private PanelContainer _mapPanel = null!;
+    private BugReportPopup _bugReportPopup = null!;
     private PanelContainer _vitalsPanel = null!;
     private PanelContainer _weaponPanel = null!;
     private ColorRect _crosshair = null!;
@@ -88,7 +95,10 @@ public partial class DeepSeaApp : Node3D
         _playtestAdapter?.Detach();
         _playtestAdapter = null;
         _rigLoader?.ClearCaches();
+        _bugReportScreenshot?.Dispose();
+        _bugReportScreenshot = null;
         _builtLevel = null;
+        _currentLevelData = null;
         _worldRuntime = null;
         _enemyManager = null;
     }
@@ -180,13 +190,16 @@ public partial class DeepSeaApp : Node3D
         BuildUi();
         LoadMap(_currentMap);
 
-        if (_smokeFrames <= 0 && string.IsNullOrEmpty(_screenshotPath) && string.IsNullOrEmpty(_playtestScriptPath))
+        if (!IsTimedCapture && string.IsNullOrEmpty(_playtestScriptPath))
         {
             DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
             DisplayServer.WindowMoveToForeground();
             Input.MouseMode = Input.MouseModeEnum.Visible;
         }
     }
+
+    private bool IsTimedCapture => _smokeFrames > 0 || !string.IsNullOrEmpty(_screenshotPath) ||
+        !string.IsNullOrEmpty(_captureBugReportDir);
 
     private void ParseArgs()
     {
@@ -205,6 +218,8 @@ public partial class DeepSeaApp : Node3D
             else if (a == "--playtest-script" && i + 1 < args.Length) _playtestScriptPath = args[++i];
             else if (a == "--playtest-telemetry" && i + 1 < args.Length) _playtestTelemetryPath = args[++i];
             else if (a == "--screenshot" && i + 1 < args.Length) _screenshotPath = args[++i];
+            else if (a == "--bugreport-dir" && i + 1 < args.Length) _bugReportDirOverride = args[++i];
+            else if (a == "--capture-bugreport" && i + 1 < args.Length) _captureBugReportDir = args[++i];
             else if (a == "--smoke-frames" && i + 1 < args.Length && int.TryParse(args[++i], out int sf)) _smokeFrames = sf;
             else if (a == "--landmark" && i + 1 < args.Length)
             {
@@ -269,6 +284,7 @@ public partial class DeepSeaApp : Node3D
         {
             _builtLevel.Root.QueueFree();
             _builtLevel = null;
+            _currentLevelData = null;
             _worldRuntime = null;
             _enemyManager = null;
         }
@@ -279,6 +295,7 @@ public partial class DeepSeaApp : Node3D
 
         GD.Print($"[Deep Sea Runtime] Loading {Path.GetFileName(mapPath)}...");
         var data = BsmLevelLoader.LoadMap(mapPath, _origBulk, _remBulk, decodeTextures: true);
+        _currentLevelData = data;
         _currentStats = data.Stats;
         _currentAtmosphere = data.Atmosphere;
         _currentMap = Path.GetFileName(mapPath);
@@ -291,7 +308,7 @@ public partial class DeepSeaApp : Node3D
             data, _builtLevel.Root, _builtLevel.ActorNodes,
             _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
             _rigLoader, _builtLevel.MaterialFactory,
-            _audio, _playerState, _originalRoot, ShowToast, _handProfile);
+            _audio, _playerState, _originalRoot, DisplayToast, _handProfile);
         _worldRuntime.LevelChangeRequested += nextMap => CallDeferred(nameof(DeferredLoadMap), nextMap);
 
         _enemyManager = new EnemyManager(
@@ -444,13 +461,12 @@ public partial class DeepSeaApp : Node3D
         }
 
         bool hasPlaytest = !string.IsNullOrWhiteSpace(_playtestScriptPath);
-        _player.Noclip = !_runIntroOnLoad && !hasPlaytest && (!string.IsNullOrEmpty(_screenshotPath) || _smokeFrames > 0);
+        _player.Noclip = !_runIntroOnLoad && !hasPlaytest && IsTimedCapture;
         string localizedMapPath = Path.Combine(_originalRoot, "Content", "Maps", Path.GetFileNameWithoutExtension(mapPath) + "_int.bsm");
         _audio.OnMapLoaded(data.MapName, data.Package, File.Exists(localizedMapPath) ? localizedMapPath : null);
 
         _nextInjectedEventIndex = 0;
-        bool interactiveLoad = string.IsNullOrEmpty(_screenshotPath) && _smokeFrames <= 0;
-        if (pendingRestore is null && (interactiveLoad || _runIntroOnLoad || hasPlaytest))
+        if (pendingRestore is null && (!IsTimedCapture || _runIntroOnLoad || hasPlaytest))
         {
             _worldRuntime.TriggerLevelIntro(silentToast: true);
             FlushDueInjectedEvents();
@@ -764,6 +780,10 @@ public partial class DeepSeaApp : Node3D
         vbox.AddChild(scroll);
         _mapPanel.AddChild(vbox);
         _uiLayer.AddChild(_mapPanel);
+
+        _bugReportPopup = new BugReportPopup { Name = "BugReportPopup" };
+        _bugReportPopup.CloseRequested += CloseBugReportPopup;
+        AddChild(_bugReportPopup);
     }
 
     private static ProgressBar CreateBar(Color fillColor, float maxValue)
@@ -783,6 +803,12 @@ public partial class DeepSeaApp : Node3D
     }
 
     private void ShowToast(string message)
+    {
+        _worldRuntime?.RecordToast(message);
+        DisplayToast(message);
+    }
+
+    private void DisplayToast(string message)
     {
         _toastLabel.Text = message;
         _toastTimer = 3.5f;
@@ -886,6 +912,8 @@ public partial class DeepSeaApp : Node3D
 
     public override void _Input(InputEvent @event)
     {
+        if (_bugReportPopup.IsOpen || _bugReportCaptureStarted) return;
+
         if (@event is InputEventMouseButton mb && mb.Pressed && !_mapPanel.Visible)
         {
             if (Input.MouseMode != Input.MouseModeEnum.Captured)
@@ -940,6 +968,14 @@ public partial class DeepSeaApp : Node3D
                     break;
                 case Key.F8: SaveQuickSave(); break;
                 case Key.F9: LoadQuickSave(); break;
+                case Key.F10:
+                    if (_builtLevel is not null && _worldRuntime is not null && _currentLevelData is not null &&
+                        string.IsNullOrEmpty(_captureBugReportDir))
+                    {
+                        GetViewport().SetInputAsHandled();
+                        OpenBugReportPopup();
+                    }
+                    break;
                 case Key.F11: _worldRuntime?.TriggerLevelIntro(); break;
                 case Key.N:
                     if (!_mapPanel.Visible) _player.Noclip = !_player.Noclip;
@@ -1051,6 +1087,84 @@ public partial class DeepSeaApp : Node3D
         hitPoint = to;
         hitRid = default;
         return false;
+    }
+
+    private BugReportCaptureContext CreateBugReportCaptureContext()
+    {
+        var level = _currentLevelData ?? throw new InvalidOperationException("No map is loaded.");
+        var builtLevel = _builtLevel ?? throw new InvalidOperationException("No scene is loaded.");
+        var world = _worldRuntime ?? throw new InvalidOperationException("No world runtime is available.");
+        var enemies = _enemyManager;
+        var position = _player.GlobalPosition;
+        var cutscene = world.CutsceneDirector;
+        const float radius = 12f;
+        var nearby = new BugReportNearbyWorld(radius, world.CaptureNearbyDoors(position, radius),
+            world.CaptureNearbyInteractables(position, radius),
+            enemies?.CaptureNearbyEnemies(position, radius) ?? Array.Empty<NearbyEnemyInfo>());
+        var worldData = new BugReportWorldSnapshotData(world.ActiveSoundZone, world.ActiveRadioLogSummary,
+            world.GetInsideTriggerLabels(position), world.FiredScriptActions, world.ScriptRuntime.TimeSeconds, nearby,
+            world.DiagnosticsBuffer.CaptureSnapshot(), cutscene.CaptureHudSnapshot(),
+            cutscene.ActiveSequenceActors.Select(sequence => $"{sequence.ActorLabel}: {sequence.ClipName}").ToArray(),
+            cutscene.ActiveHandAttachment?.AttachmentClassName);
+        double engineFps = Engine.GetFramesPerSecond();
+        double steadyFps = _steadyFrameCount > 0 ? _steadyFrameCount / _steadyDeltaSum : engineFps;
+        return new BugReportCaptureContext(level, builtLevel, _player, _playerState, _handProfile, GetViewport(),
+            GetWorld3D().DirectSpaceState, _currentMap, LightingModeLabel, steadyFps, engineFps, _remBulk is not null,
+            _rigLoader.Catalog.Count, AudioServer.GetDriverName().Equals("Dummy", StringComparison.OrdinalIgnoreCase),
+            !_gameplayHudVisible, _originalRoot, _remasteredRoot, _bugReportDirOverride, builtLevel.ColliderMetadata,
+            id => world.TryResolveDynamicCollider(id) ?? enemies?.TryResolveEnemyCollider(id), worldData,
+            () => world.CaptureSave(_currentMap, position, _player.Yaw, _player.Pitch, enemies?.GetDefeatedIds()));
+    }
+
+    private void OpenBugReportPopup()
+    {
+        Image? cleanScreenshot = null;
+        try
+        {
+            cleanScreenshot = GetViewport().GetTexture().GetImage();
+            if (cleanScreenshot.IsEmpty()) throw new InvalidOperationException("The viewport has no rendered frame yet.");
+            var context = CreateBugReportCaptureContext();
+            var userInput = new BugReportUserInput("", BugReportCategory.Other, BugReportSeverity.Major, "", true);
+            var snapshot = BugReportCollector.CollectSnapshot(context, userInput, cleanScreenshot.GetSize());
+            ShowBugReportPopup(snapshot, cleanScreenshot, context.SaveStateProvider(), BugReportCollector.CreateSanitizerOptions(context));
+            _bugReportScreenshot = cleanScreenshot;
+        }
+        catch (Exception ex)
+        {
+            cleanScreenshot?.Dispose();
+            ShowToast($"Bug report capture failed: {BugReportPathSanitizer.SanitizeText(ex.Message)}");
+        }
+    }
+
+    private void ShowBugReportPopup(BugReportSnapshot snapshot, Image cleanScreenshot, PlayerSaveState? save,
+        BugReportSanitizerOptions sanitizerOptions)
+    {
+        string baseDirectory = BugReportCollector.ResolveBaseReportsDirectory(_bugReportDirOverride);
+        _mapPanel.Visible = false;
+        _preBugReportMouseMode = Input.MouseMode;
+        _player.InputLocked = true;
+        GetTree().Paused = true;
+        Input.MouseMode = Input.MouseModeEnum.Visible;
+        try
+        {
+            _bugReportPopup.Open(snapshot, cleanScreenshot, save, sanitizerOptions, baseDirectory,
+                string.IsNullOrWhiteSpace(_bugReportDirOverride) ? "user://bugreports" : baseDirectory);
+        }
+        catch
+        {
+            CloseBugReportPopup();
+            throw;
+        }
+    }
+
+    private void CloseBugReportPopup()
+    {
+        _bugReportPopup.Close();
+        _bugReportScreenshot?.Dispose();
+        _bugReportScreenshot = null;
+        GetTree().Paused = false;
+        Input.MouseMode = _preBugReportMouseMode;
+        _player.InputLocked = _mapPanel.Visible || (_worldRuntime?.CutsceneDirector.IsPlayerInputLocked ?? false);
     }
 
     private void SaveQuickSave()
@@ -1220,9 +1334,19 @@ public partial class DeepSeaApp : Node3D
             return;
         }
 
-        int targetFrames = _smokeFrames > 0 ? _smokeFrames : (!string.IsNullOrEmpty(_screenshotPath) ? 25 : 0);
+        int targetFrames = _smokeFrames > 0 ? _smokeFrames : (IsTimedCapture ? 25 : 0);
         if (targetFrames > 0 && _renderedFrames >= targetFrames)
         {
+            if (!string.IsNullOrEmpty(_captureBugReportDir))
+            {
+                if (!_bugReportCaptureStarted)
+                {
+                    _bugReportCaptureStarted = true;
+                    _ = CaptureBugReportAutomatedAsync(_captureBugReportDir);
+                }
+                return;
+            }
+
             UpdateHud();
             if (!string.IsNullOrEmpty(_screenshotPath))
             {
@@ -1236,6 +1360,57 @@ public partial class DeepSeaApp : Node3D
             }
             _ = QuitAsync();
         }
+    }
+
+    private async Task CaptureBugReportAutomatedAsync(string outputDirectory)
+    {
+        int exitCode = 0;
+        try
+        {
+            using var cleanScreenshot = GetViewport().GetTexture().GetImage();
+            if (cleanScreenshot.IsEmpty()) throw new InvalidOperationException("The viewport has no rendered frame.");
+            var context = CreateBugReportCaptureContext();
+            var userInput = new BugReportUserInput($"Automated Verification ({_currentMap})",
+                BugReportCategory.Other, BugReportSeverity.Major, "", true);
+            var snapshot = BugReportCollector.CollectSnapshot(context, userInput, cleanScreenshot.GetSize());
+            var save = context.SaveStateProvider();
+            var sanitizerOptions = BugReportCollector.CreateSanitizerOptions(context);
+            var result = BugReportCollector.WriteReportBundle(snapshot, cleanScreenshot, save, sanitizerOptions,
+                baseReportsDirOverride: _bugReportDirOverride, explicitOutputDirectory: outputDirectory);
+            if (!result.Success) throw new IOException(result.ErrorMessage ?? "The report bundle could not be written.");
+            string?[] reportPaths = [result.MarkdownPath, result.ScreenshotPath, result.DiagnosticsJsonPath, result.SaveSnapshotPath];
+            foreach (string? path in reportPaths)
+                if (path is not null) GD.Print($"[Deep Sea Runtime] Bug report written: {path}");
+
+            if (!string.IsNullOrEmpty(_screenshotPath))
+            {
+                string path = Path.GetFullPath(_screenshotPath);
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (reportPaths.Any(reportPath => string.Equals(path, reportPath, comparison)))
+                    throw new IOException("The popup screenshot path overlaps a report bundle file.");
+                ShowBugReportPopup(snapshot, cleanScreenshot, save, sanitizerOptions);
+                for (int i = 0; i < 2; i++)
+                {
+                    await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                    if (_shuttingDown) return;
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                using var popupScreenshot = GetViewport().GetTexture().GetImage();
+                if (popupScreenshot.SavePng(path) != Error.Ok) throw new IOException("Could not save the popup screenshot.");
+                GD.Print($"[Deep Sea Runtime] Bug report popup screenshot written: {path}");
+            }
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"Bug report capture failed: {BugReportPathSanitizer.SanitizeText(ex.Message)}");
+            exitCode = 1;
+        }
+        finally
+        {
+            if (_bugReportPopup.IsOpen) CloseBugReportPopup();
+        }
+        await QuitAsync(exitCode);
     }
 
     // A PR capture freezes the loaded scene and renders from a separate world-space camera.
@@ -1398,7 +1573,7 @@ public partial class DeepSeaApp : Node3D
             $"Deep Sea Runtime (Forward+ {driverName}) | Map: {_currentStats.MapName} | FPS: {displayFps:F0} (Load {_currentStats.LoadMilliseconds:F0}ms + GPU {_lastBuildMs:F0}ms)\n" +
             $"Mode: {modeLabel} | Enemies: {_enemyManager?.AliveCount ?? 0}/{_enemyManager?.TotalCount ?? 0} (Anim {_enemyManager?.AnimatedCount ?? 0}) | Doors: {_worldRuntime?.DoorCount ?? 0} ({_worldRuntime?.AuthenticMeshDoorCount ?? 0} real) | Scripts: {_worldRuntime?.FiredScriptActions ?? 0}\n" +
             $"Meshes: {_builtLevel.RenderedMeshInstances} | Lights: {_builtLevel.PlacedLights} | Setpieces: {_worldRuntime?.AnimatedSetpieceCount ?? 0} | VFX: {_worldRuntime?.EffectsRenderer.ActiveVisualCount ?? 0} | Clips: {_rigLoader.Catalog.Count}\n" +
-            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | Light: {LightingModeLabel} | {mouseHint}  [F2] Maps  [F4] Light  [F6] Rooms  [F8/F9] Save  [F11] Intro  [N] Noclip";
+            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | Light: {LightingModeLabel} | {mouseHint}  [F2] Maps  [F4] Light  [F6] Rooms  [F8/F9] Save  [F10] Bug  [F11] Intro  [N] Noclip";
 
         _healthBar.Value = _playerState.Health;
         _eveBar.Value = _playerState.Eve;

@@ -130,6 +130,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly AudioManager _audio;
     private readonly PlayerState _playerState;
     private readonly Action<string> _toast;
+    private readonly Dictionary<int, string> _scriptLabelsByRef;
+    private readonly Dictionary<ulong, RaycastColliderMetadata> _dynamicColliderMetadata = new();
 
     private readonly Node3D _runtimeRoot;
     private readonly Dictionary<int, DoorState> _doorsByRef = new();
@@ -168,6 +170,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private bool _playerOnFloor = true;
 
     public LevelScriptRuntime ScriptRuntime { get; }
+    public DiagnosticEventRingBuffer DiagnosticsBuffer { get; } = new();
+    public string ActiveSoundZone => _activeSoundZone;
+    public string? ActiveRadioLogSummary { get; private set; }
     public PlayerInventoryDirector InventoryDirector { get; }
     public CutsceneDirector CutsceneDirector { get; }
     public SceneChoreographyDirector ChoreographyDirector { get; }
@@ -225,6 +230,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _audio = audio;
         _playerState = playerState;
         _toast = toast;
+        _scriptLabelsByRef = level.ScriptGraph.Scripts.ToDictionary(s => s.ExportRef,
+            s => string.IsNullOrWhiteSpace(s.Label) ? s.Name : s.Label);
 
         InventoryDirector = new PlayerInventoryDirector(playerState, handProfile);
         InventoryDirector.InventoryReceived += OnInventoryReceived;
@@ -292,7 +299,19 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         BuildMovers(movers);
 
         ScriptRuntime = LevelScriptRuntime.FromPackage(level.Package, this, level.MapName, classDefaults);
+        ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
+            DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
+                sourceRef is int actorRef ? $"Source export {actorRef}" : "");
         MoverController.MoverReachedKey += OnMoverReachedKey;
+    }
+
+    internal void RecordToast(string message) =>
+        DiagnosticsBuffer.RecordWorldMessage(ScriptRuntime.TimeSeconds, "Toast", "", "", message);
+
+    private void ShowToast(string message)
+    {
+        RecordToast(message);
+        _toast(message);
     }
 
     private void InitializeAnimatedLights()
@@ -1075,7 +1094,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ScriptRuntime.PublishMessage("MessageLevelStarted", _level.MapName, 0);
         ScriptRuntime.Advance(0);
         if (!silentToast)
-            _toast($"Triggered MessageLevelStarted on {_level.MapName} ({FiredScriptActions} actions)");
+            ShowToast($"Triggered MessageLevelStarted on {_level.MapName} ({FiredScriptActions} actions)");
     }
 
     private void BuildMovers(IReadOnlyList<LevelMover> movers)
@@ -1100,6 +1119,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         var rid = sb.GetRid();
                         mv.BodyRids.Add(rid);
                         _moverRefByBodyRid[rid] = m.ActorExportRef;
+                        _dynamicColliderMetadata.TryAdd(sb.GetInstanceId(),
+                            new(m.Label, m.ClassName, m.ActorExportRef, null, 0, m.StaticMeshRef));
                     }
                 }
             }
@@ -1471,6 +1492,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             var st = new DoorState(d, root, panel, col, statusMat, boxCenter, slideOffset,
                 doorAnimPlayer, openClipName, closeClipName, splitLeaves);
             _doors.Add(st);
+            _level.SkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var diagnosticMesh);
+            int doorMaterialRef = diagnosticMesh?.Sections.FirstOrDefault()?.MaterialRef ?? 0;
+            _dynamicColliderMetadata.Add(body.GetInstanceId(),
+                new(d.Label, d.ClassName, d.ActorExportRef, diagnosticMesh?.Name, doorMaterialRef, d.StaticMeshRef));
             _doorsByRef[d.ActorExportRef] = st;
             _doorsByLabel[d.Label] = st;
             _doorsByLabel[d.ActorName] = st;
@@ -1518,6 +1543,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             Vector3 anchorPos = ToGodot(item.Position) + (hasOriginalMesh ? Vector3.Zero : new Vector3(0f, 0.15f, 0f));
             if (hasOriginalMesh && _actorNodes.TryGetValue(item.ActorExportRef, out var origNodes))
             {
+                foreach (var body in origNodes.OfType<StaticBody3D>())
+                    _dynamicColliderMetadata.TryAdd(body.GetInstanceId(),
+                        new(item.Label, item.ClassName, item.ActorExportRef, null, 0));
+
                 foreach (var n in origNodes)
                 {
                     if (n is MeshInstance3D mi && mi.Mesh is not null)
@@ -1617,7 +1646,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             _activeRadioLogRemaining -= dt;
             if (_activeRadioLogRemaining <= 0f)
+            {
+                ActiveRadioLogSummary = null;
                 StoryDirector.CompleteActiveRadioLog();
+            }
         }
 
         // Evaluate placed InPlayerViewTriggers against the live camera frustum.
@@ -1766,19 +1798,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label)) continue;
 
-            var c = ToGodot(tz.Center);
-            bool inside;
-            if (tz.SphereRadius > 0f)
-            {
-                inside = playerPos.DistanceSquaredTo(c) <= tz.SphereRadius * tz.SphereRadius;
-            }
-            else
-            {
-                var h = ToGodot(tz.HalfExtents);
-                inside = MathF.Abs(playerPos.X - c.X) <= h.X &&
-                         MathF.Abs(playerPos.Y - c.Y) <= h.Y &&
-                         MathF.Abs(playerPos.Z - c.Z) <= h.Z;
-            }
+            bool inside = IsInsideTrigger(tz, playerPos);
 
             if (inside && _insideTriggers.Add(tz.ActorExportRef))
             {
@@ -1793,6 +1813,46 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
     }
+
+    private static bool IsInsideTrigger(LevelTriggerZone trigger, Vector3 position)
+    {
+        var center = ToGodot(trigger.Center);
+        if (trigger.SphereRadius > 0f)
+            return position.DistanceSquaredTo(center) <= trigger.SphereRadius * trigger.SphereRadius;
+
+        var half = ToGodot(trigger.HalfExtents);
+        return MathF.Abs(position.X - center.X) <= half.X &&
+               MathF.Abs(position.Y - center.Y) <= half.Y &&
+               MathF.Abs(position.Z - center.Z) <= half.Z;
+    }
+
+    public IReadOnlyList<string> GetInsideTriggerLabels(Vector3? playerPos = null)
+    {
+        Vector3 queryPos = playerPos ?? _lastPlayerPos;
+        return _level.TriggerZones.Where(trigger => IsInsideTrigger(trigger, queryPos))
+            .Select(trigger => trigger.Label).ToArray();
+    }
+
+    public IReadOnlyList<NearbyDoorInfo> CaptureNearbyDoors(Vector3 origin, float radiusMeters = 12f, int maxCount = 5) =>
+        _doors.Select(door => new NearbyDoorInfo(door.Data.Label, door.Data.ClassName, door.Data.ActorExportRef,
+                origin.DistanceTo(GetDoorWorldCenter(door)), door.Locked, door.Open, door.OpenFraction))
+            .Where(door => door.DistanceMeters <= radiusMeters).OrderBy(door => door.DistanceMeters).Take(maxCount).ToArray();
+
+    public IReadOnlyList<NearbyInteractableInfo> CaptureNearbyInteractables(Vector3 origin, float radiusMeters = 12f, int maxCount = 5)
+    {
+        var pickups = _interactables.Select(pickup => new NearbyInteractableInfo(pickup.Data.Label,
+            pickup.Data.ClassName, pickup.Data.ActorExportRef, pickup.Data.Kind.ToString(),
+            origin.DistanceTo(pickup.Root.GlobalPosition), pickup.Collected, false, pickup.IsShockable));
+        var shockableRefs = _level.PlacementMetadata.Where(actor => actor.IsShockable).Select(actor => actor.Actor.Index).ToHashSet();
+        var destructibles = _destructibles.Select(prop => new NearbyInteractableInfo(prop.Data.Label,
+            prop.Data.ClassName, prop.Data.ActorExportRef, "Destructible", origin.DistanceTo(ResolveDestructiblePosition(prop)),
+            false, prop.Destroyed, shockableRefs.Contains(prop.Data.ActorExportRef)));
+        return pickups.Concat(destructibles).Where(item => item.DistanceMeters <= radiusMeters)
+            .OrderBy(item => item.DistanceMeters).Take(maxCount).ToArray();
+    }
+
+    public RaycastColliderMetadata? TryResolveDynamicCollider(ulong colliderId) =>
+        _dynamicColliderMetadata.GetValueOrDefault(colliderId);
 
     private void UpdateSoundZones(Vector3 playerPos)
     {
@@ -1903,7 +1963,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 string hint = !string.IsNullOrEmpty(door.Data.LinkedSwitchLabel)
                     ? $"Shock {door.Data.LinkedSwitchLabel} with Electro Bolt!"
                     : "Try Electro Bolt or a nearby switch!";
-                _toast($"{door.Data.Label} is locked — {hint}");
+                ShowToast($"{door.Data.Label} is locked — {hint}");
                 return;
             }
             SetDoorOpen(door, !door.Open);
@@ -1927,12 +1987,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 {
                     _audio.PlaySfx("pickup");
                     _playerState.CollectPickup("MedHypoPickup");
-                    _toast($"Restored at {stationName}");
+                    ShowToast($"Restored at {stationName}");
                 }
                 else
                 {
                     _audio.PlaySfx("switch");
-                    _toast($"Used {stationName}");
+                    ShowToast($"Used {stationName}");
                 }
                 PublishObjectUsed(pickup.Data.Label, pickup.Data.ClassName, pickup.Data.ActorExportRef, "Used");
                 ScriptRuntime.Advance(0);
@@ -1961,7 +2021,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 {
                     _audio.PlaySfx("pickup");
                 }
-                if (!string.IsNullOrWhiteSpace(msg)) _toast(msg);
+                if (!string.IsNullOrWhiteSpace(msg)) ShowToast(msg);
                 PublishObjectUsed(pickup.Data.Label, pickup.Data.ClassName, pickup.Data.ActorExportRef, "PickedUp");
                 ScriptRuntime.Advance(0);
             }
@@ -2034,7 +2094,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 {
                     SetDoorLocked(d, false);
                     SetDoorOpen(d, true);
-                    _toast($"Short-circuited & unlocked {d.Data.Label}!");
+                    ShowToast($"Short-circuited & unlocked {d.Data.Label}!");
                     ScriptRuntime.PublishMessage("MessageRAReacted", d.Data.Label, d.Data.ActorExportRef,
                         new Dictionary<string, object?> { ["Reason"] = "Shocked" });
                     return;
@@ -2108,7 +2168,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ScriptRuntime.Advance(0);
         }
 
-        _toast(best.Data.DestroysOnDamage ? $"Smashed {best.Data.Label}!" : $"Damaged {best.Data.Label}");
+        ShowToast(best.Data.DestroysOnDamage ? $"Smashed {best.Data.Label}!" : $"Damaged {best.Data.Label}");
         return true;
     }
 
@@ -2143,7 +2203,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 SetDoorOpen(ld, true);
             }
             string verb = viaShock ? "Short-circuited" : "Activated";
-            _toast($"{verb} {sw.Data.Label} -> Opened {string.Join(", ", linkedDoors.Select(x => x.Data.Label))}");
+            ShowToast($"{verb} {sw.Data.Label} -> Opened {string.Join(", ", linkedDoors.Select(x => x.Data.Label))}");
             return;
         }
 
@@ -2155,11 +2215,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             SetDoorLocked(nearestLocked, false);
             SetDoorOpen(nearestLocked, true);
-            _toast($"Activated {sw.Data.Label} -> Unlocked {nearestLocked.Data.Label}");
+            ShowToast($"Activated {sw.Data.Label} -> Unlocked {nearestLocked.Data.Label}");
         }
         else
         {
-            _toast($"Activated {sw.Data.Label}");
+            ShowToast($"Activated {sw.Data.Label}");
         }
     }
 
@@ -2193,7 +2253,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
         _audio.PlaySfx("door_slide");
-        _toast($"{(open ? "Opened" : "Closed")} {d.Data.Label}");
+        ShowToast($"{(open ? "Opened" : "Closed")} {d.Data.Label}");
     }
 
     private void SpawnImpactSpark(Vector3 worldPos, Color color)
@@ -2244,6 +2304,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public void OnWorldAction(WorldActionRequest req)
     {
         FiredScriptActions++;
+        DiagnosticsBuffer.RecordScriptAction(req.TimeSeconds, req.ScriptRef,
+            _scriptLabelsByRef.GetValueOrDefault(req.ScriptRef, ""), req.ActionRef, req.ActionClass,
+            DiagnosticEventRingBuffer.FormatActionSummary(req));
         if (req.ActionRef > 0) _dispatchedWorldActions.Add(req.ActionRef);
         WorldActionDispatched?.Invoke(req);
 
@@ -2304,7 +2367,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     if (storyHandled || !inventoryHandled) break;
                     string itemClass = req.Args.TryGetValue("ItemClass", out var ic) ? ic?.ToString() ?? "" : "";
                     if (!string.IsNullOrWhiteSpace(itemClass))
-                        _toast($"Received {Localization.ResolveDisplayName(itemClass[(itemClass.LastIndexOf('.') + 1)..])}");
+                        ShowToast($"Received {Localization.ResolveDisplayName(itemClass[(itemClass.LastIndexOf('.') + 1)..])}");
                     _audio.PlaySfx("pickup");
                     break;
                 }
@@ -2526,6 +2589,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         string? body = Localization.TryGetDiaryText(req.ClassName);
         string title = !string.IsNullOrWhiteSpace(req.FriendlyTitle) ? req.FriendlyTitle : Localization.ResolveDisplayName(req.ClassName);
         string speaker = !string.IsNullOrWhiteSpace(req.SpeakerName) ? req.SpeakerName : "Radio";
+        ActiveRadioLogSummary = $"{speaker}: {title}";
         string subtitle = !string.IsNullOrWhiteSpace(body) ? $"{speaker}: \"{body}\"" : $"{speaker}: {title}";
         CutsceneDirector.HandleWorldAction(new WorldActionRequest(
             ScriptRuntime.TimeSeconds, 0, 0, "ActionAISpeech",
@@ -2654,7 +2718,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         return false;
     }
 
-    public void OnUnimplementedAction(int scriptRef, int actionRef, string actionClass) { }
+    public void OnUnimplementedAction(int scriptRef, int actionRef, string actionClass) =>
+        DiagnosticsBuffer.RecordUnimplementedAction(ScriptRuntime.TimeSeconds, scriptRef, actionRef, actionClass);
 
     // --- Universal Save / Load ---
 
@@ -2681,6 +2746,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     public void RestoreSave(PlayerSaveState save)
     {
+        DiagnosticsBuffer.Clear();
         _playerState.RestoreFromSave(save);
         if (save.InventorySnapshot is not null)
             InventoryDirector.RestoreSnapshot(save.InventorySnapshot);
@@ -2750,7 +2816,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
         if (save.StorySnapshot is not null)
+        {
+            ActiveRadioLogSummary = null;
             StoryDirector.RestoreSnapshot(save.StorySnapshot);
+        }
     }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);

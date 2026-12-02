@@ -13,6 +13,7 @@ public partial class PlayerController : CharacterBody3D
     public Camera3D Camera { get; private set; } = null!;
     public WeaponViewModel ViewModel { get; private set; } = null!;
     public bool Noclip { get; set; }
+    public bool IsCrouching => _crouching;
     public bool InputLocked { get; set; }
     public bool MovementDisabled { get; set; }
     public float Yaw => _yaw;
