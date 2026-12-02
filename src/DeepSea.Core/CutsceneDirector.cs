@@ -66,6 +66,7 @@ public sealed class CutsceneDirector
     public bool IsFadeActive => _fade is not null;
     public bool IsLetterboxed { get; private set; }
     public bool IsPlayerInputLocked => _inputContexts.Count != 0;
+    public bool IsLevelSavingDisabled { get; private set; }
     public bool IsScriptedHandSequenceActive { get; private set; }
     public ScriptedHandAttachment? ActiveHandAttachment { get; private set; }
     public CutsceneCue? ActiveSubtitle { get; private set; }
@@ -141,6 +142,9 @@ public sealed class CutsceneDirector
         {
             case "ActionCinematicFadeView":
                 StartFade(request);
+                return true;
+            case "ActionEnableOrDisableLevelSaving":
+                IsLevelSavingDisabled = ReadFlag(args, false, "DisableLevelSaving");
                 return true;
             case "ActionSetOrUnsetInputContext":
                 {
@@ -279,6 +283,12 @@ public sealed class CutsceneDirector
         return true;
     }
 
+    public void ResetPlayerRestrictions()
+    {
+        _inputContexts.Clear();
+        IsLevelSavingDisabled = false;
+    }
+
     public void SkipActiveCutscene()
     {
         var actors = _sequences.Values.Select(sequence => sequence.Actor).ToArray();
@@ -289,7 +299,7 @@ public sealed class CutsceneDirector
         ActiveSubtitle = null;
         ActiveTrainingTip = null;
         PendingMoviePath = null;
-        _inputContexts.Clear();
+        ResetPlayerRestrictions();
         _fade = null;
         FadeAlpha = 0;
         FadeColor = Vector3.Zero;
