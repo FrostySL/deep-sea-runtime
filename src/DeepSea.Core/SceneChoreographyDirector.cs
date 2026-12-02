@@ -27,7 +27,10 @@ public sealed record ForcedPlayerMoveRequest(string MarkerLabel, string? MarkerB
     float? LocationDeltaPerSecond, float? RotationDeltaPerSecond);
 
 public sealed record ChoreographySnapshot(bool IsPlayerMovementDisabled, bool IsHudHidden,
-    IReadOnlyList<AiSpawnRequest> SpawnedAi, IReadOnlyList<ReactiveActorSpawnRequest> SpawnedReactiveActors);
+    IReadOnlyList<AiSpawnRequest> SpawnedAi, IReadOnlyList<ReactiveActorSpawnRequest> SpawnedReactiveActors)
+{
+    public PawnPhysicsChangeRequest? PlayerPhysics { get; init; }
+}
 
 /// <summary>Interprets scene actions and delegates actor creation and world transforms to the host.</summary>
 public sealed class SceneChoreographyDirector
@@ -45,6 +48,7 @@ public sealed class SceneChoreographyDirector
 
     public bool IsPlayerMovementDisabled { get; private set; }
     public bool IsHudHidden { get; private set; }
+    public PawnPhysicsChangeRequest? PlayerPhysics { get; private set; }
     public IReadOnlyList<AiSpawnRequest> SpawnedAiHistory { get; }
     public IReadOnlyList<ReactiveActorSpawnRequest> SpawnedReactiveHistory { get; }
 
@@ -90,10 +94,14 @@ public sealed class SceneChoreographyDirector
         }
     }
 
-    public void ReleasePlayerLocks() => ApplyPlayerLocks(false, false);
+    public void ReleasePlayerLocks()
+    {
+        ApplyPlayerLocks(false, false);
+        RestorePlayerPhysics(null);
+    }
 
     public ChoreographySnapshot CaptureSnapshot() => new(IsPlayerMovementDisabled, IsHudHidden,
-        Array.AsReadOnly(_spawnedAi.ToArray()), Array.AsReadOnly(_spawnedReactive.ToArray()));
+        Array.AsReadOnly(_spawnedAi.ToArray()), Array.AsReadOnly(_spawnedReactive.ToArray())) { PlayerPhysics = PlayerPhysics };
 
     /// <summary>Replays stored spawns with their original IDs so the host can restore actor identity.</summary>
     public void RestoreSnapshot(ChoreographySnapshot snapshot)
@@ -111,6 +119,7 @@ public sealed class SceneChoreographyDirector
             _lastSpawnId = Math.Max(_lastSpawnId, spawn.SpawnId);
 
         ApplyPlayerLocks(snapshot.IsPlayerMovementDisabled, snapshot.IsHudHidden);
+        RestorePlayerPhysics(snapshot.PlayerPhysics);
         // Spawn IDs share a sequence across actor types. Restore in original order.
         int ai = 0;
         int reactive = 0;
@@ -199,13 +208,23 @@ public sealed class SceneChoreographyDirector
         string? target = ScriptActionArgs.Text(args, "Target", "TargetLabel");
         if (target is null && request.TargetActorRefs.Count == 0) return false;
 
-        PawnPhysicsChanged?.Invoke(new PawnPhysicsChangeRequest(target ?? "", CopyActorRefs(request),
+        var change = new PawnPhysicsChangeRequest(target ?? "", CopyActorRefs(request),
             ScriptActionArgs.Text(args, "NewPhysics", "Physics"))
         {
             DisablePhysics = ReadBoolean(args, "DisablePhysics") ?? false,
             EnableRootMotionWhenPhysicsDisabled = ReadBoolean(args, "EnableRootMotionWhenPhysicsDisabled") ?? false
-        });
+        };
+        if (string.Equals(target, "Player", StringComparison.OrdinalIgnoreCase))
+            PlayerPhysics = change.DisablePhysics ? change : null;
+        PawnPhysicsChanged?.Invoke(change);
         return true;
+    }
+
+    public void RestorePlayerPhysics(PawnPhysicsChangeRequest? change)
+    {
+        if (PlayerPhysics is null && change is null) return;
+        PlayerPhysics = change;
+        PawnPhysicsChanged?.Invoke(change ?? new("Player", [], null));
     }
 
     private bool ForcePlayerMove(IReadOnlyDictionary<string, object?> args)

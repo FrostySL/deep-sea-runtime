@@ -9,6 +9,7 @@ public sealed record ActiveVisualEffect(
 {
     public string? SpecName { get; init; }
     public string? EffectClassName { get; init; }
+    public CameraAnimationBinding? CameraAnimation { get; init; }
 
     /// <summary>The lifetime of a one-shot effect. A null lifetime requires an explicit stop.</summary>
     public float? DurationSeconds { get; init; }
@@ -24,6 +25,34 @@ public sealed record SoundEffectRequest(
 
 public sealed record CameraFeedbackState(
     Vector3 ShakeOffsetMeters, float ShakeRollRadians, float ScreenBlurIntensity, bool IsShaking);
+
+/// <summary>Translation and yaw of the camera clip channels applied to the pawn.</summary>
+public readonly record struct CameraRootPose(Vector3 Position, float Yaw)
+{
+    public CameraRootPose RelativeTo(CameraRootPose origin) => new(
+        Vector3.Transform(Position - origin.Position, Quaternion.CreateFromAxisAngle(Vector3.UnitY, -origin.Yaw)),
+        MathF.IEEERemainder(Yaw - origin.Yaw, MathF.Tau));
+
+    private CameraRootPose Append(CameraRootPose local) => new(
+        Position + Vector3.Transform(local.Position, Quaternion.CreateFromAxisAngle(Vector3.UnitY, Yaw)),
+        MathF.IEEERemainder(Yaw + local.Yaw, MathF.Tau));
+
+    public static CameraRootPose LoopDelta(CameraRootPose previous, CameraRootPose next,
+        CameraRootPose start, CameraRootPose end, double crossings)
+    {
+        if (!double.IsFinite(crossings) || crossings < 0 || crossings != Math.Floor(crossings))
+            throw new ArgumentOutOfRangeException(nameof(crossings));
+        var result = start.RelativeTo(previous);
+        var cycle = end.RelativeTo(start);
+        // Each cycle starts in the heading reached by the preceding one.
+        for (double repeats = crossings; repeats >= 1; repeats = Math.Floor(repeats / 2))
+        {
+            if (repeats % 2 == 1) result = result.Append(cycle);
+            cycle = cycle.Append(cycle);
+        }
+        return result.Append(next.RelativeTo(start));
+    }
+}
 
 public sealed record ActiveCameraEffect(
     string Tag, string SpecName, int ActorRef, string ActorLabel,
@@ -135,6 +164,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
     private void StartVisual(IReadOnlyDictionary<string, object?> args, string tag, int actorRef,
         string label, VisualEffectBinding binding, IReadOnlyList<ModEffectBinding> mods)
     {
+        var cameraAnimation = SameName(label, "Player") ? binding.CameraAnimation : null;
         double duration = ScriptActionArgs.Number(args, 0, "DurationSeconds", "Duration", "EffectDuration");
         bool? looping = ScriptActionArgs.Boolean(args.GetValueOrDefault("Loop"))
             ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("bLoop"))
@@ -142,7 +172,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
         float? lifetime = null;
         if (duration is > 0 and <= float.MaxValue)
             lifetime = (float)duration;
-        else if (looping != true)
+        else if (looping != true && cameraAnimation is null)
         {
             // Rumble and screen classes are catalogued as visuals as well as camera feedback.
             float? feedbackDuration = mods.FirstOrDefault(mod => SameName(mod.SpecName, binding.SpecName) &&
@@ -155,6 +185,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
         {
             SpecName = binding.SpecName,
             EffectClassName = binding.EffectClassName,
+            CameraAnimation = cameraAnimation,
             DurationSeconds = lifetime
         };
         _visuals.Add(effect.InstanceId, effect);

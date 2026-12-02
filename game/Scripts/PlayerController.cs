@@ -70,6 +70,7 @@ public partial class PlayerController : CharacterBody3D
 
     public void Teleport(Vector3 position, float yawRadians, float pitchRadians = 0f)
     {
+        ClearCameraEffects();
         GlobalPosition = position;
         Velocity = Vector3.Zero;
         LastFloorRid = null;
@@ -106,7 +107,7 @@ public partial class PlayerController : CharacterBody3D
 
     public void ApplyMoverCarry(Vector3 delta)
     {
-        if (!Noclip && delta.LengthSquared() > 1e-10f)
+        if (!Noclip && !_cutscenePhysicsDisabled && delta.LengthSquared() > 1e-10f)
             GlobalPosition += delta;
     }
 
@@ -114,9 +115,7 @@ public partial class PlayerController : CharacterBody3D
     {
         _shakeOffset = shakeOffsetMeters;
         _shakeRoll = shakeRollRadians;
-        float eyeY = _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters;
-        Camera.Position = new Vector3(_shakeOffset.X, eyeY + _shakeOffset.Y, _shakeOffset.Z);
-        Camera.Rotation = new Vector3(_pitch, 0f, _shakeRoll);
+        ApplyLook();
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -134,13 +133,15 @@ public partial class PlayerController : CharacterBody3D
     private void ApplyLook()
     {
         Rotation = new Vector3(0f, _yaw, 0f);
-        Camera.Rotation = new Vector3(_pitch, 0f, _shakeRoll);
+        float eye = _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters;
+        Camera.Transform = new Transform3D(Basis.FromEuler(new(_pitch, 0f, _shakeRoll)) * _cameraRotation,
+            Vector3.Up * eye + _shakeOffset + _cameraTranslation);
     }
 
     public override void _PhysicsProcess(double delta)
     {
         float dt = (float)delta;
-        if (InputLocked)
+        if (InputLocked || _cutscenePhysicsDisabled)
         {
             IsMoving = false;
             ViewModel.UpdateRig(dt, false);

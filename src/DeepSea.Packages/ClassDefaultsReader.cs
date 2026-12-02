@@ -33,7 +33,9 @@ public sealed class ClassDefaultsReader
         "bShockable", "DamagedReactions", "DamageResistanceSetName",
         "Attachments", "AnimatedMeshAttachments", "MeshName", "AttachSocket", "TargetAttachmentBone",
         "OpenAnimationName", "CloseAnimationName", "BlockedAnimationName", "BrokenAnimationName",
-        "InitialAITypes", "GlobalAITypes", "RepopulationAITypes", "OverriddenAIArchetypeNames"
+        "InitialAITypes", "GlobalAITypes", "RepopulationAITypes", "OverriddenAIArchetypeNames",
+        "Settings", "AnimationName", "AnimationBehavior", "CategoryName", "RotationMotionType",
+        "XAxisMotionType", "YAxisMotionType", "ZAxisMotionType"
     };
 
     private readonly Func<string, UnrealPackage?> _loadPackage;

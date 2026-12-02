@@ -280,6 +280,7 @@ public partial class DeepSeaApp : Node3D
     {
         _playtestAdapter?.Detach();
         _playtestAdapter = null;
+        _player.ResetCutscenePhysics();
         if (_builtLevel is not null)
         {
             _builtLevel.Root.QueueFree();
@@ -323,6 +324,14 @@ public partial class DeepSeaApp : Node3D
         _worldRuntime.ForcedPlayerMoveRequested += req =>
         {
             var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel);
+            if ((string.IsNullOrEmpty(req.MarkerBoneName) || req.MarkerBoneName.Equals("None", StringComparison.OrdinalIgnoreCase)) &&
+                data.MarkersByLabel.TryGetValue(req.MarkerLabel, out var marker) &&
+                marker.ClassName.Equals("Marker", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(marker.AttachTag))
+            {
+                // A free pawn destination is the capsule center. The controller's origin is at the feet.
+                float height = _player.IsCrouching ? _player.Profile.CrouchHeightMeters : _player.Profile.StandingHeightMeters;
+                pos.Y -= height * 0.5f;
+            }
             _player.Teleport(pos, yaw);
         };
         _worldRuntime.InventoryDirector.InventoryReceived += _ =>
@@ -373,9 +382,14 @@ public partial class DeepSeaApp : Node3D
         };
         choreo.PawnPhysicsChanged += req =>
         {
-            if (!req.TargetLabel.Equals("Player", StringComparison.OrdinalIgnoreCase))
+            if (req.TargetLabel.Equals("Player", StringComparison.OrdinalIgnoreCase))
+                _player.SetCutscenePhysics(req);
+            else
                 _enemyManager.ApplyPawnPhysics(req);
         };
+        var effects = _worldRuntime.EffectsDirector;
+        effects.VisualEffectStarted += effect => _player.StartCameraEffect(effect, _rigLoader, effects);
+        effects.VisualEffectStopped += _player.StopCameraEffect;
 
         _worldRuntime.SequenceStarted += seq =>
         {
@@ -441,11 +455,11 @@ public partial class DeepSeaApp : Node3D
 
         if (pendingRestore is not null)
         {
+            _player.Teleport(new Vector3(pendingRestore.PosX, pendingRestore.PosY, pendingRestore.PosZ),
+                pendingRestore.Yaw, pendingRestore.Pitch);
             _worldRuntime.RestoreSave(pendingRestore);
             _enemyManager.RestoreDefeated(pendingRestore.DefeatedEnemies);
             SyncRestoredViewModel();
-            _player.Teleport(new Vector3(pendingRestore.PosX, pendingRestore.PosY, pendingRestore.PosZ),
-                pendingRestore.Yaw, pendingRestore.Pitch);
             ShowToast($"Loaded Quicksave ({pendingRestore.MapName})");
         }
         else
@@ -481,6 +495,7 @@ public partial class DeepSeaApp : Node3D
                     rem -= dtStep;
                     _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
                         _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor());
+                    _player.AdvanceCameraEffects(dtStep);
                     FlushDueInjectedEvents();
                     _worldRuntime.AdvanceActiveAnimations(dtStep);
                     _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space);
@@ -836,6 +851,10 @@ public partial class DeepSeaApp : Node3D
         if (_worldRuntime is not null)
         {
             var cs = _worldRuntime.CutsceneDirector;
+            _player.InputLocked = _mapPanel.Visible || cs.IsPlayerInputLocked;
+            var feedback = _worldRuntime.LatestCameraFeedback;
+            _player.ApplyCameraFeedback(new Vector3(feedback.ShakeOffsetMeters.X, feedback.ShakeOffsetMeters.Y,
+                feedback.ShakeOffsetMeters.Z), feedback.ShakeRollRadians);
             _player.ViewModel.SetScriptedHandSequenceActive(cs.IsScriptedHandSequenceActive);
             if (cs.ActiveHandAttachment is { } att)
                 _player.ViewModel.ApplyScriptedHandAttachment(att);
@@ -1223,10 +1242,10 @@ public partial class DeepSeaApp : Node3D
             }
             else if (_worldRuntime is not null)
             {
+                _player.Teleport(new Vector3(save.PosX, save.PosY, save.PosZ), save.Yaw, save.Pitch);
                 _worldRuntime.RestoreSave(save);
                 _enemyManager?.RestoreDefeated(save.DefeatedEnemies);
                 SyncRestoredViewModel();
-                _player.Teleport(new Vector3(save.PosX, save.PosY, save.PosZ), save.Yaw, save.Pitch);
                 _audio.PlaySfx("save");
                 ShowToast($"Quickloaded ({save.MapName})");
             }
@@ -1267,6 +1286,7 @@ public partial class DeepSeaApp : Node3D
         _handProfile.Advance(dt);
         _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
             _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor());
+        _player.AdvanceCameraEffects(dt);
         FlushDueInjectedEvents();
         _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState);
         SyncViewModelVisibility();

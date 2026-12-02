@@ -37,7 +37,8 @@ internal static class Wave5AliveSpawnsTests
                 level.MarkersByLabel.GetValueOrDefault("FixtureExplicit")?.ActorExportRef ==
                     placements["FixtureOverride"].Actor.Index, null);
 
-            var bindings = EffectsCatalogReader.Read(level.Package).AliveVisualSpawnBindings;
+            var catalog = EffectsCatalogReader.Read(level.Package);
+            var bindings = catalog.AliveVisualSpawnBindings;
             int Find(string name) => level.Package.Exports.Single(export => export.Name == name).Index;
             check("wave5_alive_response_resolves_named_source_and_inherited_mesh_default",
                 bindings.Any(binding => binding is
@@ -59,6 +60,13 @@ internal static class Wave5AliveSpawnsTests
                     binding.LocationOffsetMeters == Vector3.Zero && binding.RotationOffset == default), null);
             check("wave5_alive_responses_are_selected_by_event_instead_of_tag",
                 bindings.Count == 2 && bindings.All(binding => binding.SpecName != "FixtureNonAliveSpec"), null);
+            var camera = catalog.TryGetVisuals("FixturePan").Single();
+            check("camera_effect_resolves_inherited_clip_and_loop",
+                camera.CameraAnimation is { ClipName: "FixtureSweep", Loop: true, Category: "FixtureView",
+                    MovePawnForward: true, MovePawnRight: false, MovePawnUp: true, ApplyRotationToPlayer: false }, null);
+            var ordinary = catalog.TryGetVisuals("FixtureLight").Single();
+            check("camera_effect_ignores_unrelated_settings_with_animation_name",
+                ordinary.EffectClassName == "FixtureLightEffect" && ordinary.CameraAnimation is null, null);
         }
         finally
         {
@@ -69,7 +77,7 @@ internal static class Wave5AliveSpawnsTests
     private static void WriteSyntheticPackage(string path)
     {
         string[] imports = ["Level", "Model", "SkeletalMesh", "StaticMesh", "VisualEffectSpecification",
-            "EventResponse_VisualEffectsSubsystem"];
+            "EventResponse_VisualEffectsSubsystem", "TemporaryScreenEffect", "CameraAnimationSettings"];
         var names = new Dictionary<string, int> { ["None"] = 0 };
         var exports = new List<(string Name, int Class, int Super, byte[] Payload)>();
         int Add(string name, int classRef, byte[] payload, int super = 0)
@@ -151,6 +159,28 @@ internal static class Wave5AliveSpawnsTests
             writer => ReferenceTag(writer, "SourceClass", spawn)));
         Add("FixtureIgnoredResponse", -6, Response("Death", "Alive", "FixtureNonAliveSpec",
             writer => ReferenceTag(writer, "SourceClass", source)));
+
+        int pan = Add("FixturePanSettings", 0, ClassDefaults(-8, writer =>
+        {
+            NameTag(writer, "AnimationName", "FixtureSweep");
+            NameTag(writer, "CategoryName", "FixtureView");
+            VariableTag(writer, "YAxisMotionType", PropertyKind.Byte, body => body.Write((byte)1));
+            VariableTag(writer, "RotationMotionType", PropertyKind.Byte, body => body.Write((byte)1));
+        }), -8);
+        int loop = Add("FixtureLoopSettings", 0, ClassDefaults(pan, writer =>
+            VariableTag(writer, "AnimationBehavior", PropertyKind.Byte, body => body.Write((byte)1))), pan);
+        int light = Add("FixtureLightSettings", 0, ClassDefaults(0, writer =>
+            NameTag(writer, "AnimationName", "FixtureGlow")));
+        AddScreenEffect("FixturePan", loop);
+        AddScreenEffect("FixtureLight", light);
+
+        void AddScreenEffect(string tag, int settings)
+        {
+            int effect = Add(tag + "Effect", 0, ClassDefaults(-7, writer =>
+                ReferenceTag(writer, "Settings", settings)), -7);
+            Add(tag + "Spec", -5, ObjectPayload(writer => EffectClass(writer, effect)));
+            Add(tag + "Response", -6, Response("PlayEffect", tag, tag + "Spec", _ => { }));
+        }
 
         // Write the import and export tables to memory first to finish collecting the FName table.
         byte[] importTable = Payload(writer =>
