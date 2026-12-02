@@ -7,7 +7,10 @@ namespace DeepSea.Tests;
 
 internal static class Wave7BugReportTests
 {
-    private const string PrivatePath = @"Z:\Users\SyntheticReporter\fixture.txt";
+    private const string WinProfileSegment = "Users";
+    private const string UnixHomeSegment = "home";
+    private static readonly string PrivateProfileRoot = string.Join('\\', "Z:", WinProfileSegment, "SyntheticReporter");
+    private static readonly string PrivatePath = string.Join('\\', PrivateProfileRoot, "fixture.txt");
     private const string MaterialName = "FX_tex.SurfaceTension_Shader";
     private const string RepositoryUrl = BugReportMarkdownBuilder.DefaultRepositoryUrl;
     private static readonly DateTimeOffset CaptureTime = new(2026, 2, 1, 11, 23, 45, TimeSpan.Zero);
@@ -82,12 +85,15 @@ internal static class Wave7BugReportTests
         {
             ["Duration"] = 1.25f,
             ["Tag"] = "First line\r\n" + new string('x', 240),
+            ["parentScript"] = 4037,
+            ["parentScript_Name"] = "Script126",
             ["Data"] = new[] { "BUFFER_SENTINEL" }
         };
         string summary = DiagnosticEventRingBuffer.FormatActionSummary(new WorldActionRequest(0, 1, 2, "ActionTest", args, [3, 4]));
         check("wave7_bug_report_action_summary_is_compact",
             summary.Length is > 0 and <= 140 && !summary.Contains('\r') && !summary.Contains('\n') &&
-            !summary.Contains("BUFFER_SENTINEL", StringComparison.Ordinal), summary);
+            !summary.Contains("BUFFER_SENTINEL", StringComparison.Ordinal) &&
+            !summary.Contains("parentScript", StringComparison.OrdinalIgnoreCase), summary);
     }
 
     private static void CheckPathSanitizer(Action<string, bool, string?> check)
@@ -126,21 +132,26 @@ internal static class Wave7BugReportTests
 
         string[] privatePaths =
         [
-            PrivatePath, "Z:/Users/ExampleWindows/cache.log", "/home/examplelinux/runtime.log",
-            "/Users/examplemac/replay.json", @"\\fictional-server\test-share\capture.log", @"Y:\FixtureGame\textures.tfc"
+            PrivatePath,
+            string.Join('/', "Z:", WinProfileSegment, "ExampleWindows", "cache.log"),
+            "/" + string.Join('/', UnixHomeSegment, "examplelinux", "runtime.log"),
+            "/" + string.Join('/', WinProfileSegment, "examplemac", "replay.json"),
+            @"\\fictional-server\test-share\capture.log",
+            @"Y:\FixtureGame\textures.tfc"
         ];
         string genericResult = BugReportPathSanitizer.SanitizeText(string.Join(' ', privatePaths));
         check("wave7_bug_report_sanitizer_redacts_absolute_paths",
             genericResult.Split(' ').SequenceEqual(Enumerable.Repeat("<redacted-path>", privatePaths.Length)), genericResult);
-        const string quotedPaths = """
-            "Z:\Users\Synthetic Reporter\private report.txt" '/home/synthetic reporter/private report.txt'
-            """;
+        string quotedWinPath = string.Join('\\', "Z:", WinProfileSegment, "Synthetic Reporter", "private report.txt");
+        string quotedUnixPath = "/" + string.Join('/', UnixHomeSegment, "synthetic reporter", "private report.txt");
+        string quotedPaths = $"\"{quotedWinPath}\" '{quotedUnixPath}'";
         string quotedResult = BugReportPathSanitizer.SanitizeText(quotedPaths);
         check("wave7_bug_report_sanitizer_redacts_quoted_paths_with_spaces",
             quotedResult == "\"<redacted-path>\" '<redacted-path>'", quotedResult);
 
-        string preserved = $"{MaterialName} 1-Welcome.bsm res://Scenes/Users/fixture/World.tscn user://Reports/home/fixture/report.md " +
-            RepositoryUrl + "/blob/main/Users/fixture/repro.md";
+        string preserved = $"{MaterialName} 1-Welcome.bsm res://{string.Join('/', "Scenes", WinProfileSegment, "fixture", "World.tscn")} " +
+            $"user://{string.Join('/', "Reports", UnixHomeSegment, "fixture", "report.md")} " +
+            $"{RepositoryUrl}/{string.Join('/', "blob", "main", WinProfileSegment, "fixture", "repro.md")}";
         check("wave7_bug_report_sanitizer_preserves_game_identifiers_and_uris",
             BugReportPathSanitizer.SanitizeText(preserved) == preserved, null);
 
@@ -205,7 +216,7 @@ internal static class Wave7BugReportTests
             IsSingleFolderSegment(sanitized.ReportFolderName) && sanitized.Repro.MapName == "1-Welcome.bsm" &&
             sanitized.Raycast.MaterialFullName == MaterialName &&
             !JsonSerializer.Serialize(sanitized).Contains("SyntheticReporter", StringComparison.Ordinal), null);
-        var profileFolder = BugReportPathSanitizer.SanitizeSnapshot(snapshot with { ReportFolderName = @"Z:\Users\SyntheticReporter" });
+        var profileFolder = BugReportPathSanitizer.SanitizeSnapshot(snapshot with { ReportFolderName = PrivateProfileRoot });
         check("wave7_bug_report_sanitizer_omits_profile_name_from_report_folder",
             IsSingleFolderSegment(profileFolder.ReportFolderName) &&
             !profileFolder.ReportFolderName.Contains("SyntheticReporter", StringComparison.OrdinalIgnoreCase), null);
@@ -258,6 +269,63 @@ internal static class Wave7BugReportTests
         check("wave7_bug_report_issue_url_accepts_a_repository_override",
             alternateUrl.StartsWith("https://example.test/owner/project/issues/new?", StringComparison.Ordinal), null);
 
+        string actual = fields.GetValueOrDefault("actual") ?? "";
+        check("wave7_bug_report_issue_url_includes_raycast_and_screenshot_note",
+            actual.Contains("Crosshair:", StringComparison.Ordinal) &&
+            actual.Contains(MaterialName, StringComparison.Ordinal) &&
+            actual.Contains("screenshot.png", StringComparison.Ordinal), actual);
+
+        var blankTitleFields = ReadIssueFields(BugReportMarkdownBuilder.BuildGitHubIssueUrl(snapshot with
+        {
+            UserInput = snapshot.UserInput with { Title = "   " }
+        }));
+        check("wave7_bug_report_issue_url_generates_fallback_title_when_blank",
+            blankTitleFields.GetValueOrDefault("title") == "[Bug] 1-Welcome.bsm: Visual / Lighting / Material",
+            blankTitleFields.GetValueOrDefault("title"));
+
+        var orderedLogReport = snapshot with
+        {
+            Events = new DiagnosticEventHistory(
+                [
+                    new(0.0, 1, "InitScript", 1, "ActionOldInit", "Target=InitOnlyTarget"),
+                    new(9.5, 2, "LiveScript", 2, "ActionRecentTrigger", "Target=LiveDoor"),
+                ],
+                [
+                    new(0.0, "Message", "MessageLevelStarted", "1-Welcome", "Old"),
+                    new(10.0, "Toast", "", "", "Door unlocked"),
+                ],
+                [])
+        };
+        string orderedLogs = ReadIssueFields(BugReportMarkdownBuilder.BuildGitHubIssueUrl(orderedLogReport)).GetValueOrDefault("logs") ?? "";
+        check("wave7_bug_report_issue_url_orders_newest_events_first_and_formats_toasts_cleanly",
+            orderedLogs.Contains("[10.00s] Toast: Door unlocked", StringComparison.Ordinal) &&
+            orderedLogs.IndexOf("ActionRecentTrigger", StringComparison.Ordinal) < orderedLogs.IndexOf("ActionOldInit", StringComparison.Ordinal),
+            orderedLogs);
+
+        var multiLineLogReport = snapshot with
+        {
+            Events = new DiagnosticEventHistory(
+                Enumerable.Range(0, 12).Select(i => new DiagnosticScriptActionEntry(i, 1, "FixtureScript", i, $"ActionStep{i}", $"Target=CompleteWord{i}")).ToArray(),
+                [], [])
+        };
+        string fullMultiUrl = BugReportMarkdownBuilder.BuildGitHubIssueUrl(multiLineLogReport, maxUrlLength: 10000);
+        string trimmedMultiUrl = BugReportMarkdownBuilder.BuildGitHubIssueUrl(multiLineLogReport, maxUrlLength: fullMultiUrl.Length - 80);
+        string trimmedMultiLogs = ReadIssueFields(trimmedMultiUrl).GetValueOrDefault("logs") ?? "";
+        check("wave7_bug_report_issue_url_truncates_logs_at_line_boundaries",
+            trimmedMultiUrl.Length <= fullMultiUrl.Length - 80 &&
+            trimmedMultiLogs.Contains("Target=CompleteWord11", StringComparison.Ordinal) &&
+            trimmedMultiLogs.Split('\n').Where(line => line.StartsWith('[')).All(line => line.Contains("CompleteWord", StringComparison.Ordinal)) &&
+            trimmedMultiLogs.EndsWith("See local report.md.", StringComparison.Ordinal), trimmedMultiLogs);
+
+        check("wave7_bug_report_issue_readiness_requires_title_and_comment",
+            !BugReportMarkdownBuilder.IsReadyForGitHubIssue("", "valid comment") &&
+            !BugReportMarkdownBuilder.IsReadyForGitHubIssue("ab", "valid comment") &&
+            !BugReportMarkdownBuilder.IsReadyForGitHubIssue("Valid title", "   ") &&
+            !BugReportMarkdownBuilder.IsReadyForGitHubIssue("Valid title", "1234") &&
+            BugReportMarkdownBuilder.IsReadyForGitHubIssue("Door", "Door stays locked after shock") &&
+            BugReportMarkdownBuilder.GetGitHubGameDataOption(true) == "Original (2007) with the Remastered texture overlay" &&
+            BugReportMarkdownBuilder.GetGitHubGameDataOption(false) == "Original (2007) with original textures", null);
+
         var longReport = snapshot with
         {
             UserInput = snapshot.UserInput with { Comment = new string('\u00E9', 600) },
@@ -303,7 +371,7 @@ internal static class Wave7BugReportTests
         new($"Fixture title {marker}", BugReportCategory.VisualLightingMaterial, BugReportSeverity.Major, $"Fixture observed {marker}", true),
         new($"abc123 {marker}", marker, marker, marker, marker, $"Fixture GPU {marker}", 1920, 1080, 59, 60,
             marker, true, 10, 4, marker, 12, marker, true),
-        new(@"Z:\Users\SyntheticReporter\1-Welcome.bsm", 1.25f, -2.5f, 3.75f, 4.5f, -5.25f, true, false, false,
+        new(string.Join('\\', PrivateProfileRoot, "1-Welcome.bsm"), 1.25f, -2.5f, 3.75f, 4.5f, -5.25f, true, false, false,
             0, 0, 0, marker, $"--map 1-Welcome.bsm --texture-mode remastered-overlay {marker}"),
         new(true, 3, 0, 0, 3, 0, 1, 0, marker, marker, marker, 10, marker, MaterialName, marker, marker, marker),
         new(60, 100, 50, 100, 2, 1, 10, 0, 1, marker, marker, true, true, true, marker, 4, 12, [marker]),

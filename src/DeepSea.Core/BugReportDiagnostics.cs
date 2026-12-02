@@ -81,6 +81,10 @@ public sealed class DiagnosticEventRingBuffer
         "KeyIndex", "LevelName", "MessageClass", "MoveTime", "NewValue", "Object", "Property",
         "SchemaName", "SequenceName", "SpeechEventLabel", "TargetLabel", "TriggerLabel",
     };
+    private static readonly HashSet<string> IgnoredArguments = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "parentScript", "parentScript_Name",
+    };
 
     private readonly int _scriptActionCapacity;
     private readonly int _worldMessageCapacity;
@@ -149,7 +153,9 @@ public sealed class DiagnosticEventRingBuffer
                 summary.Append(CultureInfo.InvariantCulture, $" (+{request.TargetActorRefs.Count - shownRefs})");
         }
 
-        foreach (var (key, value) in request.Args.OrderByDescending(arg => PreferredArguments.Contains(arg.Key)))
+        foreach (var (key, value) in request.Args
+                     .Where(arg => !IgnoredArguments.Contains(arg.Key))
+                     .OrderByDescending(arg => PreferredArguments.Contains(arg.Key)))
         {
             string? text = value switch
             {
@@ -568,6 +574,14 @@ public static class BugReportMarkdownBuilder
 {
     public const string DefaultRepositoryUrl = "https://github.com/FrostySL/deep-sea-runtime";
     public const int DefaultMaxIssueUrlLength = 4000;
+    public const int MinGitHubTitleLength = 3;
+    public const int MinGitHubCommentLength = 5;
+
+    public static bool IsReadyForGitHubIssue(string? title, string? comment) =>
+        (title?.Trim().Length ?? 0) >= MinGitHubTitleLength &&
+        (comment?.Trim().Length ?? 0) >= MinGitHubCommentLength;
+
+    public static string GetGitHubGameDataOption(bool remasteredOverlay) => GameData(remasteredOverlay);
 
     private static readonly JsonSerializerOptions DiagnosticsJsonOptions = new()
     {
@@ -757,12 +771,13 @@ public static class BugReportMarkdownBuilder
 
         var input = snapshot.UserInput;
         var system = snapshot.System;
-        var title = input.Title.StartsWith("[Bug] ", StringComparison.Ordinal) ? input.Title : $"[Bug] {input.Title}";
-        var observed = $"{BugReportMetadata.GetDisplayName(input.Category)} · {BugReportMetadata.GetDisplayName(input.Severity)}";
-        if (!string.IsNullOrWhiteSpace(input.Comment))
-            observed = $"{input.Comment}\n\n{observed}";
-        string logs = BuildIssueLogs(snapshot.Events);
         string gameData = GameData(system.RemasteredOverlayEnabled);
+        string rawTitle = string.IsNullOrWhiteSpace(input.Title)
+            ? $"{snapshot.Repro.MapName}: {BugReportMetadata.GetDisplayName(input.Category)}"
+            : input.Title;
+        string title = rawTitle.StartsWith("[Bug] ", StringComparison.Ordinal) ? rawTitle : $"[Bug] {rawTitle}";
+        string observed = BuildIssueObservedResult(snapshot, gameData);
+        string logs = BuildIssueLogs(snapshot.Events);
         string environment = $"{system.OsFamily}, Godot {system.GodotVersion}, {system.Renderer}, " +
             $"{system.GpuName}, driver {system.GraphicsDriver}";
         string endpoint = repositoryBaseUrl.TrimEnd('/') + "/issues/new?template=bug_report.yml";
@@ -870,20 +885,104 @@ public static class BugReportMarkdownBuilder
         return new string('`', Math.Max(minimum, longestRun + 1));
     }
 
+    private static string BuildIssueObservedResult(BugReportSnapshot snapshot, string gameData)
+    {
+        var input = snapshot.UserInput;
+        var hit = snapshot.Raycast;
+        var runtime = snapshot.Runtime;
+        var repro = snapshot.Repro;
+        var observed = new StringBuilder();
+        if (!string.IsNullOrWhiteSpace(input.Comment))
+            observed.Append(input.Comment.TrimEnd()).Append("\n\n");
+
+        observed.Append(CultureInfo.InvariantCulture,
+            $"Category: {BugReportMetadata.GetDisplayName(input.Category)} | Severity: {BugReportMetadata.GetDisplayName(input.Severity)}\n");
+        observed.Append(CultureInfo.InvariantCulture, $"Textures: {gameData}\n");
+
+        if (hit.HasHit)
+        {
+            string actor = !string.IsNullOrWhiteSpace(hit.ActorLabel) ? hit.ActorLabel : hit.NodeName;
+            string cls = !string.IsNullOrWhiteSpace(hit.ClassName) ? hit.ClassName : "Unknown";
+            string dist = BugReportFormatter.NormalizeZero(hit.DistanceMeters, 0.005f).ToString("0.##", CultureInfo.InvariantCulture);
+            observed.Append(CultureInfo.InvariantCulture, $"Crosshair: {actor} ({cls}, {dist} m)");
+            if (!string.IsNullOrWhiteSpace(hit.MeshName))
+                observed.Append(CultureInfo.InvariantCulture, $" | Mesh: {hit.MeshName}");
+            if (!string.IsNullOrWhiteSpace(hit.MaterialFullName))
+            {
+                observed.Append(CultureInfo.InvariantCulture, $" | Material: {hit.MaterialFullName}");
+                if (!string.IsNullOrWhiteSpace(hit.ShaderKind) || !string.IsNullOrWhiteSpace(hit.TextureSourceStatus))
+                    observed.Append(CultureInfo.InvariantCulture,
+                        $" ({hit.ShaderKind ?? "Unknown"}, {hit.BlendMode ?? "Unknown"}, {hit.TextureSourceStatus ?? "Unknown"})");
+            }
+            observed.Append('\n');
+        }
+        else
+        {
+            observed.Append("Crosshair: No hit\n");
+        }
+
+        string soundZone = string.IsNullOrWhiteSpace(repro.ActiveSoundZone) ? "none" : repro.ActiveSoundZone;
+        observed.Append(CultureInfo.InvariantCulture,
+            $"State: SoundZone={soundZone}, MovementLocked={(runtime.MovementLocked ? "Yes" : "No")}, InputLocked={(runtime.InputLocked ? "Yes" : "No")}, Noclip={(repro.Noclip ? "Yes" : "No")}\n\n");
+        observed.Append("Attach screenshot.png from the local report folder in the Screenshot field below before submitting.");
+        return observed.ToString();
+    }
+
     private static string BuildIssueLogs(DiagnosticEventHistory events)
     {
-        var logs = new StringBuilder();
-        foreach (var item in events.RecentScriptActions)
-            logs.Append(CultureInfo.InvariantCulture, $"[{item.TimeSeconds:F2}s] {item.ActionClass} ({item.ScriptLabel}): {item.Summary}\n");
-        foreach (var item in events.RecentWorldMessages)
-            logs.Append(CultureInfo.InvariantCulture, $"[{item.TimeSeconds:F2}s] {item.Kind} {item.MessageClass} ({item.SenderLabel}): {item.Summary}\n");
-        foreach (var item in events.UnimplementedActions)
-            logs.Append(CultureInfo.InvariantCulture, $"Unimplemented {item.ActionClass} ({item.Count} occurrences)\n");
-        return logs.Length > 0 ? logs.ToString().TrimEnd() : "No recent runtime events were captured.";
+        const int maxUnimplemented = 5;
+        const int maxMessages = 8;
+        const int maxActions = 12;
+
+        var lines = new List<string>();
+        foreach (var item in events.UnimplementedActions.Take(maxUnimplemented))
+            lines.Add(string.Create(CultureInfo.InvariantCulture, $"Unimplemented {item.ActionClass} ({item.Count} occurrences)"));
+
+        for (int i = events.RecentWorldMessages.Count - 1; i >= 0 && i >= events.RecentWorldMessages.Count - maxMessages; i--)
+        {
+            var item = events.RecentWorldMessages[i];
+            string label = !string.IsNullOrWhiteSpace(item.MessageClass)
+                ? (!string.IsNullOrWhiteSpace(item.SenderLabel) ? $"{item.MessageClass} ({item.SenderLabel})" : item.MessageClass)
+                : item.Kind;
+            string detail = string.IsNullOrWhiteSpace(item.Summary) ? string.Empty : $": {item.Summary}";
+            lines.Add(string.Create(CultureInfo.InvariantCulture, $"[{item.TimeSeconds:F2}s] {label}{detail}"));
+        }
+
+        for (int i = events.RecentScriptActions.Count - 1; i >= 0 && i >= events.RecentScriptActions.Count - maxActions; i--)
+        {
+            var item = events.RecentScriptActions[i];
+            string script = string.IsNullOrWhiteSpace(item.ScriptLabel) ? string.Empty : $" ({item.ScriptLabel})";
+            string detail = string.IsNullOrWhiteSpace(item.Summary) ? string.Empty : $": {item.Summary}";
+            lines.Add(string.Create(CultureInfo.InvariantCulture, $"[{item.TimeSeconds:F2}s] {item.ActionClass}{script}{detail}"));
+        }
+
+        return lines.Count > 0 ? string.Join('\n', lines) : "No recent runtime events were captured.";
     }
 
     private static string EscapePrefix(string value, int budget)
     {
+        if (budget <= 0 || value.Length == 0)
+            return string.Empty;
+
+        if (value.Contains('\n', StringComparison.Ordinal))
+        {
+            string[] lines = value.Split('\n');
+            var kept = new StringBuilder(budget);
+            const string encodedNewline = "%0A";
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string encodedLine = Uri.EscapeDataString(lines[i]);
+                int needed = encodedLine.Length + (kept.Length > 0 ? encodedNewline.Length : 0);
+                if (needed > budget - kept.Length)
+                    break;
+                if (kept.Length > 0)
+                    kept.Append(encodedNewline);
+                kept.Append(encodedLine);
+            }
+            if (kept.Length > 0)
+                return kept.ToString();
+        }
+
         var prefix = new StringBuilder(budget);
         Span<char> buffer = stackalloc char[2];
         foreach (Rune rune in value.EnumerateRunes())
