@@ -1,5 +1,7 @@
 using System.Numerics;
 using System.Text;
+using System.Text.Json;
+using DeepSea.Core;
 using DeepSea.Packages;
 
 namespace DeepSea.Tests;
@@ -45,6 +47,7 @@ internal static class Wave9PropImpulseTests
         check("wave9_prop_body_mass_uses_solid_volume", material.MassKg(0.5f) == 50f, null);
         check("wave9_prop_body_mass_falls_back_for_empty_geometry", material.MassKg(0f) == 12f, null);
         CheckPlacements(actor, check);
+        CheckSave(check);
     }
 
     private static void CheckPlacements(ActorPlacementMetadata template, Action<string, bool, string?> check)
@@ -163,5 +166,18 @@ internal static class Wave9PropImpulseTests
             writer.Write(index);
             writer.Write(0);
         }
+    }
+
+    private static void CheckSave(Action<string, bool, string?> check)
+    {
+        var legacy = JsonSerializer.Deserialize<PlayerSaveState>("""{"MapName":"Synthetic"}""")!;
+        var moving = new ScriptedPropSnapshot(2, new(1, 0, 3), new(0, 0.3f, 0), new(-4, 5, 6), new(3, 0, 1), false);
+        var resting = moving with { ActorRef = 7, Sleeping = true, LinearVelocity = default, AngularVelocity = default };
+        var restored = JsonSerializer.Deserialize<PlayerSaveState>(JsonSerializer.Serialize(legacy with
+        {
+            ScriptedProps = [moving, resting]
+        }));
+        check("wave9_prop_save_preserves_motion_and_sleep_state",
+            restored?.ScriptedProps?.SequenceEqual([moving, resting]) == true && legacy.ScriptedProps is null, null);
     }
 }

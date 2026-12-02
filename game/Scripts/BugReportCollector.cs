@@ -76,7 +76,7 @@ public static class BugReportCollector
         Camera3D camera = ctx.Player.Camera;
         Vector3 from = camera.GlobalPosition;
         Vector3 to = from - camera.GlobalBasis.Z.Normalized() * maxDistanceMeters;
-        using var query = PhysicsRayQueryParameters3D.Create(from, to);
+        using var query = PhysicsRayQueryParameters3D.Create(from, to, ScriptedPropSurfaces.GameRayMask);
         query.Exclude = new Godot.Collections.Array<Rid> { ctx.Player.GetRid() };
         query.CollideWithBodies = true;
         query.CollideWithAreas = false;

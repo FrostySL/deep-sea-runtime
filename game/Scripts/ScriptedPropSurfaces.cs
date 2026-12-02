@@ -1,0 +1,61 @@
+using DeepSea.Packages;
+using Godot;
+
+namespace DeepSea.Game;
+
+/// <summary>Exposes the front faces of static geometry to moving props, preserving two-sided player collision.</summary>
+internal sealed class ScriptedPropSurfaces(BsmLevelData level, Dictionary<int, List<Node3D>> actorNodes,
+    IReadOnlyDictionary<int, ConcavePolygonShape3D> shapes, Node3D runtimeRoot, Func<int, bool> isMover)
+{
+    internal const uint PropLayer = 1u << 1;
+    internal const uint PawnLayer = 1u << 2;
+    internal const uint WorldLayer = 1u << 3;
+    internal const uint GameRayMask = ~WorldLayer;
+    private readonly Dictionary<CollisionShape3D, uint> _owners = [];
+    private StaticBody3D? _world;
+
+    public void Initialize()
+    {
+        if (_world is not null) return;
+        // Operated doors and attached setpieces retain their existing moving or switchable shapes.
+        foreach (var body in runtimeRoot.FindChildren("*", "StaticBody3D", owned: false).OfType<StaticBody3D>())
+        {
+            body.CollisionLayer |= WorldLayer;
+            body.CollisionMask |= PropLayer;
+        }
+        var blocking = level.PlacementMetadata.Where(a => a.EffectiveProperties.Properties.GetBool("bBlockHavok"))
+            .Select(a => a.Actor.Index).ToHashSet();
+        var frontFaces = new Dictionary<int, ConcavePolygonShape3D>();
+        var world = new StaticBody3D { Name = "ScriptedPropWorld", CollisionLayer = WorldLayer, CollisionMask = PropLayer,
+            InputRayPickable = false };
+        var toLocal = runtimeRoot.GlobalTransform.AffineInverse();
+        foreach (var instance in level.Instances)
+        {
+            int actorRef = instance.ActorExportRef;
+            if (!blocking.Contains(actorRef) || !actorNodes.TryGetValue(actorRef, out var nodes) ||
+                nodes.OfType<StaticBody3D>().FirstOrDefault() is not { } body) continue;
+            if (isMover(actorRef) || !string.IsNullOrEmpty(instance.AttachTag) || level.PhysicalProps.ContainsKey(actorRef))
+            {
+                body.CollisionLayer |= WorldLayer;
+                body.CollisionMask |= PropLayer;
+                continue;
+            }
+            if (body.GetChildren().OfType<CollisionShape3D>().FirstOrDefault() is not { } source ||
+                !shapes.TryGetValue(instance.StaticMeshRef, out var meshShape)) continue;
+            if (!frontFaces.TryGetValue(instance.StaticMeshRef, out var shape))
+                frontFaces.Add(instance.StaticMeshRef, shape = new ConcavePolygonShape3D { Data = meshShape.Data });
+            uint owner = world.CreateShapeOwner(body);
+            world.ShapeOwnerAddShape(owner, shape);
+            world.ShapeOwnerSetTransform(owner, toLocal * source.GlobalTransform);
+            world.ShapeOwnerSetDisabled(owner, source.Disabled);
+            _owners.Add(source, owner);
+        }
+        runtimeRoot.AddChild(world);
+        _world = world;
+    }
+
+    public void SetDisabled(CollisionShape3D source, bool disabled)
+    {
+        if (_owners.TryGetValue(source, out uint owner)) _world!.ShapeOwnerSetDisabled(owner, disabled);
+    }
+}

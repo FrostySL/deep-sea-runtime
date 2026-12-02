@@ -25,6 +25,11 @@ public sealed record PlayerInventorySnapshot(
     int AudioDiariesFound,
     IReadOnlyDictionary<string, int> ItemCounts);
 
+public readonly record struct SavedPropVector(float X, float Y, float Z);
+
+public sealed record ScriptedPropSnapshot(int ActorRef, SavedPropVector Position, SavedPropVector Rotation,
+    SavedPropVector LinearVelocity, SavedPropVector AngularVelocity, bool Sleeping);
+
 public sealed record PlayerSaveState(
     string MapName,
     float PosX,
@@ -53,7 +58,8 @@ public sealed record PlayerSaveState(
     ActorStateSnapshot? ActorStateSnapshot = null,
     RadioLogAndViewTriggerSnapshot? StorySnapshot = null,
     PlayerInventorySnapshot? InventorySnapshot = null,
-    ScriptedHandSnapshot? ScriptedHandSnapshot = null);
+    ScriptedHandSnapshot? ScriptedHandSnapshot = null,
+    IReadOnlyList<ScriptedPropSnapshot>? ScriptedProps = null);
 
 /// <summary>
 /// Player combat, inventory, weapon and plasmid state driven by values from ConfigINI.IBF.

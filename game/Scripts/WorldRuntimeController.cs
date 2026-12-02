@@ -135,6 +135,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private readonly BsmLevelData _level;
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
+    private readonly ScriptedPropDynamics _propDynamics;
     private readonly Dictionary<int, ArrayMesh> _sharedStaticMeshes;
     private readonly Dictionary<int, ConcavePolygonShape3D> _sharedStaticShapes;
     private readonly Dictionary<int, ArrayMesh> _sharedSkeletalMeshes;
@@ -232,7 +233,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         PlayerState playerState,
         string originalRoot,
         Action<string> toast,
-        HandControlProfile? handProfile = null)
+        HandControlProfile? handProfile = null,
+        CharacterBody3D? player = null)
     {
         _level = level;
         _actorNodes = actorNodes;
@@ -313,6 +315,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var movers = ScriptableMoverReader.Read(level.Package, classDefaults);
         MoverController = new MoverControllerCore(movers);
         BuildMovers(movers);
+        _propDynamics = new ScriptedPropDynamics(level, actorNodes, player,
+            new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _moversByRef.ContainsKey));
 
         ScriptRuntime = LevelScriptRuntime.FromPackage(level.Package, this, level.MapName, classDefaults);
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
@@ -2332,6 +2336,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (req.ActionClass == "ActionForcePlayerMove" && choreographyHandled)
             _completedForceMoveRefs.Add(req.ActionRef);
         bool actorStateHandled = ActorStateDirector.HandleWorldAction(req);
+        _propDynamics.HandleWorldAction(req);
         bool storyHandled = StoryDirector.HandleWorldAction(req);
         bool inventoryHandled = (!storyHandled && req.ActionClass == "ActionGiveItemsToPlayer") ||
                                 req.ActionClass == "ActionRemoveItemsFromPlayer" ||
@@ -2576,9 +2581,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             SetCollisionShapesDisabledRecursive(n, d);
     }
 
-    private static void SetCollisionShapesDisabledRecursive(Node node, bool disabled)
+    private void SetCollisionShapesDisabledRecursive(Node node, bool disabled)
     {
-        if (node is CollisionShape3D cs) cs.Disabled = disabled;
+        if (node is CollisionShape3D cs)
+        {
+            cs.Disabled = disabled;
+            _propDynamics.SetSurfaceDisabled(cs, disabled);
+        }
         foreach (Node child in node.GetChildren())
             SetCollisionShapesDisabledRecursive(child, disabled);
     }
@@ -2747,7 +2756,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ActorStateDirector.CaptureSnapshot(),
         StoryDirector.CaptureSnapshot(),
         InventoryDirector.CaptureSnapshot(),
-        CutsceneDirector.CaptureHandSnapshot());
+        CutsceneDirector.CaptureHandSnapshot(),
+        _propDynamics.CaptureSnapshot());
 
     public void RestoreSave(PlayerSaveState save)
     {
@@ -2809,6 +2819,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 if (MoverController.TryGetState(actorRef, out var ms))
                     ApplyMoverPose(mv, ms);
         }
+        _propDynamics.RestoreSnapshot(save.ScriptedProps);
         if (save.ChoreographySnapshot is not null)
             ChoreographyDirector.RestoreSnapshot(save.ChoreographySnapshot);
         else

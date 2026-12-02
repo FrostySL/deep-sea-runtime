@@ -280,7 +280,7 @@ public sealed class EnemyManager
             BuildFallbackSilhouette(pivot, archetype, height);
         }
 
-        var hitBody = new StaticBody3D { Name = "Hitbox" };
+        var hitBody = new StaticBody3D { Name = "Hitbox", CollisionLayer = 1u | ScriptedPropSurfaces.PawnLayer };
         var hitCol = new CollisionShape3D
         {
             Shape = new CapsuleShape3D
@@ -430,7 +430,8 @@ public sealed class EnemyManager
             bot.AttackRange, bot.AttackHeight, bot.AirSpeed * dt));
         if (!next.IsEqualApprox(drone.Root.Position))
         {
-            using var ray = PhysicsRayQueryParameters3D.Create(drone.Root.GlobalPosition, _enemiesRoot.ToGlobal(next));
+            using var ray = PhysicsRayQueryParameters3D.Create(drone.Root.GlobalPosition, _enemiesRoot.ToGlobal(next),
+                ScriptedPropSurfaces.GameRayMask);
             ray.Exclude = _allHitRids;
             if (space.IntersectRay(ray).Count == 0) drone.Root.Position = next;
         }
@@ -759,7 +760,7 @@ public sealed class EnemyManager
             {
                 var q = PhysicsRayQueryParameters3D.Create(
                     e.Root.GlobalPosition + new Vector3(0, 1.35f, 0),
-                    playerPos + new Vector3(0, 1.25f, 0));
+                    playerPos + new Vector3(0, 1.25f, 0), ScriptedPropSurfaces.GameRayMask);
                 q.Exclude = new Godot.Collections.Array<Rid> { e.HitBody.GetRid() };
                 var hit = spaceState.IntersectRay(q);
                 if (hit.Count > 0 && hit.TryGetValue("position", out var hp))
@@ -780,7 +781,7 @@ public sealed class EnemyManager
                 {
                     var fq = PhysicsRayQueryParameters3D.Create(
                         nextPos + new Vector3(0f, 1.05f, 0f),
-                        nextPos + new Vector3(0f, -3.6f, 0f));
+                        nextPos + new Vector3(0f, -3.6f, 0f), ScriptedPropSurfaces.GameRayMask);
                     fq.Exclude = _allHitRids;
                     var fhit = spaceState.IntersectRay(fq);
                     if (fhit.Count > 0 && fhit.TryGetValue("position", out var fpos))
