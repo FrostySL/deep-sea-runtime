@@ -174,6 +174,8 @@ public static class GodotLevelBuilder
             list.Add(node);
         }
         int meshInstances = 0;
+        var pickupRefs = level.Interactables.Where(item => PickupAim.IsCollectible(item.Kind))
+            .Select(item => item.ActorExportRef).ToHashSet();
 
         foreach (var inst in level.Instances)
         {
@@ -185,13 +187,15 @@ public static class GodotLevelBuilder
 
             var xform = new Transform3D(basis, ToGodot(inst.Position));
 
-            if (inst.Visible)
+            // Scripts can reveal a hidden pickup after its animated counterpart disappears.
+            if (inst.Visible || pickupRefs.Contains(inst.ActorExportRef))
             {
                 var mi = new MeshInstance3D
                 {
                     Name = inst.ActorName,
                     Mesh = mesh,
-                    Transform = xform
+                    Transform = xform,
+                    Visible = inst.Visible
                 };
                 if (level.StaticMeshes.TryGetValue(inst.StaticMeshRef, out var md) &&
                     md.Sections.All(s => level.Materials.TryGetValue(s.MaterialRef, out var rm) &&
@@ -201,7 +205,7 @@ public static class GodotLevelBuilder
                 }
                 propsRoot.AddChild(mi);
                 RegisterNode(inst.ActorExportRef, mi);
-                meshInstances++;
+                if (inst.Visible) meshInstances++;
             }
 
             if (inst.Collidable && sharedShapes.TryGetValue(inst.StaticMeshRef, out var colShape))
