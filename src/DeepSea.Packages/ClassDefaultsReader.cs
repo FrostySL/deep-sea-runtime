@@ -34,6 +34,11 @@ public sealed class ClassDefaultsReader
         "Attachments", "AnimatedMeshAttachments", "MeshName", "AttachSocket", "TargetAttachmentBone",
         "OpenAnimationName", "CloseAnimationName", "BlockedAnimationName", "BrokenAnimationName",
         "InitialAITypes", "GlobalAITypes", "RepopulationAITypes", "OverriddenAIArchetypeNames",
+        "CameraType",
+        "FOV", "SightDistance", "DefaultPitchDegrees", "StartHackedByPlayer", "bVisionEnabled",
+        "AIBaseInspectionTimerAmount", "LensDamageMultiplierBone", "HackedSearchingSpotlightColor",
+        "NotHackedSearchingSpotlightColor", "HackedSearchingSpotlightBrightness", "NotHackedSearchingSpotlightBrightness",
+        "LightCone", "LightRadius", "LightBrightness", "LightColor", "ShadowProjectionMask",
         "Settings", "AnimationName", "AnimationBehavior", "CategoryName", "RotationMotionType",
         "XAxisMotionType", "YAxisMotionType", "ZAxisMotionType"
     };

@@ -190,6 +190,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public CutsceneDirector CutsceneDirector { get; }
     public SceneChoreographyDirector ChoreographyDirector { get; }
     public ActorStateDirector ActorStateDirector { get; }
+    public SecurityCameraRig SecurityCameras { get; }
     public RadioLogAndViewTriggerDirector StoryDirector { get; }
     public RootMotionLibrary RootMotionLibrary { get; }
     public MoverControllerCore MoverController { get; }
@@ -304,6 +305,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         BuildDoors();
         BuildInteractables();
         BuildSetpieces();
+        SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
+        ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
         BuildAliveSpawns();
         InitializeAnimatedLights();
 
@@ -2529,6 +2532,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnCameraSpotlightChanged(ActorCameraSpotlightChange ch)
     {
+        if (SecurityCameras.SetSpotlight(ch)) return;
         foreach (var n in ResolveTargetNodes(ch.Target))
         {
             if (!_cameraSpotlights.TryGetValue(n, out var spot) || !GodotObject.IsInstanceValid(spot))
@@ -2748,6 +2752,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public void RestoreSave(PlayerSaveState save)
     {
         DiagnosticsBuffer.Clear();
+        SecurityCameras.Reset();
         CutsceneDirector.ResetPlayerRestrictions();
         _playerState.RestoreFromSave(save);
         if (save.InventorySnapshot is not null)
@@ -2824,6 +2829,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     OnActorStateLightChanged(new ActorLightChange(st.Target, lt));
                 if (st.SpotlightOn is bool sp)
                     OnCameraSpotlightChanged(new ActorCameraSpotlightChange(st.Target, sp));
+                if (st.VisionOn is bool vision)
+                    SecurityCameras.SetVision(st.Target, vision);
                 if (st.Collision is { } col)
                     OnActorStateCollisionChanged(new ActorCollisionChange(st.Target, col));
             }

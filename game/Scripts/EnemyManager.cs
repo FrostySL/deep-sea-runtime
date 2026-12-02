@@ -334,6 +334,10 @@ public sealed class EnemyManager
             seed, _level, _sharedStaticMeshes, _sharedSkelMeshes, _matFactory);
     }
 
+    public IEnumerable<Node3D> SecurityCameraTargets() => _enemies
+        .Where(e => e.Root.IsVisibleInTree() && !e.Unit.IsDead && e.Unit.Archetype == EnemyArchetype.Splicer)
+        .Select(e => e.HitCollider);
+
     private IEnumerable<EnemyVisual> MatchEnemies(IReadOnlyList<int> actorRefs, string? label)
     {
         var matched = new List<EnemyVisual>();

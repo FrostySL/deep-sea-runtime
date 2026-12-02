@@ -299,7 +299,7 @@ public sealed class GodotMaterialFactory
         return false;
     }
 
-    private ImageTexture? GetTexture(int texRef, BsmLevelData level)
+    internal ImageTexture? GetTexture(int texRef, BsmLevelData level)
     {
         if (texRef <= 0) return null;
         if (_textureCache.TryGetValue(texRef, out var cached))
