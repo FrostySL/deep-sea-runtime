@@ -16,6 +16,7 @@ public sealed class EnemyManager
         public int ActorExportRef { get; }
         public string ActorName { get; }
         public string Label { get; }
+        public string PawnClassName { get; }
         public string? AttachTag { get; }
         public bool IsScriptedActor { get; }
         public Node3D Root { get; }
@@ -43,12 +44,12 @@ public sealed class EnemyManager
         public float GroundTimer { get; set; }
 
         public EnemyVisual(
-            EnemyAiUnit unit, int actorExportRef, string actorName, string label, string? attachTag, bool isScriptedActor,
+            EnemyAiUnit unit, int actorExportRef, string actorName, string label, string pawnClassName, string? attachTag, bool isScriptedActor,
             Node3D root, Node3D pivot, AnimationPlayer? animPlayer, int variantSeed,
             StaticBody3D hitBody, CollisionShape3D hitCollider, OmniLight3D shockLight, OmniLight3D? visorLight, Label3D hpLabel)
         {
             Unit = unit; ActorExportRef = actorExportRef; ActorName = actorName; Label = label;
-            AttachTag = attachTag; IsScriptedActor = isScriptedActor;
+            PawnClassName = pawnClassName; AttachTag = attachTag; IsScriptedActor = isScriptedActor;
             Root = root; ModelPivot = pivot;
             AnimPlayer = animPlayer; VariantSeed = variantSeed;
             HitBody = hitBody; HitCollider = hitCollider; ShockLight = shockLight; VisorLight = visorLight; HpLabel = hpLabel;
@@ -80,6 +81,7 @@ public sealed class EnemyManager
 
     public event Action<ActiveSequenceActor>? SequenceCompleted;
     public event Action<string, string?>? MovementGoalReached;
+    public event Action<string, int, string, string>? EnemyDied;
 
     public EnemyManager(
         BsmLevelData level,
@@ -140,7 +142,7 @@ public sealed class EnemyManager
             string id = $"{sp.Label}_{sp.ActorExportRef}";
             int spawnSeed = idx++;
             CreateEnemyVisual(
-                id, sp.ActorExportRef, sp.ActorName, sp.Label, sp.AttachTag,
+                id, sp.ActorExportRef, sp.ActorName, sp.Label, sp.ClassName, sp.AttachTag,
                 sp.IsScriptedActor, sp.InitiallyHidden, archetype,
                 sp.Position, sp.YawRadians, sp.MeshPackageName, sp.SkeletalMeshRef, sp.Attachments,
                 spawnSeed, level, sharedStaticMeshes, sharedSkelMeshes, matFactory);
@@ -152,6 +154,7 @@ public sealed class EnemyManager
         int actorExportRef,
         string actorName,
         string label,
+        string pawnClassName,
         string? attachTag,
         bool isScriptedActor,
         bool initiallyHidden,
@@ -305,7 +308,7 @@ public sealed class EnemyManager
         root.AddChild(hpLabel);
 
         _enemiesRoot.AddChild(root);
-        var vis = new EnemyVisual(unit, actorExportRef, actorName, label, attachTag, isScriptedActor,
+        var vis = new EnemyVisual(unit, actorExportRef, actorName, label, pawnClassName, attachTag, isScriptedActor,
             root, pivot, animPlayer, variantSeed, hitBody, hitCol, shockLight, visorLight, hpLabel);
         unit.MovementGoalReached += (_, goalName) => MovementGoalReached?.Invoke(vis.Label, goalName);
         _enemies.Add(vis);
@@ -324,7 +327,7 @@ public sealed class EnemyManager
         int seed = 500 + (++_dynamicSpawnCounter);
         var posNum = new System.Numerics.Vector3(position.X, position.Y, position.Z);
         CreateEnemyVisual(
-            id, -(int)(1000 + req.SpawnId), label, label, attachTag: null,
+            id, -(int)(1000 + req.SpawnId), label, label, req.AiTypeName, attachTag: null,
             isScriptedActor: false, initiallyHidden: false, req.Archetype,
             posNum, yawRadians, req.AiTypeName, skeletalMeshRef: 0, Array.Empty<ActorAttachment>(),
             seed, _level, _sharedStaticMeshes, _sharedSkelMeshes, _matFactory);
@@ -765,6 +768,7 @@ public sealed class EnemyManager
 
         if (killed)
         {
+            target.HitCollider.Disabled = true;
             if (target.Unit.Archetype == EnemyArchetype.Splicer)
                 _audio.PlaySplicerVoice("death");
             else
@@ -772,6 +776,7 @@ public sealed class EnemyManager
 
             string bonusTag = bonus ? " — ONE-TWO PUNCH (4x)!" : "";
             _toast($"Defeated {target.Unit.Archetype} ({applied:F0} dmg{bonusTag}) — [E] to loot");
+            EnemyDied?.Invoke(target.Label, target.ActorExportRef, target.PawnClassName, "Player");
         }
         else if (isShock)
         {
@@ -806,6 +811,22 @@ public sealed class EnemyManager
         return true;
     }
 
+    public bool TryGetActiveEnemyPosition(string label, out Vector3 position)
+    {
+        foreach (var e in _enemies)
+        {
+            if (!e.Root.Visible || e.Unit.IsDead) continue;
+            if (e.Label.Equals(label, StringComparison.OrdinalIgnoreCase) ||
+                e.ActorName.Equals(label, StringComparison.OrdinalIgnoreCase))
+            {
+                position = e.Root.GlobalPosition + new Vector3(0f, 0.95f, 0f);
+                return true;
+            }
+        }
+        position = Vector3.Zero;
+        return false;
+    }
+
     public List<string> GetDefeatedIds() =>
         _enemies.Where(e => e.Unit.IsDead).Select(e => e.Unit.Id).ToList();
 
@@ -817,6 +838,7 @@ public sealed class EnemyManager
             if (_byId.TryGetValue(id, out var vis))
             {
                 vis.Unit.ForceDead();
+                vis.HitCollider.Disabled = true;
                 vis.DeathClipPlayed = true;
                 if (!vis.HasSkeletalAnimations)
                     vis.ModelPivot.RotationDegrees = new Vector3(88f, 0f, 0f);

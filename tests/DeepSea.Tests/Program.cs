@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using DeepSea.Core;
 using DeepSea.Packages;
 
@@ -215,6 +217,11 @@ internal static class Program
         Wave5ActorStateTests.RunUnit(Check);
         Wave5EncounterTimelineTests.RunUnit(Check);
         Wave5RadioLogsAndTriggersTests.RunUnit(Check);
+        Wave6InventoryTests.RunUnit(Check);
+        Wave6ProgressionTimelineTests.RunUnit(Check);
+        Wave6PlaytestRunnerTests.RunUnit(Check);
+        Wave6PackageMetadataTests.RunUnit(Check);
+        CheckWave6SaveRoundtrip(Check);
         if (data is not null)
         {
             Console.WriteLine("Running Original campaign checks. Remastered texture overlay " +
@@ -234,10 +241,36 @@ internal static class Program
             Wave5ActorStateTests.RunGameData(data.OriginalRoot, Check);
             Wave5EncounterTimelineTests.RunGameData(data.OriginalRoot, Check);
             Wave5RadioLogsAndTriggersTests.RunGameData(data.OriginalRoot, Check);
+            Wave6ProgressionTimelineTests.RunGameData(data.OriginalRoot, Check);
+            Wave6PackageMetadataTests.RunGameData(data.OriginalRoot, Check);
         }
 
         Console.WriteLine($"Result: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
+    }
+
+    private static void CheckWave6SaveRoundtrip(Action<string, bool, string?> check)
+    {
+        var inventory = new PlayerInventorySnapshot(true, false, true, ["ShockGame.ElectricBolt"],
+            "ShockGame.ElectricBolt", nameof(ActiveHandMode.Plasmid), 2,
+            new Dictionary<string, int> { ["Fixture.Key"] = 1 });
+        var hands = new ScriptedHandSnapshot(true,
+            new ScriptedHandAttachment("Fixture.Attachment", "FixtureBone", -7, "FixtureAttachmentClip"),
+            "FixtureHandClip");
+        var save = new PlayerSaveState("FixtureMap", 1, 2, 3, 0, 0, 75, 50, 1, 2, 3, 4, 0, 0,
+            nameof(ActiveWeaponKind.Wrench), [], [], [], [], null, null,
+            InventorySnapshot: inventory, ScriptedHandSnapshot: hands);
+        var json = JsonSerializer.SerializeToNode(save)!.AsObject();
+        var restored = json.Deserialize<PlayerSaveState>();
+        check("wave6_player_save_roundtrips_both_snapshots",
+            restored?.InventorySnapshot is not null && restored.ScriptedHandSnapshot == hands &&
+            JsonNode.DeepEquals(json, JsonSerializer.SerializeToNode(restored)), null);
+
+        json.Remove(nameof(PlayerSaveState.InventorySnapshot));
+        json.Remove(nameof(PlayerSaveState.ScriptedHandSnapshot));
+        var legacy = json.Deserialize<PlayerSaveState>();
+        check("wave6_legacy_player_save_defaults_both_snapshots_to_null",
+            legacy is { MapName: "FixtureMap", Health: 75, InventorySnapshot: null, ScriptedHandSnapshot: null }, null);
     }
 }
 

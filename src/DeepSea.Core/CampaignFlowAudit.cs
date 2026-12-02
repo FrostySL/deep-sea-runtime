@@ -178,6 +178,12 @@ public sealed record TimelineSimulationReport(
     public IReadOnlyList<TimelineActorVisibilityChange> HiddenOrShownActors { get; init; } = [];
     public IReadOnlyList<string> DestroyedActors { get; init; } = [];
     public IReadOnlyList<CameraSpotlightChange> CameraSpotlights { get; init; } = [];
+    public IReadOnlyList<string> AppliedHandAttachments { get; init; } = [];
+    public IReadOnlyList<string> ForcedPlayerMoves { get; init; } = [];
+    public IReadOnlyList<string> GivenItems { get; init; } = [];
+    public IReadOnlyList<string> RemovedItems { get; init; } = [];
+    public IReadOnlyList<string> ConsoleCommands { get; init; } = [];
+    public bool FinalLetterboxed { get; init; }
 }
 
 /// <summary>Runs a fresh, headless level timeline with simulated time and optional world messages.</summary>
@@ -262,15 +268,24 @@ public sealed class LevelTimelineSimulator(
         private readonly List<TimelineActorVisibilityChange> _visibilityChanges = [];
         private readonly List<string> _destroyedActors = [];
         private readonly List<CameraSpotlightChange> _cameraSpotlights = [];
+        private readonly List<string> _handAttachments = [];
+        private readonly List<string> _forcedPlayerMoves = [];
+        private readonly List<string> _givenItems = [];
+        private readonly List<string> _removedItems = [];
+        private readonly List<string> _consoleCommands = [];
+        private readonly Dictionary<string, int> _inventory = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<int>> _actors = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, string> _labels = [];
         private readonly Dictionary<int, string> _scripts;
+        private readonly UnrealPackage? _package;
         private readonly MoverControllerCore _movers;
         private readonly CutsceneDirector _cutscenes = new();
+        private readonly SceneChoreographyDirector _choreography = new();
         private readonly WorldEffectsDirector _worldEffects;
         private readonly List<long> _startedSequences = [];
         private readonly Dictionary<(int ScriptRef, int ActionRef), WatchedSequence> _sequenceWaits = [];
         private WorldActionRequest? _startedEffect;
+        private WorldActionRequest? _completedImmediateAction;
         private double _worldTime;
         private bool _movementDisabled;
         private int _dispatched;
@@ -283,6 +298,7 @@ public sealed class LevelTimelineSimulator(
             UnrealPackage? package, ClassDefaultsReader? classDefaults)
         {
             Runtime = LevelScriptRuntime.FromGraph(graph, this, mapName, package, classDefaults);
+            _package = package;
             _scripts = graph.Scripts.ToDictionary(script => script.ExportRef, script => script.Label);
             foreach (var (label, actors) in actorsByLabel)
             {
@@ -305,6 +321,10 @@ public sealed class LevelTimelineSimulator(
                 if (sequence.ClipName.Length > 0)
                     _animations.Add($"{ActorLabel(sequence.ActorLabel, sequence.ActorRef)} -> {sequence.ClipName}");
             };
+            _cutscenes.HandAttachmentApplied += attachment =>
+                _handAttachments.Add(attachment.AttachmentClassName);
+            _choreography.ForcedPlayerMoveRequested += move =>
+                _forcedPlayerMoves.Add(move.MarkerBoneName is { } bone ? $"{move.MarkerLabel} ({bone})" : move.MarkerLabel);
             _worldEffects = new WorldEffectsDirector(effects);
             _worldEffects.VisualEffectStarted += effect =>
                 RecordEffect(ActorLabel(effect.ActorLabel, effect.ActorRef), effect.Tag);
@@ -318,6 +338,9 @@ public sealed class LevelTimelineSimulator(
         public IReadOnlyList<int> ResolveActorsByLabel(string label) =>
             _actors.TryGetValue(label, out var refs) ? refs : [];
 
+        public int GetPlayerInventoryCount(string itemClass) =>
+            (int)Math.Min(int.MaxValue, InventoryKeys(itemClass).Sum(key => (long)_inventory.GetValueOrDefault(key)));
+
         public void OnWorldAction(WorldActionRequest request)
         {
             AdvanceWorld(request.TimeSeconds);
@@ -328,13 +351,24 @@ public sealed class LevelTimelineSimulator(
                 ActionRef = request.ActionRef
             });
 
+            var args = request.Args;
+            bool waitForHandClip = request.ActionClass == "ActionPlayScriptedHandAnimation" &&
+                ScriptActionArgs.Boolean(args.GetValueOrDefault("WaitForAnimationToFinish")) == true;
+            bool waitForActorClip = request.ActionClass == "ActionPlayAnimation" &&
+                ScriptActionArgs.Boolean(args.GetValueOrDefault("bWaitForCompletion")) == true;
+            var cutsceneRequest = request;
+            if (waitForHandClip && double.IsNaN(ScriptActionArgs.Number(args, double.NaN,
+                "Duration", "DurationSeconds", "FadeTime", "Seconds")))
+            {
+                var timedArgs = new Dictionary<string, object?>(args, StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Duration"] = 2f
+                };
+                cutsceneRequest = request with { Args = timedArgs };
+            }
             _startedSequences.Clear();
-            _cutscenes.HandleWorldAction(request);
-            if (_startedSequences.Count > 0 &&
-                (request.ActionClass == "ActionPlayAnimation" &&
-                    ScriptActionArgs.Boolean(request.Args.GetValueOrDefault("bWaitForCompletion")) == true ||
-                 request.ActionClass == "ActionPlayScriptedHandAnimation" &&
-                    ScriptActionArgs.Boolean(request.Args.GetValueOrDefault("WaitForAnimationToFinish")) == true))
+            _cutscenes.HandleWorldAction(cutsceneRequest);
+            if (_startedSequences.Count > 0 && (waitForActorClip || waitForHandClip))
                 _sequenceWaits[(request.ScriptRef, request.ActionRef)] = new(request, _startedSequences.ToArray());
 
             bool effectHandled = _worldEffects.HandleWorldAction(request);
@@ -344,7 +378,6 @@ public sealed class LevelTimelineSimulator(
             if (_movers.HandleWorldAction(request))
                 ObserveMoverCommands();
 
-            var args = request.Args;
             switch (request.ActionClass)
             {
                 case "ActionDisablePlayerMovement":
@@ -386,6 +419,31 @@ public sealed class LevelTimelineSimulator(
                     if (target is not null && destination is not null)
                         _goals.Add($"{target} -> {destination}");
                     break;
+                case "ActionForcePlayerMove":
+                    if (_choreography.HandleWorldAction(request))
+                        _completedImmediateAction = request;
+                    break;
+                case "ActionWaitUntilActorHasLanded":
+                    _completedImmediateAction = request;
+                    break;
+                case "ActionGiveItemsToPlayer":
+                    if (ReadInventoryClass(args, "ItemClass") is { } given)
+                    {
+                        _givenItems.Add(given);
+                        AddInventory(given, ReadInventoryAmount(args));
+                    }
+                    break;
+                case "ActionRemoveItemsFromPlayer":
+                    if (ReadInventoryClass(args, "ItemClass") is { } removed)
+                    {
+                        _removedItems.Add(removed);
+                        RemoveInventory(removed, ReadInventoryAmount(args));
+                    }
+                    break;
+                case "ActionRunConsoleCommand":
+                    if (ScriptActionArgs.Text(args, "Command", "ConsoleCommand", "CommandString") is { } command)
+                        _consoleCommands.Add(command.Trim());
+                    break;
             }
         }
 
@@ -394,6 +452,10 @@ public sealed class LevelTimelineSimulator(
             AdvanceWorld(Runtime.TimeSeconds);
             if (request.ActionClass == "ActionPlayEffectAndWaitForStart")
                 return ReferenceEquals(_startedEffect, request);
+            if (request.ActionClass == "ActionCinematicFadeView")
+                return _cutscenes.IsWorldActionComplete(request);
+            if (request.ActionClass is "ActionForcePlayerMove" or "ActionWaitUntilActorHasLanded")
+                return ReferenceEquals(_completedImmediateAction, request);
             if (request.ActionClass == "ActionStopScriptedHandAnimationSequence")
                 return !_cutscenes.ActiveSequenceActors.Any(sequence => sequence.IsFirstPersonHands);
             if (request.ActionClass is not ("ActionPlayAnimation" or "ActionPlayScriptedHandAnimation"))
@@ -481,7 +543,69 @@ public sealed class LevelTimelineSimulator(
             string details = message.Fields is null ? "" : Summarize(message.Fields);
             _entries.Add(new TimelineEntry(runtime.TimeSeconds, message.MessageClass,
                 details.Length > 0 ? $"{message.SenderLabel} {details}" : message.SenderLabel));
+            if (message.MessageClass.Equals("MessageReceivedInventory", StringComparison.OrdinalIgnoreCase) &&
+                message.Fields is { } fields &&
+                (ReadInventoryClass(fields, "ActualClass") ?? ReadInventoryClass(fields, "ItemClass")) is { } item)
+                AddInventory(item, ReadInventoryAmount(fields));
             runtime.PublishMessage(message.MessageClass, message.SenderLabel, source, message.Fields);
+        }
+
+        private string? ReadInventoryClass(IReadOnlyDictionary<string, object?> args, string key)
+        {
+            if (ScriptActionArgs.Text(args, key, key + "_Name") is { } name)
+                return name;
+
+            var reference = (args.GetValueOrDefault(key + "Ref") ?? args.GetValueOrDefault(key)) switch
+            {
+                PackageObjectReference value => value,
+                int index when _package is not null => new PackageObjectReference(_package, index),
+                _ => default
+            };
+            return reference.Index != 0 && reference.Package.GetFullName(reference.Index) is { Length: > 0 } fullName
+                ? fullName : null;
+        }
+
+        private static int ReadInventoryAmount(IReadOnlyDictionary<string, object?> args) =>
+            (int)Math.Clamp(ScriptActionArgs.Number(args, 1, "StackSize", "Amount", "Quantity", "Count",
+                "ItemCount", "NumItems", "NumberOfItems"), 0, int.MaxValue);
+
+        private void AddInventory(string itemClass, int amount)
+        {
+            if (amount > 0)
+                _inventory[itemClass] = (int)Math.Min(int.MaxValue, (long)_inventory.GetValueOrDefault(itemClass) + amount);
+        }
+
+        private void RemoveInventory(string itemClass, int amount)
+        {
+            foreach (string key in InventoryKeys(itemClass).ToArray())
+            {
+                if (amount == 0) break;
+                int count = _inventory.GetValueOrDefault(key);
+                int removed = Math.Min(amount, count);
+                if (removed == count)
+                    _inventory.Remove(key);
+                else
+                    _inventory[key] = count - removed;
+                amount -= removed;
+            }
+        }
+
+        private IEnumerable<string> InventoryKeys(string itemClass)
+        {
+            yield return itemClass;
+            int separator = itemClass.LastIndexOf('.');
+            if (separator >= 0)
+            {
+                yield return itemClass[(separator + 1)..];
+                yield break;
+            }
+
+            foreach (string key in _inventory.Keys)
+            {
+                separator = key.LastIndexOf('.');
+                if (separator >= 0 && key.AsSpan(separator + 1).Equals(itemClass, StringComparison.OrdinalIgnoreCase))
+                    yield return key;
+            }
         }
 
         public TimelineSimulationReport CreateReport() => new(
@@ -493,7 +617,13 @@ public sealed class LevelTimelineSimulator(
         {
             HiddenOrShownActors = _visibilityChanges.ToArray(),
             DestroyedActors = _destroyedActors.ToArray(),
-            CameraSpotlights = _cameraSpotlights.ToArray()
+            CameraSpotlights = _cameraSpotlights.ToArray(),
+            AppliedHandAttachments = _handAttachments.ToArray(),
+            ForcedPlayerMoves = _forcedPlayerMoves.ToArray(),
+            GivenItems = _givenItems.ToArray(),
+            RemovedItems = _removedItems.ToArray(),
+            ConsoleCommands = _consoleCommands.ToArray(),
+            FinalLetterboxed = _cutscenes.IsLetterboxed
         };
 
         private string DescribeMover(LevelMover mover)

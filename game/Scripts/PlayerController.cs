@@ -30,6 +30,10 @@ public partial class PlayerController : CharacterBody3D
     private float _stepAccum;
     private Vector3 _shakeOffset;
     private float _shakeRoll;
+    private bool _hasScriptedMove;
+    private Vector3 _scriptedWorldHorizontalDir;
+    private bool _scriptedJump;
+    private bool _scriptedCrouch;
     private const float MouseSensitivity = 0.0022f;
 
     public override void _Ready()
@@ -71,6 +75,32 @@ public partial class PlayerController : CharacterBody3D
         _yaw = yawRadians;
         _pitch = Math.Clamp(pitchRadians, -1.48f, 1.48f);
         ApplyLook();
+    }
+
+    public void SetLookAngles(float yawRadians, float pitchRadians)
+    {
+        if (!float.IsFinite(yawRadians) || !float.IsFinite(pitchRadians)) return;
+        _yaw = yawRadians;
+        _pitch = Math.Clamp(pitchRadians, -1.48f, 1.48f);
+        ApplyLook();
+    }
+
+    public void SetScriptedMoveInput(Vector3 worldHorizontalDir, bool jump, bool crouch)
+    {
+        var horiz = new Vector3(worldHorizontalDir.X, 0f, worldHorizontalDir.Z);
+        float lenSq = horiz.LengthSquared();
+        _scriptedWorldHorizontalDir = lenSq > 1e-6f ? horiz / MathF.Sqrt(lenSq) : Vector3.Zero;
+        _scriptedJump = jump;
+        _scriptedCrouch = crouch;
+        _hasScriptedMove = lenSq > 1e-6f || jump || crouch;
+    }
+
+    public void ClearScriptedMoveInput()
+    {
+        _hasScriptedMove = false;
+        _scriptedWorldHorizontalDir = Vector3.Zero;
+        _scriptedJump = false;
+        _scriptedCrouch = false;
     }
 
     public void ApplyMoverCarry(Vector3 delta)
@@ -151,19 +181,22 @@ public partial class PlayerController : CharacterBody3D
         }
 
         _collider.Disabled = false;
-        bool wantCrouch = Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.C);
+        bool wantCrouch = _hasScriptedMove ? _scriptedCrouch : (Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.C));
         UpdateCrouch(wantCrouch);
 
         float moveSpeed = _crouching ? Profile.CrouchSpeedMetersPerSec : Profile.WalkSpeedMetersPerSec;
 
-        Vector3 wishDir = (Basis * new Vector3(moveInput.X, 0f, moveInput.Y)).Normalized();
+        Vector3 wishDir = _hasScriptedMove
+            ? _scriptedWorldHorizontalDir
+            : (Basis * new Vector3(moveInput.X, 0f, moveInput.Y)).Normalized();
+        bool wantJump = _hasScriptedMove ? _scriptedJump : Input.IsKeyPressed(Key.Space);
         Vector3 vel = Velocity;
 
         if (IsOnFloor())
         {
             vel.X = wishDir.X * moveSpeed;
             vel.Z = wishDir.Z * moveSpeed;
-            if (Input.IsKeyPressed(Key.Space) && !_crouching)
+            if (wantJump && !_crouching)
                 vel.Y = Profile.JumpSpeedMetersPerSec;
         }
         else
@@ -173,8 +206,14 @@ public partial class PlayerController : CharacterBody3D
             vel.Y -= Profile.GravityMetersPerSecSq * dt;
         }
 
+        bool wasOnFloor = IsOnFloor();
+        Vector3 prevPos = GlobalPosition;
+
         Velocity = vel;
         MoveAndSlide();
+
+        if (wasOnFloor && !wantJump && wishDir.LengthSquared() > 1e-4f)
+            TryStepUp(prevPos, wishDir, moveSpeed, dt);
 
         LastFloorRid = null;
         int colCount = GetSlideCollisionCount();
@@ -204,6 +243,67 @@ public partial class PlayerController : CharacterBody3D
         }
 
         ViewModel.UpdateRig(dt, IsMoving);
+    }
+
+    private void TryStepUp(Vector3 startPos, Vector3 wishDir, float moveSpeed, float dt)
+    {
+        float desiredDist = moveSpeed * dt;
+        if (desiredDist < 1e-4f) return;
+
+        Vector3 actualDelta = GlobalPosition - startPos;
+        float actualHoriz = new Vector2(actualDelta.X, actualDelta.Z).Length();
+        if (actualHoriz >= desiredDist * 0.85f) return;
+
+        bool hitWall = false;
+        int slideCount = GetSlideCollisionCount();
+        for (int i = 0; i < slideCount; i++)
+        {
+            if (GetSlideCollision(i).GetNormal().Y < 0.65f)
+            {
+                hitWall = true;
+                break;
+            }
+        }
+        if (!hitWall) return;
+
+        float maxStep = Profile.MaxStepHeightMeters;
+        var startXform = GlobalTransform;
+        startXform.Origin = startPos;
+
+        // 1) Sweep upward up to MaxStepHeightMeters without clipping ceilings.
+        var upCol = new KinematicCollision3D();
+        bool hitCeil = TestMove(startXform, new Vector3(0f, maxStep, 0f), upCol);
+        float maxUp = hitCeil ? upCol.GetTravel().Y : maxStep;
+        if (maxUp < 0.05f) return;
+
+        // 2) Probe forward across the step lip (at least 0.16m so narrow stair treads clear cleanly).
+        var liftedXform = startXform;
+        liftedXform.Origin = startPos + new Vector3(0f, maxUp, 0f);
+        float probeDist = MathF.Max(desiredDist, 0.16f);
+        Vector3 probeMotion = new Vector3(wishDir.X * probeDist, 0f, wishDir.Z * probeDist);
+        var fwdCol = new KinematicCollision3D();
+        bool hitAhead = TestMove(liftedXform, probeMotion, fwdCol);
+        Vector3 fwdTravel = hitAhead ? fwdCol.GetTravel() : probeMotion;
+        float fwdLen = new Vector2(fwdTravel.X, fwdTravel.Z).Length();
+        if (fwdLen <= actualHoriz + 0.015f) return;
+
+        // Clamp applied forward step to this tick's actual movement budget so stairs never boost speed.
+        float applyDist = MathF.Min(fwdLen, desiredDist);
+        Vector3 applyHoriz = new Vector3(wishDir.X * applyDist, 0f, wishDir.Z * applyDist);
+
+        // 3) Sweep back down to verify a walkable surface within MaxStepHeightMeters.
+        var downStart = liftedXform;
+        downStart.Origin = startPos + new Vector3(fwdTravel.X, maxUp, fwdTravel.Z);
+        var downCol = new KinematicCollision3D();
+        if (!TestMove(downStart, new Vector3(0f, -(maxUp + 0.06f), 0f), downCol)) return;
+        if (downCol.GetNormal().Y < MathF.Cos(FloorMaxAngle)) return;
+
+        float stepY = maxUp + downCol.GetTravel().Y;
+        if (stepY <= 0.01f || stepY > maxStep + 0.02f) return;
+
+        GlobalPosition = startPos + new Vector3(applyHoriz.X, stepY + 0.005f, applyHoriz.Z);
+        Velocity = new Vector3(wishDir.X * moveSpeed, 0f, wishDir.Z * moveSpeed);
+        ApplyFloorSnap();
     }
 
     private void UpdateCrouch(bool wantCrouch)

@@ -112,6 +112,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
+    private sealed class DestructibleState
+    {
+        public LevelDestructible Data { get; }
+        public bool Destroyed { get; set; }
+        public bool Notified { get; set; }
+        public DestructibleState(LevelDestructible data) => Data = data;
+    }
+
     private readonly BsmLevelData _level;
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
     private readonly Dictionary<int, ArrayMesh> _sharedStaticMeshes;
@@ -128,6 +136,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<string, DoorState> _doorsByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<DoorState> _doors = new();
     private readonly List<PickupState> _interactables = new();
+    private readonly List<DestructibleState> _destructibles = new();
+    private readonly HashSet<int> _completedForceMoveRefs = new();
     private readonly Dictionary<int, MoverVisual> _moversByRef = new();
     private readonly Dictionary<Rid, int> _moverRefByBodyRid = new();
     private readonly List<SetpieceRigState> _setpieces = new();
@@ -155,8 +165,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private float _bobTime;
     private float _activeRadioLogRemaining;
     private Vector3 _lastPlayerPos;
+    private bool _playerOnFloor = true;
 
     public LevelScriptRuntime ScriptRuntime { get; }
+    public PlayerInventoryDirector InventoryDirector { get; }
     public CutsceneDirector CutsceneDirector { get; }
     public SceneChoreographyDirector ChoreographyDirector { get; }
     public ActorStateDirector ActorStateDirector { get; }
@@ -186,6 +198,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public event Action<IReadOnlyList<int>, string?, bool>? ActorVisibilityChanged;
     public event Action<string, Vector3>? MoverTagMoved;
     public event Action<ForcedPlayerMoveRequest>? ForcedPlayerMoveRequested;
+    public event Action<WorldActionRequest>? WorldActionDispatched;
 
     public WorldRuntimeController(
         BsmLevelData level,
@@ -199,7 +212,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         AudioManager audio,
         PlayerState playerState,
         string originalRoot,
-        Action<string> toast)
+        Action<string> toast,
+        HandControlProfile? handProfile = null)
     {
         _level = level;
         _actorNodes = actorNodes;
@@ -211,6 +225,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _audio = audio;
         _playerState = playerState;
         _toast = toast;
+
+        InventoryDirector = new PlayerInventoryDirector(playerState, handProfile);
+        InventoryDirector.InventoryReceived += OnInventoryReceived;
+
+        foreach (var d in level.Destructibles)
+            _destructibles.Add(new DestructibleState(d));
 
         var classDefaults = BsmLevelLoader.CreateClassDefaultsReader(originalRoot);
 
@@ -1495,10 +1515,27 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             bool isShockable = hasMeta && meta!.IsShockable;
             bool initiallyHidden = hasMeta && !meta!.Visible;
 
+            Vector3 anchorPos = ToGodot(item.Position) + (hasOriginalMesh ? Vector3.Zero : new Vector3(0f, 0.15f, 0f));
+            if (hasOriginalMesh && _actorNodes.TryGetValue(item.ActorExportRef, out var origNodes))
+            {
+                foreach (var n in origNodes)
+                {
+                    if (n is MeshInstance3D mi && mi.Mesh is not null)
+                    {
+                        var aabb = mi.Mesh.GetAabb();
+                        if (aabb.Size.LengthSquared() > 1e-6f)
+                        {
+                            anchorPos = mi.GlobalTransform * aabb.GetCenter();
+                            break;
+                        }
+                    }
+                }
+            }
+
             var root = new Node3D
             {
                 Name = $"Inter_{item.Label}",
-                Position = ToGodot(item.Position) + (hasOriginalMesh ? Vector3.Zero : new Vector3(0f, 0.15f, 0f)),
+                Position = anchorPos,
                 Rotation = new Vector3(0f, item.YawRadians, 0f),
                 Visible = !initiallyHidden
             };
@@ -1506,15 +1543,17 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (hasOriginalMesh)
             {
                 // Original BioShock 3D mesh (e.g. Gen_Decor.switchbox, LightSwitch, MedHypo) is already rendered!
-                // Add only a subtle electric spark / warm beacon light so shockable controls & diaries stand out cleanly.
-                if (isShockable || item.Kind == InteractableKind.AudioDiary)
+                // Add only a subtle electric spark / warm beacon light so shockable controls, diaries, weapons & plasmids stand out cleanly.
+                if (isShockable || item.Kind is InteractableKind.AudioDiary or InteractableKind.Weapon or InteractableKind.Plasmid)
                 {
-                    Color glowCol = isShockable ? new Color(0.32f, 0.86f, 1.0f) : new Color(1.0f, 0.80f, 0.28f);
+                    Color glowCol = isShockable || item.Kind == InteractableKind.Plasmid
+                        ? new Color(0.32f, 0.86f, 1.0f)
+                        : new Color(1.0f, 0.80f, 0.28f);
                     root.AddChild(new OmniLight3D
                     {
                         Position = new Vector3(0f, 0.18f, 0f),
                         LightColor = glowCol,
-                        LightEnergy = isShockable ? 1.4f : 0.75f,
+                        LightEnergy = isShockable || item.Kind == InteractableKind.Plasmid ? 1.4f : 0.85f,
                         OmniRange = 2.6f
                     });
                 }
@@ -1527,6 +1566,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     InteractableKind.MedKit => (new Color(0.95f, 0.22f, 0.22f), new Vector3(0.24f, 0.14f, 0.16f)),
                     InteractableKind.EveHypo => (new Color(0.22f, 0.72f, 1.0f), new Vector3(0.12f, 0.24f, 0.12f)),
                     InteractableKind.Adam => (new Color(1.0f, 0.15f, 0.42f), new Vector3(0.14f, 0.24f, 0.14f)),
+                    InteractableKind.Weapon => (new Color(0.95f, 0.72f, 0.26f), new Vector3(0.32f, 0.14f, 0.16f)),
+                    InteractableKind.Plasmid => (new Color(0.26f, 0.85f, 1.0f), new Vector3(0.18f, 0.28f, 0.18f)),
+                    InteractableKind.KeyOrQuestItem => (new Color(1.0f, 0.86f, 0.36f), new Vector3(0.22f, 0.14f, 0.16f)),
                     InteractableKind.Switch => (isShockable ? new Color(0.32f, 0.86f, 1.0f) : new Color(0.88f, 0.72f, 0.28f), new Vector3(0.22f, 0.30f, 0.12f)),
                     InteractableKind.VendingOrStation => (new Color(0.25f, 0.92f, 0.62f), new Vector3(0.65f, 1.35f, 0.45f)),
                     _ => (new Color(0.82f, 0.66f, 0.36f), new Vector3(0.18f, 0.16f, 0.18f))
@@ -1559,9 +1601,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Vector3 camPos,
         Vector3 camForward,
         Action<Vector3>? carryPlayer = null,
-        Rid? playerFloorRid = null)
+        Rid? playerFloorRid = null,
+        bool playerOnFloor = true)
     {
         _lastPlayerPos = playerPos;
+        _playerOnFloor = playerOnFloor;
         _bobTime += dt;
         ScriptRuntime.Advance(dt);
         CutsceneDirector.Update(dt);
@@ -1825,14 +1869,20 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
         else if (pickup is not null)
         {
-            string niceName = Localization.ResolveDisplayName(pickup.Data.Label);
+            string niceName = !string.IsNullOrWhiteSpace(pickup.Data.FriendlyName) &&
+                              !pickup.Data.FriendlyName.Equals("Unknown", StringComparison.OrdinalIgnoreCase) &&
+                              !pickup.Data.FriendlyName.Equals("Unknown Item", StringComparison.OrdinalIgnoreCase)
+                ? pickup.Data.FriendlyName
+                : Localization.ResolveDisplayName(pickup.Data.Label);
+            string verb = !string.IsNullOrWhiteSpace(pickup.Data.UseVerbText) ? pickup.Data.UseVerbText : "Take";
             CurrentPrompt = pickup.Data.Kind switch
             {
                 InteractableKind.AudioDiary => $"[E] Play Audio Diary ({niceName})",
                 InteractableKind.Switch => pickup.IsShockable
                     ? $"[SHOCKABLE] {niceName} — Zap with Electro Bolt (or [E])"
                     : $"[E] Activate {niceName}",
-                InteractableKind.VendingOrStation => $"[E] Use {Localization.ResolveDisplayName(pickup.Data.ClassName)}",
+                InteractableKind.VendingOrStation => $"[E] {verb} {niceName}",
+                InteractableKind.Weapon or InteractableKind.Plasmid or InteractableKind.KeyOrQuestItem => $"[E] {verb} {niceName}",
                 _ => $"[E] Take {Localization.ResolveDisplayName(pickup.Data.ClassName.Replace("Pickup", ""))}"
             };
         }
@@ -1870,9 +1920,22 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
             else if (pickup.Data.Kind == InteractableKind.VendingOrStation)
             {
-                _audio.PlaySfx("pickup");
-                _playerState.CollectPickup("MedHypoPickup");
-                _toast($"Restored at {Localization.ResolveDisplayName(pickup.Data.ClassName)}");
+                string stationName = !string.IsNullOrWhiteSpace(pickup.Data.FriendlyName)
+                    ? pickup.Data.FriendlyName
+                    : Localization.ResolveDisplayName(pickup.Data.ClassName);
+                if (pickup.Data.IsHealingStation)
+                {
+                    _audio.PlaySfx("pickup");
+                    _playerState.CollectPickup("MedHypoPickup");
+                    _toast($"Restored at {stationName}");
+                }
+                else
+                {
+                    _audio.PlaySfx("switch");
+                    _toast($"Used {stationName}");
+                }
+                PublishObjectUsed(pickup.Data.Label, pickup.Data.ClassName, pickup.Data.ActorExportRef, "Used");
+                ScriptRuntime.Advance(0);
             }
             else
             {
@@ -1881,11 +1944,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 if (_actorNodes.TryGetValue(pickup.Data.ActorExportRef, out var nodes))
                     foreach (var n in nodes) n.Visible = false;
 
-                string msg = _playerState.CollectPickup(pickup.Data.ClassName);
+                int? itemRef = pickup.Data.ItemClassRef != 0 ? pickup.Data.ItemClassRef : null;
+                string msg = InventoryDirector.CollectPickup(
+                    pickup.Data.ItemClassName, pickup.Data.ClassName, pickup.Data.StackSize, itemRef);
                 if (pickup.Data.Kind == InteractableKind.AudioDiary)
                 {
                     msg = _audio.PlayNextAudioDiary();
-                    if (Localization.TryGetDiaryText(pickup.Data.Label) is { } diaryText)
+                    string? itemLeaf = pickup.Data.ItemClassName is { } ic ? ic[(ic.LastIndexOf('.') + 1)..] : null;
+                    string? diaryText = (itemLeaf is not null ? Localization.TryGetDiaryText(itemLeaf) : null)
+                        ?? Localization.TryGetDiaryText(pickup.Data.Label);
+                    if (diaryText is not null)
                         CutsceneDirector.HandleWorldAction(new WorldActionRequest(ScriptRuntime.TimeSeconds, 0, 0, "ActionAISpeech",
                             new Dictionary<string, object?> { ["Subtitle"] = diaryText, ["Duration"] = 8f }, Array.Empty<int>()));
                 }
@@ -1893,10 +1961,42 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 {
                     _audio.PlaySfx("pickup");
                 }
-                _toast(msg);
+                if (!string.IsNullOrWhiteSpace(msg)) _toast(msg);
                 PublishObjectUsed(pickup.Data.Label, pickup.Data.ClassName, pickup.Data.ActorExportRef, "PickedUp");
+                ScriptRuntime.Advance(0);
             }
         }
+    }
+
+    private void OnInventoryReceived(InventoryReceivedNotification note)
+    {
+        var fields = new Dictionary<string, object?>
+        {
+            ["ActualClass"] = note.ItemClassRef is int r && r != 0 ? (object)r : note.ItemClassName,
+            ["ActualClass_Name"] = note.ItemClassName,
+            ["ItemClass"] = note.ItemClassName,
+            ["ItemClass_Name"] = note.ItemClassName,
+            ["Amount"] = note.Amount
+        };
+        ScriptRuntime.PublishMessage("MessageReceivedInventory", "Player", null, fields);
+        ScriptRuntime.Advance(0);
+    }
+
+    public void NotifyEnemyDied(string label, int actorExportRef, string pawnClassName, string instigator = "Player")
+    {
+        if (string.IsNullOrWhiteSpace(label)) return;
+        string leafClass = !string.IsNullOrWhiteSpace(pawnClassName)
+            ? pawnClassName[(pawnClassName.LastIndexOf('.') + 1)..]
+            : "SpawnedMeleeThug";
+        var fields = new Dictionary<string, object?>
+        {
+            ["PawnLabel"] = label,
+            ["PawnClass"] = leafClass,
+            ["PawnClass_Name"] = pawnClassName,
+            ["Instigator"] = instigator
+        };
+        ScriptRuntime.PublishMessage("MessagePawnDied", label, actorExportRef > 0 ? actorExportRef : null, fields);
+        ScriptRuntime.Advance(0);
     }
 
     private void PublishObjectUsed(string label, string className, int actorRef, string reason)
@@ -1911,6 +2011,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public void OnCombatImpact(Vector3 hitPos, bool isShock, bool isMelee, float damage)
     {
         SpawnImpactSpark(hitPos, isShock ? new Color(0.35f, 0.88f, 1.0f) : new Color(1.0f, 0.76f, 0.32f));
+
+        if (TryDamageDestructible(hitPos, isShock, isMelee))
+            return;
 
         if (isShock)
         {
@@ -1947,6 +2050,74 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 return;
             }
         }
+    }
+
+    private bool TryDamageDestructible(Vector3 hitPos, bool isShock, bool isMelee)
+    {
+        float maxDist = isMelee ? 2.8f : (isShock ? 2.2f : 1.8f);
+        DestructibleState? best = null;
+        float bestDist = maxDist;
+        foreach (var d in _destructibles)
+        {
+            if (d.Destroyed) continue;
+            var pos = ResolveDestructiblePosition(d);
+            float dist = pos.DistanceTo(hitPos);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = d;
+            }
+        }
+        if (best is null) return false;
+
+        if (best.Data.DestroysOnDamage)
+        {
+            best.Destroyed = true;
+            if (_actorNodes.TryGetValue(best.Data.ActorExportRef, out var nodes))
+            {
+                foreach (var n in nodes)
+                {
+                    if (!GodotObject.IsInstanceValid(n)) continue;
+                    n.Visible = false;
+                    SetCollisionShapesDisabledRecursive(n, true);
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(best.Data.EffectTag))
+        {
+            EffectsDirector.HandleWorldAction(new WorldActionRequest(
+                ScriptRuntime.TimeSeconds, 0, 0, "ActionPlayEffect",
+                new Dictionary<string, object?> { ["EffectTag"] = best.Data.EffectTag, ["ActorLabel"] = best.Data.Label },
+                new[] { best.Data.ActorExportRef }));
+        }
+
+        if (best.Data.NotifiesScriptingOnDamage && !best.Notified)
+        {
+            best.Notified = true;
+            string reason = !string.IsNullOrWhiteSpace(best.Data.NotifyReason)
+                ? best.Data.NotifyReason
+                : (isShock ? "Shocked" : "Damaged");
+            var fields = new Dictionary<string, object?>
+            {
+                ["RA"] = best.Data.Label,
+                ["Reason"] = reason,
+                ["Instigator"] = "Player"
+            };
+            ScriptRuntime.PublishMessage("MessageRAReacted", best.Data.Label, best.Data.ActorExportRef, fields);
+            ScriptRuntime.Advance(0);
+        }
+
+        _toast(best.Data.DestroysOnDamage ? $"Smashed {best.Data.Label}!" : $"Damaged {best.Data.Label}");
+        return true;
+    }
+
+    private Vector3 ResolveDestructiblePosition(DestructibleState d)
+    {
+        if (_actorNodes.TryGetValue(d.Data.ActorExportRef, out var nodes) &&
+            nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
+            return n.GlobalPosition;
+        return ToGodot(d.Data.Position);
     }
 
     private void ActivateSwitch(PickupState sw, bool viaShock)
@@ -2029,12 +2200,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         var light = new OmniLight3D
         {
-            GlobalPosition = worldPos,
             LightColor = color,
             LightEnergy = 4.2f,
             OmniRange = 5.5f
         };
         _runtimeRoot.AddChild(light);
+        light.GlobalPosition = worldPos;
         _tempSparks.Add((light, 0.22f));
     }
 
@@ -2074,6 +2245,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         FiredScriptActions++;
         if (req.ActionRef > 0) _dispatchedWorldActions.Add(req.ActionRef);
+        WorldActionDispatched?.Invoke(req);
 
         // Route cutscene, choreography, world effects, and movers cleanly!
         _startedSequenceIdsThisAction.Clear();
@@ -2088,8 +2260,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
 
         bool choreographyHandled = ChoreographyDirector.HandleWorldAction(req);
+        if (req.ActionClass == "ActionForcePlayerMove" && choreographyHandled)
+            _completedForceMoveRefs.Add(req.ActionRef);
         bool actorStateHandled = ActorStateDirector.HandleWorldAction(req);
         bool storyHandled = StoryDirector.HandleWorldAction(req);
+        bool inventoryHandled = (!storyHandled && req.ActionClass == "ActionGiveItemsToPlayer") ||
+                                req.ActionClass == "ActionRemoveItemsFromPlayer" ||
+                                (!cutsceneHandled && req.ActionClass == "ActionRunConsoleCommand")
+            ? InventoryDirector.HandleWorldAction(req)
+            : false;
         bool effectsHandled = EffectsDirector.HandleWorldAction(req);
         if (req.ActionClass == "ActionPlayEffectAndWaitForStart" && effectsHandled)
             _startedEffectRequest = req;
@@ -2122,9 +2301,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             case "ActionGiveItemsToPlayer":
                 {
-                    if (storyHandled) break;
-                    string itemClass = req.Args.TryGetValue("ItemClass", out var ic) ? ic?.ToString() ?? "AmmoPickup" : "AmmoPickup";
-                    _toast(_playerState.CollectPickup(itemClass));
+                    if (storyHandled || !inventoryHandled) break;
+                    string itemClass = req.Args.TryGetValue("ItemClass", out var ic) ? ic?.ToString() ?? "" : "";
+                    if (!string.IsNullOrWhiteSpace(itemClass))
+                        _toast($"Received {Localization.ResolveDisplayName(itemClass[(itemClass.LastIndexOf('.') + 1)..])}");
                     _audio.PlaySfx("pickup");
                     break;
                 }
@@ -2197,7 +2377,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         bool visible = !ch.IsHidden && !ch.IsDestroyed;
         foreach (var n in ResolveTargetNodes(ch.Target))
+        {
             n.Visible = visible;
+            if (ch.IsDestroyed)
+                SetCollisionShapesDisabledRecursive(n, true);
+        }
 
         if (!string.IsNullOrWhiteSpace(ch.Target.Label))
         {
@@ -2212,6 +2396,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     if (ch.IsDestroyed) p.Collected = true;
                 }
             }
+            if (ch.IsDestroyed)
+            {
+                foreach (var d in _destructibles)
+                    if (d.Data.Label.Equals(lbl, StringComparison.OrdinalIgnoreCase) ||
+                        d.Data.ActorName.Equals(lbl, StringComparison.OrdinalIgnoreCase))
+                        d.Destroyed = true;
+            }
         }
         else if (ch.Target.ActorRef is int aref)
         {
@@ -2222,6 +2413,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     p.Root.Visible = visible;
                     if (ch.IsDestroyed) p.Collected = true;
                 }
+            }
+            if (ch.IsDestroyed)
+            {
+                foreach (var d in _destructibles)
+                    if (d.Data.ActorExportRef == aref)
+                        d.Destroyed = true;
             }
         }
 
@@ -2341,10 +2538,96 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ScriptRuntime.PublishMessage("MessageTrigger", trigger.Label, trigger.ActorExportRef);
     }
 
+    public int GetPlayerInventoryCount(string itemClass) => InventoryDirector.GetPlayerInventoryCount(itemClass);
+
+    public bool IsDoorOpen(string label) =>
+        !string.IsNullOrWhiteSpace(label) && _doorsByLabel.TryGetValue(label, out var door) && door.Open;
+
+    public bool IsDoorUnlocked(string label) =>
+        !string.IsNullOrWhiteSpace(label) && _doorsByLabel.TryGetValue(label, out var door) && !door.Locked;
+
+    public bool TryResolvePlaytestTarget(string label, out Vector3 position, out bool isActive)
+    {
+        if (!string.IsNullOrWhiteSpace(label))
+        {
+            foreach (var p in _interactables)
+            {
+                if (p.Data.Label.Equals(label, StringComparison.OrdinalIgnoreCase) ||
+                    p.Data.ActorName.Equals(label, StringComparison.OrdinalIgnoreCase))
+                {
+                    position = p.Root.GlobalPosition;
+                    isActive = !p.Collected && p.Root.Visible;
+                    return true;
+                }
+            }
+            DestructibleState? anyDestructible = null;
+            foreach (var d in _destructibles)
+            {
+                if (!d.Data.Label.Equals(label, StringComparison.OrdinalIgnoreCase) &&
+                    !d.Data.ActorName.Equals(label, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                anyDestructible ??= d;
+                if (!d.Destroyed)
+                {
+                    position = ResolveDestructiblePosition(d);
+                    isActive = true;
+                    return true;
+                }
+            }
+            if (anyDestructible is not null)
+            {
+                position = ResolveDestructiblePosition(anyDestructible);
+                isActive = false;
+                return true;
+            }
+            if (_doorsByLabel.TryGetValue(label, out var door))
+            {
+                position = GetDoorWorldCenter(door);
+                isActive = true;
+                return true;
+            }
+            if (_liveMarkerPositions.TryGetValue(label, out var mpos))
+            {
+                position = mpos;
+                isActive = true;
+                return true;
+            }
+            if (_dynamicNodesByLabel.TryGetValue(label, out var dnodes) &&
+                dnodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } dn)
+            {
+                position = dn.GlobalPosition;
+                isActive = dn.Visible;
+                return true;
+            }
+            if (_level.ActorsByLabel.TryGetValue(label, out var refs))
+            {
+                foreach (int r in refs)
+                    if (_actorNodes.TryGetValue(r, out var nodes) && nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
+                    {
+                        position = n.GlobalPosition;
+                        isActive = n.Visible;
+                        return true;
+                    }
+            }
+        }
+        position = Vector3.Zero;
+        isActive = false;
+        return false;
+    }
+
     public bool IsWorldActionComplete(WorldActionRequest request)
     {
         if (StoryDirector.IsWorldActionComplete(request))
             return true;
+
+        if (CutsceneDirector.IsWorldActionComplete(request))
+            return true;
+
+        if (request.ActionClass.Equals("ActionForcePlayerMove", StringComparison.OrdinalIgnoreCase))
+            return _completedForceMoveRefs.Contains(request.ActionRef);
+
+        if (request.ActionClass.Equals("ActionWaitUntilActorHasLanded", StringComparison.OrdinalIgnoreCase))
+            return _playerOnFloor;
 
         if (request.ActionClass.Equals("ActionPlayEffectAndWaitForStart", StringComparison.OrdinalIgnoreCase))
             return ReferenceEquals(_startedEffectRequest, request);
@@ -2392,11 +2675,17 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         EffectsDirector.CaptureSnapshot(),
         ChoreographyDirector.CaptureSnapshot(),
         ActorStateDirector.CaptureSnapshot(),
-        StoryDirector.CaptureSnapshot());
+        StoryDirector.CaptureSnapshot(),
+        InventoryDirector.CaptureSnapshot(),
+        CutsceneDirector.CaptureHandSnapshot());
 
     public void RestoreSave(PlayerSaveState save)
     {
         _playerState.RestoreFromSave(save);
+        if (save.InventorySnapshot is not null)
+            InventoryDirector.RestoreSnapshot(save.InventorySnapshot);
+        if (save.ScriptedHandSnapshot is not null)
+            CutsceneDirector.RestoreHandSnapshot(save.ScriptedHandSnapshot);
         var unlocked = new HashSet<string>(save.UnlockedDoors, StringComparer.OrdinalIgnoreCase);
         var opened = new HashSet<string>(save.OpenedDoors, StringComparer.OrdinalIgnoreCase);
         foreach (var d in _doors)

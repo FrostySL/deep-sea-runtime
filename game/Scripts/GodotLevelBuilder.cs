@@ -532,11 +532,12 @@ public static class GodotLevelBuilder
     public static Godot.Environment CreateNeutralDebugEnvironment() => new()
     {
         BackgroundMode = Godot.Environment.BGMode.Color,
-        BackgroundColor = new Color(0.18f, 0.20f, 0.24f),
+        BackgroundColor = new Color(0.24f, 0.27f, 0.32f),
         AmbientLightSource = Godot.Environment.AmbientSource.Color,
-        AmbientLightColor = new Color(0.85f, 0.88f, 0.92f),
-        AmbientLightEnergy = 1.2f,
+        AmbientLightColor = new Color(0.95f, 0.96f, 0.98f),
+        AmbientLightEnergy = 2.4f,
         TonemapMode = Godot.Environment.ToneMapper.Linear,
+        TonemapExposure = 1.35f,
         GlowEnabled = false,
         SsaoEnabled = false,
         SsrEnabled = false,
