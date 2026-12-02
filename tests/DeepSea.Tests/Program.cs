@@ -215,6 +215,7 @@ internal static class Program
         Wave5HavokRootMotionTests.RunUnit(Check);
         Wave5AliveSpawnsTests.RunUnit(Check);
         Wave5ActorStateTests.RunUnit(Check);
+        InlineTextureMipTests.Run(Check);
         Wave5EncounterTimelineTests.RunUnit(Check);
         Wave5RadioLogsAndTriggersTests.RunUnit(Check);
         Wave6InventoryTests.RunUnit(Check);

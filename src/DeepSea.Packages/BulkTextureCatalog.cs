@@ -323,12 +323,9 @@ public static class TextureReader
                     {
                         int ma = r.ReadInt32(), mb = r.ReadInt32();
                         if (ma != 4 || mb != 2) break;
-                        _ = r.ReadInt32(); // lazy offset
+                        int lazyEnd = r.ReadInt32() - exp.SerialOffset;
                         _ = r.ReadInt32(); // zero
-                        _ = r.ReadByte();  // zero
-                        r.Skip(4);         // 4-byte preview/pad
-                        int inlineLen = r.ReadCompactIndex();
-                        byte[]? data = inlineLen > 0 ? r.ReadBytes(inlineLen) : null;
+                        byte[]? data = ReadInlineMipData(ref r, lazyEnd);
                         int mw = r.ReadInt32();
                         int mh = r.ReadInt32();
                         _ = r.ReadByte(); // ubits
@@ -405,5 +402,28 @@ public static class TextureReader
         {
             return null;
         }
+    }
+
+    /// <summary>Reads the byte array in a version 4/2 mip. The lazy end is relative to the export.</summary>
+    public static byte[]? ReadInlineMipData(ref UnrealReader reader, int lazyEnd)
+    {
+        var padded = reader;
+        padded.Skip(5);
+        int count = padded.ReadCompactIndex();
+        if (count < 0 || (long)padded.Position + count != lazyEnd)
+        {
+            // Some inline arrays omit one byte of padding. The serialized end points at the dimensions.
+            var inline = reader;
+            inline.Skip(4);
+            int size = inline.ReadCompactIndex();
+            if (size > 0 && size <= inline.Remaining && (long)inline.Position + size == lazyEnd)
+            {
+                reader = inline;
+                return reader.ReadBytes(size);
+            }
+        }
+
+        reader = padded;
+        return count > 0 ? reader.ReadBytes(count) : null;
     }
 }
