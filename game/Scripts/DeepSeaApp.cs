@@ -41,13 +41,13 @@ public partial class DeepSeaApp : Node3D
     private float? _overrideCameraYawDeg;
     private float? _overrideCameraPitchDeg;
     private Vector3? _pendingFloorSnapCenter;
-    private bool _showHud = true;
     private bool _gameplayHudVisible = true;
     private bool _starterLoadout;
     private string? _playtestScriptPath;
     private string? _playtestTelemetryPath;
     private bool _mapExplicitlySpecified;
 
+    private ConfigIniArchive? _config;
     private BulkTextureCatalog? _origBulk;
     private BulkTextureCatalog? _remBulk;
     private GltfRigLoader _rigLoader = null!;
@@ -70,22 +70,14 @@ public partial class DeepSeaApp : Node3D
     private ColorRect _cutsceneFade = null!;
     private ColorRect _letterboxTop = null!;
     private ColorRect _letterboxBottom = null!;
-    private Label _hudLabel = null!;
+    private GameplayHud _gameplayHud = null!;
+    private PanelContainer _telemetryPanel = null!;
+    private Label _telemetryLabel = null!;
     private PanelContainer _mapPanel = null!;
     private BugReportPopup _bugReportPopup = null!;
-    private PanelContainer _vitalsPanel = null!;
-    private PanelContainer _weaponPanel = null!;
     private ColorRect _crosshair = null!;
-    private ProgressBar _healthBar = null!;
-    private ProgressBar _eveBar = null!;
-    private Label _vitalsLabel = null!;
-    private Label _weaponLabel = null!;
     private Label _promptLabel = null!;
     private Label _toastLabel = null!;
-    private PanelContainer _objectivePanel = null!;
-    private Label _objectiveLabel = null!;
-    private PanelContainer _subtitlePanel = null!;
-    private Label _subtitleLabel = null!;
     private Label _trainingLabel = null!;
     private float _damageFlashTimer;
     private float _toastTimer;
@@ -155,8 +147,8 @@ public partial class DeepSeaApp : Node3D
         string iniPath = Path.Combine(_originalRoot, "Content", "ConfigINI.IBF");
         if (File.Exists(iniPath))
         {
-            var ini = new ConfigIniArchive(iniPath);
-            var (w, p, b) = ini.ReadCoreCombatConfigs();
+            _config = new ConfigIniArchive(iniPath);
+            var (w, p, b) = _config.ReadCoreCombatConfigs();
             _playerState = new PlayerState(
                 p.MagazineSize, p.MaxAmmoReserve,
                 w.BaseDamage, w.TraceDistanceMeters, w.ShockedBonusMultiplier,
@@ -309,7 +301,7 @@ public partial class DeepSeaApp : Node3D
             data, _builtLevel.Root, _builtLevel.ActorNodes,
             _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
             _rigLoader, _builtLevel.MaterialFactory,
-            _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player);
+            _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player, _config);
         _worldRuntime.LevelChangeRequested += nextMap => CallDeferred(nameof(DeferredLoadMap), nextMap);
 
         _enemyManager = new EnemyManager(
@@ -653,65 +645,18 @@ public partial class DeepSeaApp : Node3D
         };
         _uiLayer.AddChild(_blurOverlay);
 
-        // 1) Top-left collapsible telemetry HUD (F3)
-        var hudPanel = new PanelContainer { Position = new Vector2(14, 14), MouseFilter = Control.MouseFilterEnum.Ignore };
-        _hudLabel = new Label { Text = "Loading...", MouseFilter = Control.MouseFilterEnum.Ignore };
-        _hudLabel.AddThemeFontSizeOverride("font_size", 13);
-        hudPanel.AddChild(_hudLabel);
-        _uiLayer.AddChild(hudPanel);
+        _gameplayHud = new GameplayHud { Name = "GameplayHud" };
+        _uiLayer.AddChild(_gameplayHud);
 
-        // 1b) Top-right BioShock Quest Objective Banner
-        _objectivePanel = new PanelContainer
+        _telemetryPanel = new PanelContainer
         {
-            Visible = false,
-            AnchorLeft = 1f, AnchorRight = 1f, AnchorTop = 0f, AnchorBottom = 0f,
-            OffsetLeft = -420, OffsetRight = -18, OffsetTop = 18, OffsetBottom = 64,
+            Name = "Telemetry", Visible = false, Position = new Vector2(14, 14),
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
-        _objectiveLabel = new Label
-        {
-            HorizontalAlignment = HorizontalAlignment.Right,
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        _objectiveLabel.AddThemeFontSizeOverride("font_size", 15);
-        _objectiveLabel.AddThemeColorOverride("font_color", new Color(0.98f, 0.88f, 0.52f));
-        _objectivePanel.AddChild(_objectiveLabel);
-        _uiLayer.AddChild(_objectivePanel);
-
-        // 2) Bottom-left Classic BioShock Health (red) & EVE (blue) bars
-        _vitalsPanel = new PanelContainer
-        {
-            AnchorTop = 1f, AnchorBottom = 1f, AnchorLeft = 0f, AnchorRight = 0f,
-            OffsetLeft = 18, OffsetBottom = -18, OffsetTop = -114, OffsetRight = 340,
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        var vitalsBox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        _healthBar = CreateBar(new Color(0.78f, 0.14f, 0.16f), 100f);
-        _eveBar = CreateBar(new Color(0.16f, 0.56f, 0.92f), 100f);
-        _vitalsLabel = new Label { Text = "HP 100 | EVE 100", MouseFilter = Control.MouseFilterEnum.Ignore };
-        _vitalsLabel.AddThemeFontSizeOverride("font_size", 13);
-        vitalsBox.AddChild(_healthBar);
-        vitalsBox.AddChild(_eveBar);
-        vitalsBox.AddChild(_vitalsLabel);
-        _vitalsPanel.AddChild(vitalsBox);
-        _uiLayer.AddChild(_vitalsPanel);
-
-        // 3) Bottom-right Weapon / Plasmid / Hand Mode HUD
-        _weaponPanel = new PanelContainer
-        {
-            AnchorTop = 1f, AnchorBottom = 1f, AnchorLeft = 1f, AnchorRight = 1f,
-            OffsetLeft = -450, OffsetBottom = -18, OffsetTop = -114, OffsetRight = -18,
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        _weaponLabel = new Label
-        {
-            Text = "[1] Wrench | [RMB] Swap Hand",
-            HorizontalAlignment = HorizontalAlignment.Right,
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        _weaponLabel.AddThemeFontSizeOverride("font_size", 14);
-        _weaponPanel.AddChild(_weaponLabel);
-        _uiLayer.AddChild(_weaponPanel);
+        _telemetryLabel = new Label { MouseFilter = Control.MouseFilterEnum.Ignore };
+        _telemetryLabel.AddThemeFontSizeOverride("font_size", 13);
+        _telemetryPanel.AddChild(_telemetryLabel);
+        _uiLayer.AddChild(_telemetryPanel);
 
         // 4) Center Crosshair + [E] Context Interaction Prompt
         _crosshair = new ColorRect
@@ -764,25 +709,6 @@ public partial class DeepSeaApp : Node3D
         _trainingLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.95f, 0.72f));
         _uiLayer.AddChild(_trainingLabel);
 
-        // 5b) Bottom-center Cinematic Subtitle Panel
-        _subtitlePanel = new PanelContainer
-        {
-            Visible = false,
-            AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 1f, AnchorBottom = 1f,
-            OffsetLeft = -420, OffsetRight = 420, OffsetTop = -170, OffsetBottom = -118,
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        _subtitleLabel = new Label
-        {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            AutowrapMode = TextServer.AutowrapMode.WordSmart,
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        _subtitleLabel.AddThemeFontSizeOverride("font_size", 16);
-        _subtitleLabel.AddThemeColorOverride("font_color", new Color(0.96f, 0.95f, 0.88f));
-        _subtitlePanel.AddChild(_subtitleLabel);
-        _uiLayer.AddChild(_subtitlePanel);
-
         // 6) In-game 15-Map Switcher (F2)
         _mapPanel = new PanelContainer
         {
@@ -818,22 +744,6 @@ public partial class DeepSeaApp : Node3D
         AddChild(_bugReportPopup);
     }
 
-    private static ProgressBar CreateBar(Color fillColor, float maxValue)
-    {
-        var bar = new ProgressBar
-        {
-            MinValue = 0, MaxValue = maxValue, Value = maxValue,
-            ShowPercentage = false,
-            CustomMinimumSize = new Vector2(300, 18),
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        var bg = new StyleBoxFlat { BgColor = new Color(0.08f, 0.09f, 0.11f, 0.85f), CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3, CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3 };
-        var fg = new StyleBoxFlat { BgColor = fillColor, CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3, CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3 };
-        bar.AddThemeStyleboxOverride("background", bg);
-        bar.AddThemeStyleboxOverride("fill", fg);
-        return bar;
-    }
-
     private void ShowToast(string message)
     {
         _worldRuntime?.RecordToast(message);
@@ -850,9 +760,10 @@ public partial class DeepSeaApp : Node3D
     private void ApplyGameplayHudVisibility(bool visible)
     {
         _gameplayHudVisible = visible;
-        if (_vitalsPanel is not null) _vitalsPanel.Visible = visible;
-        if (_weaponPanel is not null) _weaponPanel.Visible = visible;
-        if (_crosshair is not null) _crosshair.Visible = visible;
+        _gameplayHud.SetGameplayVisible(visible);
+        _crosshair.Visible = visible;
+        _promptLabel.Visible = visible;
+        _trainingLabel.Visible = visible;
         SyncViewModelVisibility();
     }
 
@@ -980,8 +891,8 @@ public partial class DeepSeaApp : Node3D
                     break;
                 case Key.F2: ToggleMapMenu(!_mapPanel.Visible); break;
                 case Key.F3:
-                    _showHud = !_showHud;
-                    _hudLabel.GetParent<Control>().Visible = _showHud;
+                    _telemetryPanel.Visible = !_telemetryPanel.Visible;
+                    UpdateHud();
                     break;
                 case Key.F4:
                     _lightingMode = (_lightingMode + 1) % 3;
@@ -1327,20 +1238,7 @@ public partial class DeepSeaApp : Node3D
             _letterboxTop.Visible = cs.IsLetterboxed;
             _letterboxBottom.Visible = cs.IsLetterboxed;
 
-            if (cs.CurrentObjective is { } obj)
-            {
-                _objectivePanel.Visible = true;
-                _objectiveLabel.Text = obj.Completed ? $"[DONE] {obj.Text}" : $"Objective: {obj.Text}";
-            }
-            else _objectivePanel.Visible = false;
-
-            if (cs.ActiveSubtitle is { } sub)
-            {
-                _subtitlePanel.Visible = true;
-                _subtitleLabel.Text = sub.Text;
-                _subtitlePanel.Modulate = new Color(1f, 1f, 1f, sub.Opacity);
-            }
-            else _subtitlePanel.Visible = false;
+            _gameplayHud.UpdateCues(cs);
 
             if (cs.ActiveTrainingTip is { } tip)
             {
@@ -1605,24 +1503,15 @@ public partial class DeepSeaApp : Node3D
     private void UpdateHud()
     {
         if (_currentStats is null || _builtLevel is null) return;
-        double remPct = _currentStats.TextureCount > 0
-            ? 100.0 * _currentStats.RemasteredTextureCount / _currentStats.TextureCount
-            : 0;
+        _gameplayHud.UpdateVitals(_playerState);
+        _promptLabel.Text = _worldRuntime?.CurrentPrompt ?? "";
+        if (!_telemetryPanel.Visible) return;
+
         double displayFps = _steadyFrameCount >= 5 ? _steadyFrameCount / _steadyDeltaSum : Engine.GetFramesPerSecond();
         var p = _player.GlobalPosition;
         string driverName = RenderingServer.GetCurrentRenderingDriverName().ToUpperInvariant();
         string mouseHint = Input.MouseMode == Input.MouseModeEnum.Captured ? "[Esc] Release Mouse" : "[Left-Click] Look";
         string modeLabel = _player.Noclip ? "NOCLIP" : (_player.MovementDisabled ? "SCRIPTED ([Tab] Skip)" : _player.Profile.Name);
-        _hudLabel.Text =
-            $"Deep Sea Runtime (Forward+ {driverName}) | Map: {_currentStats.MapName} | FPS: {displayFps:F0} (Load {_currentStats.LoadMilliseconds:F0}ms + GPU {_lastBuildMs:F0}ms)\n" +
-            $"Mode: {modeLabel} | Enemies: {_enemyManager?.AliveCount ?? 0}/{_enemyManager?.TotalCount ?? 0} (Anim {_enemyManager?.AnimatedCount ?? 0}) | Doors: {_worldRuntime?.DoorCount ?? 0} ({_worldRuntime?.AuthenticMeshDoorCount ?? 0} real) | Scripts: {_worldRuntime?.FiredScriptActions ?? 0}\n" +
-            $"Meshes: {_builtLevel.RenderedMeshInstances} | Lights: {_builtLevel.PlacedLights} | Setpieces: {_worldRuntime?.AnimatedSetpieceCount ?? 0} | VFX: {_worldRuntime?.EffectsRenderer.ActiveVisualCount ?? 0} | Clips: {_rigLoader.Catalog.Count}\n" +
-            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | Light: {LightingModeLabel} | {mouseHint}  [F2] Maps  [F4] Light  [F6] Rooms  [F8/F9] Save  [F10] Bug  [F11] Intro  [N] Noclip";
-
-        _healthBar.Value = _playerState.Health;
-        _eveBar.Value = _playerState.Eve;
-        _vitalsLabel.Text = $"HP {_playerState.Health:F0}  [H] MedKits: {_playerState.MedKits}  |  EVE {_playerState.Eve:F0}  [V] Hypos: {_playerState.EveHypos}  |  ${_playerState.Dollars}  ADAM {_playerState.Adam}";
-
         string handLine;
         if (!_playerState.HasAnyWeapon && !_playerState.HasAnyPlasmid)
         {
@@ -1649,8 +1538,12 @@ public partial class DeepSeaApp : Node3D
         string audioLine = !string.IsNullOrEmpty(_audio.CurrentVoiceName)
             ? $"Diary: {_audio.CurrentVoiceName}"
             : $"Music: {_audio.CurrentMusicName}";
-        _weaponLabel.Text = $"{handLine}\n{audioLine}  [M] Mute  [J] Next  [F3] HUD";
-
-        _promptLabel.Text = _worldRuntime?.CurrentPrompt ?? "";
+        _telemetryLabel.Text =
+            $"Deep Sea Runtime (Forward+ {driverName}) | Map: {_currentStats.MapName} | FPS: {displayFps:F0} (Load {_currentStats.LoadMilliseconds:F0}ms + GPU {_lastBuildMs:F0}ms)\n" +
+            $"Mode: {modeLabel} | Enemies: {_enemyManager?.AliveCount ?? 0}/{_enemyManager?.TotalCount ?? 0} (Anim {_enemyManager?.AnimatedCount ?? 0}) | Doors: {_worldRuntime?.DoorCount ?? 0} ({_worldRuntime?.AuthenticMeshDoorCount ?? 0} real) | Scripts: {_worldRuntime?.FiredScriptActions ?? 0}\n" +
+            $"Meshes: {_builtLevel.RenderedMeshInstances} | Lights: {_builtLevel.PlacedLights} | Setpieces: {_worldRuntime?.AnimatedSetpieceCount ?? 0} | VFX: {_worldRuntime?.EffectsRenderer.ActiveVisualCount ?? 0} | Clips: {_rigLoader.Catalog.Count}\n" +
+            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | Light: {LightingModeLabel} | {mouseHint}  [F2] Maps  [F4] Light  [F6] Rooms  [F8/F9] Save  [F10] Bug  [F11] Intro  [N] Noclip\n" +
+            $"HP {_playerState.Health:F0}  [H] MedKits: {_playerState.MedKits}  |  EVE {_playerState.Eve:F0}  [V] Hypos: {_playerState.EveHypos}  |  ${_playerState.Dollars}  ADAM {_playerState.Adam}\n" +
+            $"{handLine}  |  {audioLine}  [M] Mute  [J] Next  [F3] Telemetry";
     }
 }

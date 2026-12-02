@@ -235,7 +235,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         string originalRoot,
         Action<string> toast,
         HandControlProfile? handProfile = null,
-        CharacterBody3D? player = null)
+        CharacterBody3D? player = null,
+        ConfigIniArchive? config = null)
     {
         _level = level;
         _actorNodes = actorNodes;
@@ -264,7 +265,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         string localizedMap = Path.Combine(contentDir, "Maps", mapStem + "_int.bsm");
         Localization = new LocalizationReader(
             File.Exists(lbfPath) ? lbfPath : null,
-            File.Exists(localizedMap) ? new[] { localizedMap } : null);
+            File.Exists(localizedMap) ? new[] { localizedMap } : null, config);
         CutsceneDirector = new CutsceneDirector(Localization, Directory.Exists(contentDir) ? contentDir : null);
         CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
         CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;

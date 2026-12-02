@@ -8,6 +8,7 @@ public sealed class LocalizationReader
     private enum TextKind { DisplayName, Subtitle, Diary, Quest, Training }
 
     private readonly Dictionary<TextKind, Dictionary<string, (string Value, int Source, int Priority)>> _lookup = new();
+    private readonly ConfigIniArchive? _config;
     private static readonly Regex WordBoundaries = new(
         @"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[_-]+",
         RegexOptions.CultureInvariant);
@@ -18,8 +19,10 @@ public sealed class LocalizationReader
     public int IndexedArchiveEntryCount { get; private set; }
     public int IndexedMapEntryCount { get; private set; }
 
-    public LocalizationReader(string? archivePath = null, IEnumerable<string>? localizedMapPaths = null)
+    public LocalizationReader(string? archivePath = null, IEnumerable<string>? localizedMapPaths = null,
+        ConfigIniArchive? config = null)
     {
+        _config = config;
         if (archivePath is not null)
             ReadArchive(archivePath);
 
@@ -54,7 +57,14 @@ public sealed class LocalizationReader
         }
     }
     public string? TryGetDiaryText(string diaryKey) => Find(TextKind.Diary, diaryKey);
-    public string? TryGetQuestText(string questKey) => Find(TextKind.Quest, questKey);
+    public string? TryGetQuestText(string questKey)
+    {
+        if (Find(TextKind.Quest, questKey) is { } localized) return localized;
+        var title = _config?.GetString("Quests.ini", questKey, "FriendlyName");
+        if (title is { Length: >= 2 } && title[0] == '"' && title[^1] == '"')
+            title = title[1..^1];
+        return string.IsNullOrWhiteSpace(title) ? null : title;
+    }
     public string? TryGetTrainingText(string messageKey) => Find(TextKind.Training, messageKey);
 
     public static string MakeReadable(string key) =>
