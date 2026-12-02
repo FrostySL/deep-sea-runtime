@@ -40,6 +40,10 @@ public sealed class EnemyManager
         public PawnPhysicsChangeRequest? PawnPhysics { get; set; }
         public bool PhysicsDisabled => PawnPhysics?.PhysicsDisabled == true;
         public bool DeathClipPlayed { get; set; }
+        public SecurityCameraBot? CameraBot { get; set; }
+        public int? SecurityCameraRef { get; set; }
+        public string? SecurityTargetId { get; set; }
+        public long? DynamicSpawnId { get; set; }
         public bool LootSpawned { get; set; }
         public bool Grounded { get; set; }
         public float GroundTimer { get; set; }
@@ -78,6 +82,7 @@ public sealed class EnemyManager
     public int AliveCount => _enemies.Count(e => e.Root.Visible && !e.Unit.IsDead);
     public int TotalCount => _enemies.Count;
     public int AnimatedCount => _enemies.Count(e => e.HasSkeletalAnimations);
+    public RootMotionLibrary? SecurityBotSkeletons { get; set; }
     public int MountedAttachmentCount { get; private set; }
 
     public event Action<ActiveSequenceActor>? SequenceCompleted;
@@ -169,7 +174,8 @@ public sealed class EnemyManager
         BsmLevelData level,
         Dictionary<int, ArrayMesh> sharedStaticMeshes,
         Dictionary<int, ArrayMesh> sharedSkelMeshes,
-        GodotMaterialFactory matFactory)
+        GodotMaterialFactory matFactory,
+        SecurityCameraBot? cameraBot = null)
     {
         // UE2.5 Pawn spawners store Location at capsule center (~0.86m above feet for humanoids, ~1.05m for Big Daddy).
         // Start feet cleanly at floor height even when PhysicsDisabled or CutsceneOverrideClip skips dynamic floor raycasts.
@@ -209,7 +215,7 @@ public sealed class EnemyManager
         int variantSeed = ResolveVariantSeed(archetype, meshPackageName, spawnSeed);
         AnimationPlayer? animPlayer = null;
         OmniLight3D? visorLight = null;
-        var idleClip = _rigLoader.Catalog.TryResolveEnemyVariantClip(archetype, EnemyAnimIntent.Idle, variantSeed);
+        var idleClip = cameraBot is null ? _rigLoader.Catalog.TryResolveEnemyVariantClip(archetype, EnemyAnimIntent.Idle, variantSeed) : null;
         if (idleClip is not null && _rigLoader.InstantiateForClip(idleClip, level, matFactory) is { } rig)
         {
             // Keep authentic 1:1 native BioShock meter scale (GltfRigLoader already normalizes cm -> m:
@@ -255,7 +261,7 @@ public sealed class EnemyManager
         else if (skeletalMeshRef > 0 && sharedSkelMeshes.TryGetValue(skeletalMeshRef, out var skelArrayMesh) &&
             level.SkeletalMeshes.TryGetValue(skeletalMeshRef, out var skelData))
         {
-            float yOffset = -skelData.MinY;
+            float yOffset = cameraBot is null ? -skelData.MinY : 0f;
             float scale = archetype == EnemyArchetype.BigDaddy && (skelData.MaxY - skelData.MinY) < 1.9f ? 1.28f : 1.0f;
             var mi = new MeshInstance3D
             {
@@ -265,6 +271,8 @@ public sealed class EnemyManager
                 Scale = new Vector3(scale, scale, scale)
             };
             pivot.AddChild(mi);
+            if (cameraBot is not null && SecurityBotSkeletons?.TryGetSkeleton(cameraBot.MeshName, out var skeleton) == true)
+                AddSecurityBotLamps(mi, cameraBot, skeleton);
             height = Math.Clamp((skelData.MaxY - skelData.MinY) * scale, 1.0f, 2.4f);
         }
         else
@@ -277,10 +285,10 @@ public sealed class EnemyManager
         {
             Shape = new CapsuleShape3D
             {
-                Radius = archetype == EnemyArchetype.BigDaddy ? 0.62f : 0.44f,
-                Height = height
+                Radius = cameraBot?.CollisionRadius ?? (archetype == EnemyArchetype.BigDaddy ? 0.62f : 0.44f),
+                Height = cameraBot?.CollisionHeight ?? height
             },
-            Position = new Vector3(0f, height * 0.5f, 0f),
+            Position = cameraBot is null ? new Vector3(0f, height * 0.5f, 0f) : Vector3.Zero,
             Disabled = initiallyHidden
         };
         hitBody.AddChild(hitCol);
@@ -327,16 +335,111 @@ public sealed class EnemyManager
 
         int seed = 500 + (++_dynamicSpawnCounter);
         var posNum = new System.Numerics.Vector3(position.X, position.Y, position.Z);
-        CreateEnemyVisual(
+        var bot = req.SecurityCameraRef is int camera ? _level.SecurityCameraBots.GetValueOrDefault(camera) : null;
+        if (bot is not null && req.SecurityBotPose is { } pose)
+        {
+            posNum = new(pose.X, pose.Y, pose.Z);
+            yawRadians = pose.Yaw;
+        }
+        var enemy = CreateEnemyVisual(
             id, -(int)(1000 + req.SpawnId), label, label, req.AiTypeName, attachTag: null,
-            isScriptedActor: false, initiallyHidden: false, req.Archetype,
-            posNum, yawRadians, req.AiTypeName, skeletalMeshRef: 0, Array.Empty<ActorAttachment>(),
-            seed, _level, _sharedStaticMeshes, _sharedSkelMeshes, _matFactory);
+            isScriptedActor: req.SecurityCameraRef.HasValue, initiallyHidden: false, req.Archetype,
+            posNum, yawRadians, req.AiTypeName, bot?.MeshRef ?? 0, Array.Empty<ActorAttachment>(),
+            seed, _level, _sharedStaticMeshes, _sharedSkelMeshes, _matFactory, bot);
+        enemy.CameraBot = bot;
+        enemy.SecurityCameraRef = req.SecurityCameraRef;
+        enemy.SecurityTargetId = req.SecurityTargetId;
+        enemy.DynamicSpawnId = req.SpawnId;
     }
 
     public IEnumerable<Node3D> SecurityCameraTargets() => _enemies
         .Where(e => e.Root.IsVisibleInTree() && !e.Unit.IsDead && e.Unit.Archetype == EnemyArchetype.Splicer)
         .Select(e => e.HitCollider);
+
+    public AiSpawnRequest CaptureCameraBotPose(AiSpawnRequest spawn)
+    {
+        if (!_byId.TryGetValue($"{spawn.SpawnedAiLabel}_dyn{spawn.SpawnId}", out var bot)) return spawn;
+        var p = bot.Unit.Position;
+        return spawn with { SecurityBotPose = new(p.X, p.Y, p.Z, bot.Unit.YawRadians) };
+    }
+
+    public void ClearCameraBots()
+    {
+        foreach (var bot in _enemies.Where(e => e.SecurityCameraRef.HasValue).ToArray())
+        {
+            _enemies.Remove(bot);
+            _byId.Remove(bot.Unit.Id);
+            _allHitRids.Remove(bot.HitBody.GetRid());
+            _byHitRid.Remove(bot.HitBody.GetRid());
+            _enemiesRoot.RemoveChild(bot.Root);
+            bot.Root.QueueFree();
+        }
+    }
+
+    private void AddSecurityBotLamps(Node3D body, SecurityCameraBot bot, HavokSkeleton skeleton)
+    {
+        foreach (var lamp in bot.Lamps)
+        {
+            if (!bot.Sockets.TryGetValue(lamp.SocketName, out var socket) || !skeleton.TryGetBone(socket.Bone, out var bone) ||
+                !_level.Materials.TryGetValue(lamp.MaterialRef, out var source) ||
+                _matFactory.GetTexture(source.AlbedoTextureRef, _level) is not { } texture) continue;
+            var local = socket.Origin + socket.AxisX * lamp.Offset.X + socket.AxisY * lamp.Offset.Y + socket.AxisZ * lamp.Offset.Z;
+            var origin = bone.ModelPositionMeters + System.Numerics.Vector3.Transform(local, bone.ModelRotation);
+            var axis = ToGodot(System.Numerics.Vector3.Transform(socket.AxisX, bone.ModelRotation)).Normalized();
+            var side = axis.Cross(MathF.Abs(axis.Y) < 0.99f ? Vector3.Up : Vector3.Right).Normalized();
+            var material = new StandardMaterial3D
+            {
+                AlbedoTexture = texture, AlbedoColor = new(lamp.Color.Rf, lamp.Color.Gf, lamp.Color.Bf),
+                BillboardMode = BaseMaterial3D.BillboardModeEnum.FixedY, ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha, BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled
+            };
+            body.AddChild(new MeshInstance3D
+            {
+                Name = lamp.SocketName, Position = ToGodot(origin), Basis = new(side, axis, side.Cross(axis)),
+                Mesh = new QuadMesh { Size = new(lamp.Size.X, lamp.Size.Y) }, MaterialOverride = material,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            });
+        }
+    }
+
+    public AiSpawnRequest? OnSecurityCameraAcquired(SceneChoreographyDirector choreography, ActorPlacementMetadata camera, Node3D target)
+    {
+        if (!_level.SecurityCameraBots.TryGetValue(camera.Actor.Index, out var bot) ||
+            _enemies.Find(e => e.HitCollider == target) is not { } hostile) return null;
+        var live = _enemies.Find(e => e.SecurityCameraRef == camera.Actor.Index && e.Root.Visible && !e.Unit.IsDead);
+        if (live is not null) live.SecurityTargetId = hostile.Unit.Id;
+        else if (choreography.NextSecurityBotSpawnLocation is not { } marker || !_level.MarkersByLabel.ContainsKey(marker))
+            return null;
+        return choreography.AcquireCameraBotTarget(camera.Actor.Index, bot.PawnClass, bot.Label, hostile.Unit.Id, live?.DynamicSpawnId);
+    }
+
+    private void UpdateCameraBot(EnemyVisual drone, SecurityCameraBot bot, float dt, PhysicsDirectSpaceState3D space)
+    {
+        if (drone.Unit.HasScriptedMoveGoal || drone.Unit.IsShocked)
+        {
+            var step = drone.Unit.Step(dt, default, false, null);
+            drone.Root.Position = ToGodot(step.NewPosition);
+            drone.Root.Rotation = new(0, step.NewYawRadians, 0);
+            return;
+        }
+        if (drone.SecurityTargetId is not { } id || !_byId.TryGetValue(id, out var target) ||
+            !target.Root.Visible || target.Unit.IsDead) return;
+        var center = _enemiesRoot.ToLocal(target.HitCollider.GlobalPosition);
+        var next = ToGodot(SecurityBotFlight.Follow(drone.Unit.Position, new(center.X, center.Y, center.Z),
+            bot.AttackRange, bot.AttackHeight, bot.AirSpeed * dt));
+        if (!next.IsEqualApprox(drone.Root.Position))
+        {
+            using var ray = PhysicsRayQueryParameters3D.Create(drone.Root.GlobalPosition, _enemiesRoot.ToGlobal(next));
+            ray.Exclude = _allHitRids;
+            if (space.IntersectRay(ray).Count == 0) drone.Root.Position = next;
+        }
+        var offset = center - drone.Root.Position;
+        float yaw = MathF.Atan2(-offset.X, -offset.Z);
+        drone.Root.Rotation = new(0, yaw, 0);
+        var local = drone.Root.Position;
+        drone.Unit.Teleport(new(local.X, local.Y, local.Z), yaw);
+    }
 
     private IEnumerable<EnemyVisual> MatchEnemies(IReadOnlyList<int> actorRefs, string? label)
     {
@@ -616,6 +719,12 @@ public sealed class EnemyManager
                     e.HpLabel.Text = "[E] Search Body";
                     e.HpLabel.Modulate = new Color(1.0f, 0.90f, 0.55f);
                 }
+                continue;
+            }
+
+            if (e.CameraBot is { } bot)
+            {
+                UpdateCameraBot(e, bot, dt, spaceState);
                 continue;
             }
 
