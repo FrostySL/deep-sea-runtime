@@ -460,12 +460,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 }
 
                 string? firstStepClip = sk.ScriptedSequenceSteps.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.AnimationName))?.AnimationName;
-                string? defaultClip = (!string.IsNullOrWhiteSpace(firstStepClip) ? firstStepClip : null)
-                                   ?? _rigLoader.Catalog.TryResolveActorClip(meshHint, null)?.Name
-                                   ?? (rig.ClipNames.Count > 0 ? rig.ClipNames[0] : null);
-
-                if (rig.Player is not null && !string.IsNullOrEmpty(defaultClip) &&
-                    GltfRigLoader.ResolveAnimName(rig.Player, defaultClip) is { } resolved)
+                if (rig.Player is not null &&
+                    _rigLoader.ResolveInitialAnimation(rig, meshHint, firstStepClip) is { } resolved)
                 {
                     if (isAmbient && sk.Visible)
                     {
