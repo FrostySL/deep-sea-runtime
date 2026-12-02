@@ -295,32 +295,34 @@ internal static class CutsceneScriptTests
     {
         string root = Directory.CreateTempSubdirectory("deepsea-script-tests-").FullName;
         string archive = Path.Combine(root, "Fixture.lbf");
+        string config = Path.Combine(root, "Fixture.ibf");
         string map = Path.Combine(root, "Fixture_int.bsm");
         string movies = Path.Combine(root, "BinkMovies");
         string movie = Path.Combine(movies, "fixture.v2.BIK");
         try
         {
-            using (var writer = new BinaryWriter(File.Create(archive)))
-            {
-                const string name = "Fixture.int";
-                writer.Write((byte)(name.Length + 1));
-                writer.Write(Encoding.Unicode.GetBytes(name + "\0"));
-                byte[] text = Encoding.UTF8.GetBytes("""
-                    [Pack.FixtureDoor]
-                    FriendlyName="Fixture hatch"
-                    PickupMessage="A synthetic pickup"
-                    [Subtitles]
-                    FixtureSpeech="Fixture voice"
-                    [AudioDiary]
-                    FixtureDiary="Archive body"
-                    [Objectives]
-                    FixtureObjective="Fixture objective text"
-                    """);
-                writer.Write(text.Length);
-                writer.Write(text);
-            }
+            WriteIniArchive(archive, "Fixture.int", """
+                [Pack.FixtureDoor]
+                FriendlyName="Fixture hatch"
+                PickupMessage="A synthetic pickup"
+                [Subtitles]
+                FixtureSpeech="Fixture voice"
+                [AudioDiary]
+                FixtureDiary="Archive body"
+                [Objectives]
+                FixtureObjective="Fixture objective text"
+                """);
+            WriteIniArchive(config, "Quests.ini", """
+                [FixtureObjective]
+                FriendlyName=Default fixture title
+                [Unsplitlabel]
+                FriendlyName="A separate title."
+                [BlankFixture]
+                FriendlyName=""
+                """);
             WriteFixturePackage(map);
-            var localization = new LocalizationReader(archive, [map, Path.Combine(root, "missing.bsm")]);
+            var localization = new LocalizationReader(archive, [map, Path.Combine(root, "missing.bsm")],
+                new ConfigIniArchive(config));
             check("cutscene_localization_archive_indexes_qualified_and_short_keys",
                 localization.ArchiveEntryCount == 5 &&
                 localization.ResolveDisplayName("pack.fixturedoor") == "Fixture hatch" &&
@@ -345,6 +347,16 @@ internal static class CutsceneScriptTests
             Directory.CreateDirectory(movies);
             File.WriteAllBytes(movie, []);
             var director = new CutsceneDirector(localization, root);
+            director.HandleWorldAction(Request("ActionInitiateQuest", Args(("QuestName", "Unsplitlabel"))));
+            director.HandleWorldAction(Request("ActionCompleteQuest", Args()));
+            check("cutscene_quest_config_title_preserves_id_on_completion",
+                director.CurrentObjective is { Key: "Unsplitlabel", Text: "A separate title.", Completed: true });
+            director.HandleWorldAction(Request("ActionInitiateQuest", Args(("QuestName", "FixtureObjective"))));
+            check("cutscene_quest_localization_overrides_config_title",
+                director.CurrentObjective is { Key: "FixtureObjective", Text: "Fixture objective text" });
+            director.HandleWorldAction(Request("ActionInitiateQuest", Args(("QuestName", "BlankFixture"))));
+            check("cutscene_quest_blank_config_title_uses_readable_key",
+                director.CurrentObjective is { Key: "BlankFixture", Text: "Blank Fixture" });
             string? requested = null;
             string? cancelled = null;
             director.MovieRequested += path => requested = path;
@@ -362,6 +374,7 @@ internal static class CutsceneScriptTests
         finally
         {
             File.Delete(archive);
+            File.Delete(config);
             File.Delete(map);
             if (Directory.Exists(movies))
             {
@@ -370,6 +383,16 @@ internal static class CutsceneScriptTests
             }
             Directory.Delete(root);
         }
+    }
+
+    private static void WriteIniArchive(string path, string name, string body)
+    {
+        using var writer = new BinaryWriter(File.Create(path));
+        writer.Write((byte)(name.Length + 1));
+        writer.Write(Encoding.Unicode.GetBytes(name + "\0"));
+        byte[] text = Encoding.UTF8.GetBytes(body);
+        writer.Write(text.Length);
+        writer.Write(text);
     }
 
     private static void WriteFixturePackage(string path)
