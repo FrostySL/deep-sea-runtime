@@ -75,6 +75,12 @@ public partial class AudioManager : Node
         foreach (var channel in _worldSfxPlayers) channel.UpdatePosition();
     }
 
+    public override void _Process(double delta)
+    {
+        _voiceChannel.UpdateScenePlayback(delta);
+        foreach (var channel in _worldSfxPlayers) channel.UpdateScenePlayback(delta);
+    }
+
     private void StopWorldChannels()
     {
         _voiceChannel.Stop();

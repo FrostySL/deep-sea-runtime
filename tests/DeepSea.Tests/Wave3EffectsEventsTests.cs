@@ -25,6 +25,7 @@ internal static class Wave3EffectsEventsTests
         var catalog = FixtureCatalog();
         CheckCatalogLookup(catalog, Assert);
         CheckEffectStart(catalog, Assert);
+        CheckEffectClock(Assert);
         CheckSoundRange(Assert);
         CheckPlayAndStop(catalog, Assert);
         CheckSpeech(catalog, Assert);
@@ -32,6 +33,19 @@ internal static class Wave3EffectsEventsTests
         CheckPlayerCameraEffect(catalog, Assert);
         CheckCameraLoops(Assert);
         CheckCutscenes(Assert);
+    }
+
+    private static void CheckEffectClock(Action<string, bool> check)
+    {
+        var group = new EffectPlaybackStart();
+        bool started = !group.ShouldHold(100, 0.02, 0.0);
+        bool normal = !group.ShouldHold(101, 0.02, 0.04);
+        bool stalled = group.ShouldHold(102, 0.06, 0.28);
+        bool bothHeld = group.ShouldHold(102, 0.06, 0.0);
+        bool waiting = group.ShouldHold(103, 0.16, 0.28);
+        bool resumed = !group.ShouldHold(104, 0.05, 0.28);
+        check("gated_sound_layers_hold_through_lost_scene_time_and_resume_on_the_same_frame",
+            started && normal && stalled && bothHeld && waiting && resumed && !group.ShouldHold(104, 0.05, 0.5));
     }
 
     private static void CheckSoundRange(Action<string, bool> check)

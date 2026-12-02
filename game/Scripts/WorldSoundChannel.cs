@@ -15,6 +15,7 @@ internal sealed class WorldSoundChannel
     private long _generation;
 
     private long _reservedId;
+    private EffectPlaybackStart? _clock;
 
     public WorldSoundChannel(Node owner, string name, Action? finished = null)
     {
@@ -29,6 +30,7 @@ internal sealed class WorldSoundChannel
         owner.AddChild(_spatial);
         void OnFinished()
         {
+            _clock = null;
             _positioned = false;
             _followSource = null;
             _request = null;
@@ -47,7 +49,9 @@ internal sealed class WorldSoundChannel
             _reservedId = request.RequestId;
             return stream => start.AddLayer(() =>
             {
-                if (_generation == reservation) Prepare(volumeDb, request, locateSource, onStarted: onStarted)(stream);
+                if (_generation != reservation) return;
+                Prepare(volumeDb, request, locateSource, onStarted: onStarted)(stream);
+                if (!request.Looping) _clock = start;
             });
         }
         Stop();
@@ -84,6 +88,18 @@ internal sealed class WorldSoundChannel
         };
     }
 
+    public void UpdateScenePlayback(double delta)
+    {
+        if (_clock is null) return;
+        bool paused = _positioned ? _spatial.StreamPaused : _flat.StreamPaused;
+        double position = _positioned ? _spatial.GetPlaybackPosition() : _flat.GetPlaybackPosition();
+        if (position > 0) position += AudioServer.GetTimeSinceLastMix();
+        bool hold = _clock.ShouldHold(Engine.GetProcessFrames(), delta, position);
+        if (hold == paused) return;
+        if (_positioned) _spatial.StreamPaused = hold;
+        else _flat.StreamPaused = hold;
+    }
+
     public void UpdatePosition()
     {
         if (!_positioned || _request is null) return;
@@ -106,6 +122,7 @@ internal sealed class WorldSoundChannel
             _reservedId = 0;
         }
         if (!active) return false;
+        _clock = null;
         _request = null;
         _followSource = null;
         _positioned = false;
