@@ -21,6 +21,7 @@ public sealed record PawnPhysicsChangeRequest(string TargetLabel, IReadOnlyList<
 {
     public bool DisablePhysics { get; init; }
     public bool EnableRootMotionWhenPhysicsDisabled { get; init; }
+    public bool PhysicsDisabled => DisablePhysics || string.Equals(PhysicsMode, "PHYS_None", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record ForcedPlayerMoveRequest(string MarkerLabel, string? MarkerBoneName,

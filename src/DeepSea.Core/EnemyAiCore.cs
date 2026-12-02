@@ -235,6 +235,14 @@ public sealed class EnemyAiUnit
         ResetNavigation();
     }
 
+    public RootMotionInstance? StartSequenceMotion(ActiveSequenceActor sequence, RootMotionTrack? track,
+        PawnPhysicsChangeRequest? physics)
+    {
+        if (track is null || physics is { PhysicsDisabled: true, EnableRootMotionWhenPhysicsDisabled: false })
+            return null;
+        return new RootMotionInstance(Position, YawRadians, track, sequence.AnimationRate, sequence.Loop, sequence.HoldFinalPose);
+    }
+
     public void Teleport(Vector3 position, float? yawRadians = null)
     {
         Position = position;
