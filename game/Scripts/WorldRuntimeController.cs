@@ -2804,10 +2804,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 if (MoverController.TryGetState(actorRef, out var ms))
                     ApplyMoverPose(mv, ms);
         }
-        if (save.EffectsSnapshot is not null)
-            EffectsDirector.RestoreSnapshot(save.EffectsSnapshot);
         if (save.ChoreographySnapshot is not null)
             ChoreographyDirector.RestoreSnapshot(save.ChoreographySnapshot);
+        else
+            ChoreographyDirector.RestorePlayerPhysics(null);
+        if (save.EffectsSnapshot is not null)
+            EffectsDirector.RestoreSnapshot(save.EffectsSnapshot);
+        else
+            EffectsDirector.StopAll();
+        LatestCameraFeedback = EffectsDirector.Update(0f);
         if (save.ActorStateSnapshot is not null)
         {
             ActorStateDirector.RestoreSnapshot(save.ActorStateSnapshot);

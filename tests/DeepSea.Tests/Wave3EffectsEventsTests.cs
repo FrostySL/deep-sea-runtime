@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json;
 using DeepSea.Core;
 using DeepSea.Packages;
 
@@ -26,7 +27,26 @@ internal static class Wave3EffectsEventsTests
         CheckPlayAndStop(catalog, Assert);
         CheckSpeech(catalog, Assert);
         CheckCameraAndSnapshots(catalog, Assert);
+        CheckPlayerCameraEffect(catalog, Assert);
+        CheckCameraLoops(Assert);
         CheckCutscenes(Assert);
+    }
+
+    private static void CheckCameraLoops(Action<string, bool> check)
+    {
+        CameraRootPose start = new(Vector3.Zero, 0), end = new(Vector3.UnitZ, MathF.PI / 2);
+        var lap = CameraRootPose.LoopDelta(start, start, start, end, 1);
+        var quarterAhead = new CameraRootPose(Vector3.UnitZ * 0.25f, 0);
+        var straight = CameraRootPose.LoopDelta(new(Vector3.UnitZ * 0.75f, 0), quarterAhead, start, end with { Yaw = 0 }, 3);
+        var square = CameraRootPose.LoopDelta(start, quarterAhead, start, end, 4);
+        check("player_camera_keeps_pawn_travel_through_single_and_multiple_wraps",
+            lap == end && straight == new CameraRootPose(Vector3.UnitZ * 2.5f, 0) &&
+            Vector3.Distance(square.Position, quarterAhead.Position) < 1e-5f && Math.Abs(square.Yaw) < 1e-5f);
+        var nearPi = new CameraRootPose(Vector3.Zero, MathF.PI - 0.1f);
+        var yaw = CameraRootPose.LoopDelta(nearPi, nearPi, nearPi, nearPi with { Yaw = -nearPi.Yaw }, 2);
+        var stationary = CameraRootPose.LoopDelta(end, end, end, end, 12);
+        check("player_camera_wraps_yaw_at_pi_and_leaves_ground_loop_stationary",
+            Math.Abs(yaw.Yaw - 0.4f) < 1e-5f && stationary == start);
     }
 
     private static void CheckCatalogLookup(EffectsCatalog catalog, Action<string, bool> check)
@@ -162,6 +182,54 @@ internal static class Wave3EffectsEventsTests
             roundTrip.ScreenBlurIntensity == snapshot.ScreenBlurIntensity &&
             restarted.SequenceEqual(snapshot.ActiveVisuals) &&
             restored.Update(0.125f) == original.Update(0.125f));
+    }
+
+    private static void CheckPlayerCameraEffect(EffectsCatalog catalog, Action<string, bool> check)
+    {
+        var binding = new CameraAnimationBinding("FixtureSweep", Loop: false, ApplyRotationToPlayer: false);
+        var effects = new WorldEffectsDirector(catalog with
+        {
+            VisualEffects = new Dictionary<string, IReadOnlyList<VisualEffectBinding>>
+            {
+                [EffectTag] = [EffectVisual with { CameraAnimation = binding }]
+            }
+        });
+        effects.HandleWorldAction(Request("ActionPlayEffect", [], ("EffectTag", EffectTag), ("ActorLabel", "Player")));
+        effects.Update(4f);
+        var restoredEffects = new WorldEffectsDirector();
+        ActiveVisualEffect? restarted = null;
+        restoredEffects.VisualEffectStarted += effect => restarted = effect;
+        restoredEffects.RestoreSnapshot(JsonSerializer.Deserialize<WorldEffectsSnapshot>(
+            JsonSerializer.Serialize(effects.CaptureSnapshot()))!);
+        check("player_camera_clip_lifetime_and_elapsed_time_survive_restore",
+            restarted is { ActorLabel: "Player", ElapsedSeconds: 4f, DurationSeconds: null } &&
+            restarted.CameraAnimation == binding && restoredEffects.CompleteVisualEffect(restarted.InstanceId));
+
+        effects.StopAll();
+        effects.HandleWorldAction(Request("ActionPlayEffect", [], ("EffectTag", EffectTag), ("ActorLabel", "Player"),
+            ("DurationSeconds", 0.25f)));
+        effects.HandleWorldAction(Request("ActionPlayEffect", [23], ("EffectTag", EffectTag), ("ActorLabel", "OtherPawn")));
+        effects.Update(0.25f);
+        check("player_camera_respects_explicit_duration_and_leaves_other_actor_visuals_alone",
+            effects.CaptureSnapshot().ActiveVisuals is [{ ActorRef: 23, CameraAnimation: null, DurationSeconds: 1f }]);
+
+        var scene = new SceneChoreographyDirector();
+        scene.HandleWorldAction(Request("ActionChangePawnPhysics", [], ("Target", "Player"),
+            ("DisablePhysics", true), ("EnableRootMotionWhenPhysicsDisabled", true)));
+        scene.HandleWorldAction(Request("ActionChangePawnPhysics", [23], ("Target", "OtherPawn")));
+        var saved = JsonSerializer.Deserialize<ChoreographySnapshot>(JsonSerializer.Serialize(scene.CaptureSnapshot()))!;
+        var replay = new List<PawnPhysicsChangeRequest>();
+        scene.PawnPhysicsChanged += replay.Add;
+        scene.ReleasePlayerLocks();
+        scene.RestoreSnapshot(saved);
+        check("player_camera_physics_survives_other_pawns_and_save_restore",
+            replay is [{ DisablePhysics: false }, { TargetLabel: "Player", DisablePhysics: true,
+                EnableRootMotionWhenPhysicsDisabled: true }] && scene.PlayerPhysics == replay[1]);
+        var legacy = JsonSerializer.Deserialize<ChoreographySnapshot>(
+            """{"SpawnedAi":[],"SpawnedReactiveActors":[]}""")!;
+        scene.RestoreSnapshot(legacy);
+        check("legacy_save_releases_active_player_camera_physics",
+            scene.PlayerPhysics is null && replay is [_, _, { TargetLabel: "Player", DisablePhysics: false }]);
     }
 
     private static void CheckCutscenes(Action<string, bool> check)

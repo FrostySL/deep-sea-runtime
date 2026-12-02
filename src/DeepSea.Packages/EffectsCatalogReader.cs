@@ -12,7 +12,18 @@ public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyLi
     float Volume, float InnerRadiusMeters, float OuterRadiusMeters, bool Looping, bool AttachToSource);
 
 public sealed record VisualEffectBinding(string Tag, string SpecName, string? EffectClassName,
-    VisualEffectKind Kind, string? AttachmentBone, bool AttachToSource);
+    VisualEffectKind Kind, string? AttachmentBone, bool AttachToSource)
+{
+    public CameraAnimationBinding? CameraAnimation { get; init; }
+}
+
+public sealed record CameraAnimationBinding(string ClipName, bool Loop, bool ApplyRotationToPlayer)
+{
+    public string Category { get; init; } = "";
+    public bool MovePawnForward { get; init; } = true;
+    public bool MovePawnRight { get; init; } = true;
+    public bool MovePawnUp { get; init; } = true;
+}
 
 /// <summary>
 /// A class spawned by an Alive visual response. EffectClassRef belongs to the response package,
@@ -97,6 +108,7 @@ public static class EffectsCatalogReader
         var visualSpecs = new Dictionary<string, VisualSpecification>(StringComparer.OrdinalIgnoreCase);
         var aliveSpawns = new List<AliveVisualSpawnBinding>();
         var effectClasses = new Dictionary<int, EffectClassMetadata>();
+        var cameraSettings = new Dictionary<int, CameraAnimationBinding?>();
         var modSpecs = new Dictionary<string, ModEffectBinding>(StringComparer.OrdinalIgnoreCase);
         var boundSoundSpecs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var responses = new List<(ExportEntry Export, string SpecClass)>();
@@ -160,8 +172,10 @@ public static class EffectsCatalogReader
                                     var kind = ClassifyVisualEffect(effect.Name);
                                     if (kind == VisualEffectKind.Generic) kind = ClassifyVisualEffect(specification.Name);
                                     if (kind == VisualEffectKind.Generic) kind = ClassifyVisualEffect(tag);
+                                    if (!cameraSettings.TryGetValue(effect.Reference, out var camera))
+                                        cameraSettings[effect.Reference] = camera = ReadCameraAnimation(package, defaults, effect.Reference);
                                     Add(visuals, tag, new VisualEffectBinding(tag, specification.Name, effect.Name,
-                                        kind, specification.AttachmentBone, specification.AttachToSource));
+                                        kind, specification.AttachmentBone, specification.AttachToSource) { CameraAnimation = camera });
                                     AddVisualFeedback(mods, tag, specification.Name, effect.Name);
                                 }
                                 if (aliveSource is not null)
@@ -201,6 +215,25 @@ public static class EffectsCatalogReader
         return new EffectsCatalog(Freeze(sounds), Freeze(visuals), Freeze(mods))
         {
             AliveVisualSpawnBindings = aliveSpawns.AsReadOnly()
+        };
+    }
+
+    private static CameraAnimationBinding? ReadCameraAnimation(UnrealPackage package, ClassDefaultsReader defaults, int reference)
+    {
+        if (!defaults.IsDerivedFrom(package, reference, "TemporaryScreenEffect")) return null;
+        var effect = defaults.ResolveClass(package, reference);
+        if (effect.GetPropertyOwner("Settings") is not { } owner ||
+            !effect.Properties.TryGet("Settings", out var settings) || settings is not { Kind: PropertyKind.Object, Value: int index } ||
+            !defaults.IsDerivedFrom(owner, index, "CameraAnimationSettings")) return null;
+
+        var fields = defaults.ResolveClass(owner, index).Properties;
+        if (CleanName(fields.GetString("AnimationName")) is not { } clip) return null;
+        return new(clip, fields.GetInt("AnimationBehavior") == 1, fields.GetInt("RotationMotionType") == 0)
+        {
+            Category = CleanName(fields.GetString("CategoryName")) ?? "",
+            MovePawnForward = fields.GetInt("XAxisMotionType") == 0,
+            MovePawnRight = fields.GetInt("YAxisMotionType") == 0,
+            MovePawnUp = fields.GetInt("ZAxisMotionType") == 0
         };
     }
 
