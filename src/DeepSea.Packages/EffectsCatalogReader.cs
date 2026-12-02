@@ -84,7 +84,7 @@ public sealed record EffectsCatalog(
 }
 
 /// <summary>Reads the tagged effect definitions and response bindings stored in BioShock Original packages.</summary>
-public static class EffectsCatalogReader
+public static partial class EffectsCatalogReader
 {
     private const string SoundSpecClass = "SoundEffectSpecification";
     private const string VisualSpecClass = "VisualEffectSpecification";

@@ -242,6 +242,7 @@ public sealed record BsmLevelData(
     LevelLoadStats Stats)
 {
     public IReadOnlyList<ActorPlacementMetadata> PlacementMetadata { get; init; } = [];
+    public IReadOnlyDictionary<int, SecurityCameraBot> SecurityCameraBots { get; init; } = new Dictionary<int, SecurityCameraBot>();
     public IReadOnlyList<LevelDestructible> Destructibles { get; init; } = [];
     public IReadOnlyList<PlacedSkeletalInstance> PlacedSkeletalInstances { get; init; } = [];
     /// <summary>Class-triggered visual spawns with mesh keys in this level's mesh dictionaries.</summary>
@@ -980,6 +981,7 @@ public static class BsmLevelLoader
             });
         }
 
+        var cameraBots = SecurityCameraBot.Read(pkg, defaults, placement, LoadSkeletalMesh, LoadMeshMaterial);
         var aliveVisualSpawns = EffectsCatalogReader.ReadAliveVisualSpawns(pkg, defaults)
             .Select(binding => binding with
             {
@@ -1060,6 +1062,7 @@ public static class BsmLevelLoader
             materials, textures, stats)
         {
             PlacementMetadata = placement,
+            SecurityCameraBots = cameraBots,
             Destructibles = destructibles,
             PlacedSkeletalInstances = skeletalPlacements,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),

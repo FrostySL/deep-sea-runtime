@@ -1,7 +1,14 @@
 namespace DeepSea.Core;
 
 public sealed record AiSpawnRequest(long SpawnId, string AiTypeName, EnemyArchetype Archetype,
-    string SpawnLocationLabel, string SpawnedAiLabel, string? PatrolLabel, string? LootContainerName);
+    string SpawnLocationLabel, string SpawnedAiLabel, string? PatrolLabel, string? LootContainerName)
+{
+    public int? SecurityCameraRef { get; init; }
+    public string? SecurityTargetId { get; init; }
+    public SecurityBotPose? SecurityBotPose { get; init; }
+}
+
+public sealed record SecurityBotPose(float X, float Y, float Z, float Yaw);
 
 public sealed record ReactiveActorSpawnRequest(long SpawnId, string ActorClassName, string TargetActorLabel,
     string ActorLabel, bool StartsPhysical);
@@ -30,6 +37,7 @@ public sealed record ForcedPlayerMoveRequest(string MarkerLabel, string? MarkerB
 public sealed record ChoreographySnapshot(bool IsPlayerMovementDisabled, bool IsHudHidden,
     IReadOnlyList<AiSpawnRequest> SpawnedAi, IReadOnlyList<ReactiveActorSpawnRequest> SpawnedReactiveActors)
 {
+    public string? NextSecurityBotSpawnLocation { get; init; }
     public PawnPhysicsChangeRequest? PlayerPhysics { get; init; }
 }
 
@@ -49,11 +57,15 @@ public sealed class SceneChoreographyDirector
 
     public bool IsPlayerMovementDisabled { get; private set; }
     public bool IsHudHidden { get; private set; }
+    public string? NextSecurityBotSpawnLocation { get; private set; }
     public PawnPhysicsChangeRequest? PlayerPhysics { get; private set; }
     public IReadOnlyList<AiSpawnRequest> SpawnedAiHistory { get; }
     public IReadOnlyList<ReactiveActorSpawnRequest> SpawnedReactiveHistory { get; }
 
     public event Action<AiSpawnRequest>? AiSpawnRequested;
+    public Func<AiSpawnRequest, AiSpawnRequest>? CaptureCameraBotPose { get; set; }
+    public event Action? RestoringCameraBots;
+    public event Action? SecurityBotSpawnLocationChanged;
     public event Action<ReactiveActorSpawnRequest>? ReactiveActorSpawnRequested;
     public event Action<PickupSpawnRequest>? PickupSpawnRequested;
     public event Action<MovementGoalRequest>? MovementGoalPosted;
@@ -70,6 +82,10 @@ public sealed class SceneChoreographyDirector
         {
             case "ActionSpawnAI":
                 return SpawnAi(args);
+            case "ActionAssignNextSecurityBotSpawnLocation":
+                NextSecurityBotSpawnLocation = ScriptActionArgs.Text(args, "SpawnLocationLabel");
+                SecurityBotSpawnLocationChanged?.Invoke();
+                return true;
             case "ActionSpawnReactiveActor":
                 return SpawnReactiveActor(args);
             case "ActionSpawnPickup":
@@ -102,17 +118,21 @@ public sealed class SceneChoreographyDirector
     }
 
     public ChoreographySnapshot CaptureSnapshot() => new(IsPlayerMovementDisabled, IsHudHidden,
-        Array.AsReadOnly(_spawnedAi.ToArray()), Array.AsReadOnly(_spawnedReactive.ToArray())) { PlayerPhysics = PlayerPhysics };
+        Array.AsReadOnly(_spawnedAi.Select(spawn => spawn.SecurityCameraRef.HasValue && CaptureCameraBotPose is { } capture
+            ? capture(spawn) : spawn).ToArray()), Array.AsReadOnly(_spawnedReactive.ToArray()))
+        { NextSecurityBotSpawnLocation = NextSecurityBotSpawnLocation, PlayerPhysics = PlayerPhysics };
 
     /// <summary>Replays stored spawns with their original IDs so the host can restore actor identity.</summary>
     public void RestoreSnapshot(ChoreographySnapshot snapshot)
     {
         AiSpawnRequest[] restoredAi = snapshot.SpawnedAi.ToArray();
         ReactiveActorSpawnRequest[] restoredReactive = snapshot.SpawnedReactiveActors.ToArray();
+        RestoringCameraBots?.Invoke();
         _spawnedAi.Clear();
         _spawnedAi.AddRange(restoredAi);
         _spawnedReactive.Clear();
         _spawnedReactive.AddRange(restoredReactive);
+        NextSecurityBotSpawnLocation = snapshot.NextSecurityBotSpawnLocation;
 
         foreach (var spawn in restoredAi)
             _lastSpawnId = Math.Max(_lastSpawnId, spawn.SpawnId);
@@ -132,6 +152,24 @@ public sealed class SceneChoreographyDirector
             else
                 ReactiveActorSpawnRequested?.Invoke(restoredReactive[reactive++]);
         }
+    }
+
+    public AiSpawnRequest? AcquireCameraBotTarget(int cameraRef, string pawnClass, string botLabel, string targetId,
+        long? liveBotId = null)
+    {
+        if (liveBotId is long existingId)
+        {
+            int index = _spawnedAi.FindIndex(spawn => spawn.SpawnId == existingId && spawn.SecurityCameraRef == cameraRef);
+            if (index >= 0) _spawnedAi[index] = _spawnedAi[index] with { SecurityTargetId = targetId };
+            return null;
+        }
+        if (NextSecurityBotSpawnLocation is not { } marker) return null;
+        NextSecurityBotSpawnLocation = null;
+        var spawn = new AiSpawnRequest(++_lastSpawnId, pawnClass, EnemyArchetype.SecurityBot, marker, botLabel, null, null)
+            { SecurityCameraRef = cameraRef, SecurityTargetId = targetId };
+        _spawnedAi.Add(spawn);
+        AiSpawnRequested?.Invoke(spawn);
+        return spawn;
     }
 
     private bool SpawnAi(IReadOnlyDictionary<string, object?> args)

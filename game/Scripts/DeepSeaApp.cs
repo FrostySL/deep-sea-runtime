@@ -360,7 +360,22 @@ public partial class DeepSeaApp : Node3D
         };
 
         var choreo = _worldRuntime.ChoreographyDirector;
+        _enemyManager.SecurityBotSkeletons = _worldRuntime.RootMotionLibrary;
+        choreo.CaptureCameraBotPose = _enemyManager.CaptureCameraBotPose;
+        choreo.RestoringCameraBots += _enemyManager.ClearCameraBots;
+        choreo.SecurityBotSpawnLocationChanged += _worldRuntime.SecurityCameras.RetryIdentifiedTargets;
         _worldRuntime.SecurityCameras.Targets = _enemyManager.SecurityCameraTargets;
+        _worldRuntime.SecurityCameras.TargetAcquired += (camera, target) =>
+        {
+            if (_enemyManager.OnSecurityCameraAcquired(choreo, camera, target) is { } bot)
+                _worldRuntime.ScriptRuntime.PublishMessage("MessageAISpawned", bot.SpawnedAiLabel, fields:
+                    new Dictionary<string, object?>
+                    {
+                        ["AILabel"] = bot.SpawnedAiLabel,
+                        ["AIClass"] = bot.AiTypeName[(bot.AiTypeName.LastIndexOf('.') + 1)..],
+                        ["AIClass_Name"] = bot.AiTypeName
+                    });
+        };
         choreo.PlayerMovementLockChanged += locked => _player.MovementDisabled = locked;
         choreo.HudDisplayStateChanged += hidden => ApplyGameplayHudVisibility(!hidden);
         choreo.AiSpawnRequested += req =>
