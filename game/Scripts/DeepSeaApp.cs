@@ -360,6 +360,7 @@ public partial class DeepSeaApp : Node3D
         };
 
         var choreo = _worldRuntime.ChoreographyDirector;
+        _worldRuntime.SecurityCameras.Targets = _enemyManager.SecurityCameraTargets;
         choreo.PlayerMovementLockChanged += locked => _player.MovementDisabled = locked;
         choreo.HudDisplayStateChanged += hidden => ApplyGameplayHudVisibility(!hidden);
         choreo.AiSpawnRequested += req =>
@@ -499,6 +500,7 @@ public partial class DeepSeaApp : Node3D
                     FlushDueInjectedEvents();
                     _worldRuntime.AdvanceActiveAnimations(dtStep);
                     _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space);
+                    _worldRuntime.SecurityCameras.Update(dtStep, space);
                     _enemyManager.AdvanceActiveAnimations(dtStep);
                 }
             }
@@ -1289,6 +1291,7 @@ public partial class DeepSeaApp : Node3D
         _player.AdvanceCameraEffects(dt);
         FlushDueInjectedEvents();
         _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState);
+        _worldRuntime?.SecurityCameras.Update(dt, GetWorld3D().DirectSpaceState);
         SyncViewModelVisibility();
 
         if (_playtestAdapter is not null && !_playtestAdapter.IsFinished)

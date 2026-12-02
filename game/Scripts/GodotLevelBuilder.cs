@@ -270,9 +270,9 @@ public static class GodotLevelBuilder
                     Name = l.ActorName,
                     Position = ToGodot(l.Position),
                     LightColor = color,
-                    LightEnergy = energy * 1.25f,
+                    LightEnergy = l.LightType == 0 ? 0f : SpotEnergy(l.Brightness),
                     SpotRange = range,
-                    SpotAngle = Math.Clamp(l.ConeDegrees * 1.05f, 14f, 78f),
+                    SpotAngle = SpotAngle(l.ConeDegrees),
                     SpotAttenuation = 1.50f,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
@@ -582,6 +582,9 @@ public static class GodotLevelBuilder
         mesh.SurfaceSetMaterial(0, mat);
         return mesh;
     }
+
+    internal static float SpotEnergy(float brightness) => Math.Clamp(brightness * 1.35f, 0f, 4.8f) * 1.25f;
+    internal static float SpotAngle(float degrees) => Math.Clamp(degrees * 1.05f, 14f, 78f);
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 

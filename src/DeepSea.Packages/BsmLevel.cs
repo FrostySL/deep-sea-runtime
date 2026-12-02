@@ -75,6 +75,7 @@ public sealed record LevelLight(
     public byte LightType { get; init; } = 1;
     public byte LightPeriod { get; init; } = 32;
     public byte LightPhase { get; init; }
+    public int ProjectionTextureRef { get; init; }
 }
 
 public sealed record LevelAtmosphere(
@@ -794,6 +795,14 @@ public static class BsmLevelLoader
                 cls.EndsWith("Light", StringComparison.OrdinalIgnoreCase))
             {
                 var light = TryBuildLight(exp, props);
+                if (light is not null && actorInfo?.EffectiveProperties is { } metadata &&
+                    metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
+                    defaults.ResolveExport(new(owner, metadata.Properties.GetObjectRef("ShadowProjectionMask")), pkg) is { } mask)
+                {
+                    int textureId = LevelRef(mask);
+                    textureOwners.TryAdd(textureId, mask);
+                    light = light with { ProjectionTextureRef = textureId };
+                }
                 if (light is not null) lights.Add(light);
                 continue;
             }
@@ -996,7 +1005,7 @@ public static class BsmLevelLoader
 
         if (decodeTextures)
         {
-            var texRefs = new HashSet<int>();
+            var texRefs = lights.Select(light => light.ProjectionTextureRef).Where(id => id > 0).ToHashSet();
             foreach (var mat in materials.Values)
             {
                 if (mat.AlbedoTextureRef > 0) texRefs.Add(mat.AlbedoTextureRef);

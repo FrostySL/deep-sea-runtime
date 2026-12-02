@@ -66,7 +66,8 @@ public sealed record ActorState(
     bool IsDestroyed = false,
     ActorLightProperties? Light = null,
     bool? SpotlightOn = null,
-    ActorCollisionProperties? Collision = null);
+    ActorCollisionProperties? Collision = null,
+    bool? VisionOn = null);
 
 public sealed record ActorStateSnapshot(IReadOnlyList<ActorState> Actors);
 
@@ -82,6 +83,7 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
     public event Action<ActorVisibilityChange>? VisibilityChanged;
     public event Action<ActorLightChange>? LightChanged;
     public event Action<ActorCameraSpotlightChange>? CameraSpotlightChanged;
+    public event Action<ActorStateTarget, bool>? VisionChanged;
     public event Action<ActorCollisionChange>? CollisionChanged;
 
     public bool HandleWorldAction(WorldActionRequest request)
@@ -93,6 +95,7 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
                 ["ActorLabel", "TargetLabel", "Target", "Actor", "Object", "Label"],
             "ActionSetLightProperties" => ["Object", "LightLabel", "TargetLabel", "Target"],
             "ActionToggleSecurityCameraSpotlight" => ["CameraLabel", "TargetLabel", "Target"],
+            "ActionTweakAIVision" => ["AILabel"],
             "ActionChangeCollision" => ["Target", "TargetLabel"],
             _ => null
         };
@@ -134,6 +137,15 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
                     if (state.IsDestroyed || state.SpotlightOn == on) continue;
                     Store(state with { SpotlightOn = on });
                     CameraSpotlightChanged?.Invoke(new(state.Target, on));
+                }
+                break;
+            case "ActionTweakAIVision":
+                bool enabled = ReadBool(args, "bTurnVisionOn") ?? false;
+                foreach (var state in targets)
+                {
+                    if (state.IsDestroyed || state.VisionOn == enabled) continue;
+                    Store(state with { VisionOn = enabled });
+                    VisionChanged?.Invoke(state.Target, enabled);
                 }
                 break;
             case "ActionChangeCollision":
@@ -193,6 +205,7 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
                     IsHidden = destroyed ? true : state.IsHidden ?? pending.IsHidden,
                     Light = state.Light is null ? pending.Light : (pending.Light ?? EmptyLight).Apply(state.Light),
                     SpotlightOn = state.SpotlightOn ?? pending.SpotlightOn,
+                    VisionOn = state.VisionOn ?? pending.VisionOn,
                     Collision = state.Collision is null ? pending.Collision :
                         (pending.Collision ?? EmptyCollision).Apply(state.Collision)
                 };
