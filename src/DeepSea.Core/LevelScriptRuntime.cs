@@ -137,6 +137,22 @@ public sealed class LevelScriptRuntime
             return StepResult.Finished;
         }
 
+        public bool ContinuesToLevelChange(IReadOnlyDictionary<int, ScriptActionNode> nodes)
+        {
+            if (!_frames.TryPeek(out var frame)) return false;
+            for (int i = frame.NextIndex; i < frame.Actions.Count; i++)
+            {
+                string? action = nodes.GetValueOrDefault(frame.Actions[i])?.ClassName;
+                if (action == "ActionChangeLevel") return true;
+                if (action is "ActionCinematicFadeView" or "ActionPlayAnimation" or "ActionPlayScriptedHandAnimation" or
+                    "ActionPlayEffectAndWaitForStart" or "ActionStopScriptedHandAnimationSequence" or "ActionForcePlayerMove" or
+                    "ActionBlockingExecuteScript" or "ActionIf" or "ActionTestFact" or "ActionLoop" or "ActionFor" or
+                    "ActionExitScript" or "ActionExitLoop" || action?.StartsWith("ActionWait", StringComparison.Ordinal) == true)
+                    return false;
+            }
+            return false;
+        }
+
         public bool EnterBranch(int actionRef, IReadOnlyList<int> actions, LoopState? loop = null)
         {
             if (actions.Count == 0 || _frames.Any(frame => frame.BranchRef == actionRef)) return false;
@@ -176,7 +192,7 @@ public sealed class LevelScriptRuntime
         "ActionWaitForQuestLogToFinish", "ActionPlayAnimation", "ActionControlScriptedSequence",
         "ActionCinematicFadeView", "ActionSetOrUnsetInputContext", "ActionAISpeech",
         "ActionShowTrainingMessage", "ActionInitiateQuest", "ActionCompleteQuest", "ActionPlayMovie",
-        "ActionSpawnAI", "ActionSetLightProperties", "ActionPlayEffect", "ActionStopEffect",
+        "ActionSpawnAI", "ActionSpawnPickup", "ActionSetLightProperties", "ActionPlayEffect", "ActionStopEffect",
         "ActionGiveItemsToPlayer", "ActionDealDamage", "ActionChangeLevel", "ActionHideOrShowActor",
         "ActionDestroyActor", "ActionAttackTarget", "ActionChangeCollision", "ActionPostMovementGoal",
         "ActionUnlockDoor", "ActionLockDoor", "ActionOpenDoor", "ActionCloseDoor",
@@ -197,10 +213,12 @@ public sealed class LevelScriptRuntime
         "ActionRemoveScriptedHandAttachment", "ActionRunConsoleCommand", "ActionSetTipPriority",
         "ActionStopScriptedHandAnimationSequence", "ActionToggleSecurityCameraSpotlight",
         "ActionActivateResurrectionStation", "ActionAssignNextGathererBooty", "ActionAssignNextGathererLabel",
-        "ActionAssignNextSecurityBotSpawnLocation", "ActionAwardAchievement", "ActionChangeQuestArrowActor",
-        "ActionChangeResistanceSet", "ActionClearContainer", "ActionCompleteQuestObjective", "ActionDealDamageInRadius",
+        "ActionAssignNextSecurityBotSpawnLocation", "ActionAttachCollisionDamageListener",
+        "ActionAwardAchievement", "ActionChangeQuestArrowActor", "ActionChangeResistanceSet", "ActionClearContainer",
+        "ActionCompleteQuestObjective", "ActionDealDamageInRadius",
         "ActionDisplayMapHUDRegion", "ActionDisplayOnScreenDebugMessage", "ActionDoorKeypadUsed",
-        "ActionEnableOrDisableCascadingWaterVolume", "ActionFilterItem", "ActionGrenadierUseLiveGrenadeWeapon",
+        "ActionEnableBathysphereModeForPlayer", "ActionEnableOrDisableCascadingWaterVolume",
+        "ActionFilterItem", "ActionGrenadierUseLiveGrenadeWeapon",
         "ActionInitiateDamage", "ActionMakeBotsAttack", "ActionManipulateSpawnZoneRepopulation",
         "ActionModifyLocomotionKeyword", "ActionPlaceItemInContainerSlot", "ActionRemoveGoal",
         "ActionRemoveItemFromContainer", "ActionRemoveItemsFromPlayer", "ActionReplaceQuest", "ActionSetActorLabel",
@@ -741,6 +759,7 @@ public sealed class LevelScriptRuntime
                 case "ActionWaitForGoal":
                 case "ActionWaitUntilActorHasLanded":
                 case "ActionPlayEffectAndWaitForStart":
+                case "ActionCinematicFadeView":
                 case "ActionPlayAnimation":
                 case "ActionPlayScriptedHandAnimation":
                 case "ActionStopScriptedHandAnimationSequence":
@@ -757,11 +776,17 @@ public sealed class LevelScriptRuntime
                         };
                         if (waitFlag is not null && ScriptActionArgs.Boolean(p.GetValueOrDefault(waitFlag)) != true)
                             break;
+                        // A transition can start its fade alongside the outgoing level's final actions.
+                        if (node.ClassName == "ActionCinematicFadeView" && CutsceneDirector.ReadFadeHoldDuration(request.Args) == 0 &&
+                            execution.ContinuesToLevelChange(_nodes))
+                            break;
                         if (_host.IsWorldActionComplete(request)) break;
                         if (!IsCurrent(scriptRef, execution)) return;
                         bool shortWait = node.ClassName is "ActionWaitForGoal" or "ActionWaitForQuestLogToFinish";
-                        double timeout = Math.Clamp(ScriptActionArgs.Number(p, shortWait ? 0.25 : 5,
-                            "TimeoutSeconds", "TimeOut", "Timeout"), 0, shortWait ? 5 : 300);
+                        double timeout = node.ClassName == "ActionCinematicFadeView"
+                            ? CutsceneDirector.GetFadeWaitDuration(request.Args)
+                            : Math.Clamp(ScriptActionArgs.Number(p, shortWait ? 0.25 : 5,
+                                "TimeoutSeconds", "TimeOut", "Timeout"), 0, shortWait ? 5 : 300);
                         if (timeout == 0) break;
                         execution.WaitingOnWorld = request;
                         execution.WaitDeadline = TimeSeconds + timeout;
@@ -1026,6 +1051,7 @@ public sealed class LevelScriptRuntime
                 Alias("MoveTime", "MoveTimeSeconds", "OverrideMoveTime", "Duration");
                 break;
             case "ActionGiveItemsToPlayer":
+            case "ActionRemoveItemsFromPlayer":
                 if (properties.GetValueOrDefault("ItemClass") is int itemRef &&
                     ScriptActionArgs.Text(properties, "ItemClass_Name") is { } itemClass)
                 {

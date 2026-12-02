@@ -12,7 +12,11 @@ public sealed record ActiveSequenceActor(int ActorRef, string ActorLabel, string
     public float AnimationRate { get; init; } = 1f;
     public bool HoldFinalPose { get; init; }
     public bool IsFirstPersonHands { get; init; }
+    public string? AttachmentAnimation { get; init; }
 }
+public sealed record ScriptedHandAttachment(
+    string AttachmentClassName, string AttachmentBone, int? AttachmentClassRef = null, string? ActiveAnimation = null);
+public sealed record ScriptedHandSnapshot(bool SequenceActive, ScriptedHandAttachment? Attachment, string? ActiveHandClip);
 public sealed record CutsceneCue(string Key, string Text, float RemainingSeconds)
 {
     public float FadeOutSeconds { get; init; } = 0.25f;
@@ -31,7 +35,7 @@ public sealed class CutsceneDirector
     private sealed record Sequence(ActiveSequenceActor Actor, float? Duration);
     private sealed record Fade(
         float OriginAlpha, float TargetAlpha, Vector3 OriginColor, Vector3 TargetColor,
-        float Duration, float Elapsed = 0);
+        double Duration, double HoldDuration, WorldActionRequest Request, double Elapsed = 0);
 
     private readonly LocalizationReader? _localization;
     private readonly Dictionary<string, string> _movies = new(StringComparer.OrdinalIgnoreCase);
@@ -52,13 +56,18 @@ public sealed class CutsceneDirector
 
     public event Action<ActiveSequenceActor>? SequenceStarted;
     public event Action<ActiveSequenceActor>? SequenceStopped;
+    public event Action<ScriptedHandAttachment>? HandAttachmentApplied;
+    public event Action<ScriptedHandAttachment>? HandAttachmentRemoved;
     public event Action<string>? MovieRequested;
     public event Action<string>? MovieCancelled;
 
     public float FadeAlpha { get; private set; }
     public Vector3 FadeColor { get; private set; }
+    public bool IsFadeActive => _fade is not null;
     public bool IsLetterboxed { get; private set; }
     public bool IsPlayerInputLocked => _inputContexts.Count != 0;
+    public bool IsScriptedHandSequenceActive { get; private set; }
+    public ScriptedHandAttachment? ActiveHandAttachment { get; private set; }
     public CutsceneCue? ActiveSubtitle { get; private set; }
     public CutsceneCue? ActiveTrainingTip { get; private set; }
     public CutsceneObjective? CurrentObjective { get; private set; }
@@ -68,6 +77,34 @@ public sealed class CutsceneDirector
     public CutsceneHudSnapshot CaptureHudSnapshot() => new(
         FadeAlpha, FadeColor, IsLetterboxed, IsPlayerInputLocked,
         ActiveSubtitle, CurrentObjective, ActiveTrainingTip, PendingMoviePath);
+
+    public ScriptedHandSnapshot CaptureHandSnapshot() => new(
+        IsScriptedHandSequenceActive, ActiveHandAttachment,
+        _sequences.Values.Where(sequence => sequence.Actor is { IsFirstPersonHands: true, IsScriptedSequence: false })
+            .MaxBy(sequence => sequence.Actor.SequenceId)?.Actor.ClipName);
+
+    public void RestoreHandSnapshot(ScriptedHandSnapshot snapshot)
+    {
+        IsScriptedHandSequenceActive = snapshot.SequenceActive;
+        StopHandSequences([], "");
+        if (ActiveHandAttachment != snapshot.Attachment)
+        {
+            RemoveHandAttachment();
+            if (snapshot.Attachment is { } attachment)
+                ApplyHandAttachment(attachment);
+        }
+
+        if (snapshot.SequenceActive)
+            UpdateSequences(new WorldActionRequest(0, 0, 0, "ActionStartScriptedHandAnimationSequence",
+                new Dictionary<string, object?>(), []));
+        if (snapshot.ActiveHandClip is { } clip)
+            UpdateSequences(new WorldActionRequest(0, 0, 0, "ActionPlayScriptedHandAnimation",
+                new Dictionary<string, object?>
+                {
+                    ["HandAnimation"] = clip,
+                    ["AttachmentAnimation"] = snapshot.Attachment?.ActiveAnimation
+                }, []));
+    }
 
     public static IReadOnlyList<string> DiscoverMovies(string contentDirectory)
     {
@@ -103,7 +140,7 @@ public sealed class CutsceneDirector
         switch (request.ActionClass)
         {
             case "ActionCinematicFadeView":
-                StartFade(args);
+                StartFade(request);
                 return true;
             case "ActionSetOrUnsetInputContext":
                 {
@@ -117,9 +154,23 @@ public sealed class CutsceneDirector
             case "ActionPlayAnimation":
             case "ActionControlScriptedSequence":
             case "ActionPlayScriptedHandAnimation":
-            case "ActionStartScriptedHandAnimationSequence":
-            case "ActionStopScriptedHandAnimationSequence":
                 return UpdateSequences(request);
+            case "ActionStartScriptedHandAnimationSequence":
+                IsScriptedHandSequenceActive = true;
+                return UpdateSequences(request);
+            case "ActionStopScriptedHandAnimationSequence":
+                IsScriptedHandSequenceActive = false;
+                RemoveHandAttachment();
+                return UpdateSequences(request);
+            case "ActionApplyScriptedHandAttachment":
+                ApplyHandAttachment(new ScriptedHandAttachment(
+                    ScriptActionArgs.Text(args, "AttachmentClass_Name", "AttachmentClass") ?? "",
+                    ScriptActionArgs.Text(args, "AttachmentBone") ?? "",
+                    args.GetValueOrDefault("AttachmentClassRef") as int? ?? args.GetValueOrDefault("AttachmentClass") as int?));
+                return true;
+            case "ActionRemoveScriptedHandAttachment":
+                RemoveHandAttachment();
+                return true;
             case "ActionAISpeech":
                 if (ReadFlag(args, false, "bStopSpeech", "StopSpeech"))
                 {
@@ -130,6 +181,21 @@ public sealed class CutsceneDirector
                 return QueueCue(args, isSubtitle: true);
             case "ActionShowTrainingMessage":
                 return QueueCue(args, isSubtitle: false);
+            case "ActionClearTrainingMessage":
+                ClearTrainingMessage(ScriptActionArgs.Text(args, "MessageName", "TrainingKey", "MessageKey"));
+                return true;
+            case "ActionRunConsoleCommand":
+                switch (ScriptActionArgs.Text(args, "Command", "ConsoleCommand", "CommandString")?.Trim().ToUpperInvariant())
+                {
+                    case "SHOWWIDESCREENBARS":
+                        IsLetterboxed = true;
+                        return true;
+                    case "HIDEWIDESCREENBARS":
+                        IsLetterboxed = false;
+                        return true;
+                    default:
+                        return false;
+                }
             case "ActionInitiateQuest":
             case "ActionCompleteQuest":
                 {
@@ -151,17 +217,28 @@ public sealed class CutsceneDirector
         }
     }
 
+    public bool IsWorldActionComplete(WorldActionRequest request) =>
+        request.ActionClass == "ActionCinematicFadeView" && !ReferenceEquals(_fade?.Request, request);
+
     public void Update(float dt)
     {
         if (!float.IsFinite(dt) || dt < 0) throw new ArgumentOutOfRangeException(nameof(dt));
 
         if (_fade is { } fade)
         {
-            float elapsed = Math.Min(fade.Duration, fade.Elapsed + dt);
-            float progress = elapsed / fade.Duration;
-            FadeAlpha = fade.OriginAlpha + (fade.TargetAlpha - fade.OriginAlpha) * progress;
-            FadeColor = Vector3.Lerp(fade.OriginColor, fade.TargetColor, progress);
-            _fade = elapsed >= fade.Duration ? null : fade with { Elapsed = elapsed };
+            double elapsed = fade.Elapsed + dt;
+            if (elapsed < fade.Duration)
+            {
+                float progress = (float)(elapsed / fade.Duration);
+                FadeAlpha = fade.OriginAlpha + (fade.TargetAlpha - fade.OriginAlpha) * progress;
+                FadeColor = Vector3.Lerp(fade.OriginColor, fade.TargetColor, progress);
+            }
+            else
+            {
+                FadeAlpha = fade.TargetAlpha;
+                FadeColor = fade.TargetColor;
+            }
+            _fade = elapsed >= fade.Duration + fade.HoldDuration ? null : fade with { Elapsed = elapsed };
         }
 
         foreach (var key in _sequences.Keys.ToArray())
@@ -217,24 +294,39 @@ public sealed class CutsceneDirector
         FadeAlpha = 0;
         FadeColor = Vector3.Zero;
         IsLetterboxed = false;
+        IsScriptedHandSequenceActive = false;
+        RemoveHandAttachment();
         foreach (var actor in actors) SequenceStopped?.Invoke(actor);
         if (movie is not null) MovieCancelled?.Invoke(movie);
     }
 
-    private void StartFade(IReadOnlyDictionary<string, object?> args)
+    internal static double GetFadeWaitDuration(IReadOnlyDictionary<string, object?> args) =>
+        Math.Min(ReadFadeDuration(args) + ReadFadeHoldDuration(args), 120);
+
+    private static double ReadFadeDuration(IReadOnlyDictionary<string, object?> args) =>
+        Math.Clamp(ScriptActionArgs.Number(args, 2, "Duration", "DurationSeconds", "FadeTime", "Seconds"), 0, float.MaxValue);
+
+    internal static double ReadFadeHoldDuration(IReadOnlyDictionary<string, object?> args) =>
+        Math.Clamp(ScriptActionArgs.Number(args, 0, "holdDuration", "HoldDuration"), 0, float.MaxValue);
+
+    private void StartFade(WorldActionRequest request)
     {
+        var args = request.Args;
         float alpha = (float)Math.Clamp(ScriptActionArgs.Number(args, 1,
             "TargetAlpha", "FadeAlphaEnd", "fadeAlphaEnd", "FadeAlpha", "Alpha"), 0, 1);
         FadeAlpha = (float)Math.Clamp(ScriptActionArgs.Number(args, FadeAlpha, "FadeAlphaStart", "fadeAlphaStart"), 0, 1);
-        float duration = ReadDuration(args, 0);
+        double duration = ReadFadeDuration(args);
+        double holdDuration = ReadFadeHoldDuration(args);
         Vector3? color = ReadColor(args.GetValueOrDefault("FadeColor") ?? args.GetValueOrDefault("Color"));
         Vector3? origin = ReadColor(args.GetValueOrDefault("fadeStart"));
         Vector3? target = ReadColor(args.GetValueOrDefault("fadeEnd"));
         FadeColor = origin ?? color ?? target ?? FadeColor;
         Vector3 targetColor = target ?? color ?? FadeColor;
         IsLetterboxed = ReadFlag(args, IsLetterboxed, "Letterbox", "IsLetterboxed", "bLetterbox");
-        _fade = duration > 0 ? new Fade(FadeAlpha, alpha, FadeColor, targetColor, duration) : null;
-        if (_fade is null)
+        _fade = duration + holdDuration > 0
+            ? new Fade(FadeAlpha, alpha, FadeColor, targetColor, duration, holdDuration, request)
+            : null;
+        if (duration == 0)
         {
             FadeAlpha = alpha;
             FadeColor = targetColor;
@@ -274,6 +366,10 @@ public sealed class CutsceneDirector
             string.Equals(command, "Stop", StringComparison.OrdinalIgnoreCase);
         bool scripted = channel == SequenceChannel.HandSequence || request.ActionClass == "ActionControlScriptedSequence";
         if (!stop && !scripted && clip is null) return false;
+        string? attachmentAnimation = channel == SequenceChannel.HandAnimation
+            ? ScriptActionArgs.Text(args, "AttachmentAnimation") : null;
+        if (!stop && channel == SequenceChannel.HandAnimation && ActiveHandAttachment is { } attachment)
+            ActiveHandAttachment = attachment with { ActiveAnimation = attachmentAnimation };
 
         double tween = ReadFlag(args, true, "UseProvidedTweenTime")
             ? ScriptActionArgs.Number(args, -1, "ProvidedTweenTime", "TweenTime")
@@ -309,7 +405,8 @@ public sealed class CutsceneDirector
                 TweenSeconds = tween >= 0 ? (float)Math.Min(tween, float.MaxValue) : null,
                 AnimationRate = rate,
                 HoldFinalPose = hold,
-                IsFirstPersonHands = hands
+                IsFirstPersonHands = hands,
+                AttachmentAnimation = attachmentAnimation
             };
             _sequences[key] = new Sequence(actor, channel != SequenceChannel.HandSequence && duration > 0 ? duration : null);
             SequenceStarted?.Invoke(actor);
@@ -319,6 +416,19 @@ public sealed class CutsceneDirector
 
     private static (int, string, SequenceChannel) SequenceKey(int actorRef, string label, SequenceChannel channel) =>
         (actorRef, actorRef == 0 ? label.ToUpperInvariant() : "", channel);
+
+    private void ApplyHandAttachment(ScriptedHandAttachment attachment)
+    {
+        ActiveHandAttachment = attachment;
+        HandAttachmentApplied?.Invoke(attachment);
+    }
+
+    private void RemoveHandAttachment()
+    {
+        if (ActiveHandAttachment is not { } attachment) return;
+        ActiveHandAttachment = null;
+        HandAttachmentRemoved?.Invoke(attachment);
+    }
 
     private void StopHandSequences(IReadOnlyList<int> actorRefs, string label)
     {
@@ -364,6 +474,24 @@ public sealed class CutsceneDirector
             else _tips.Enqueue(cue);
         }
         return true;
+    }
+
+    private void ClearTrainingMessage(string? key)
+    {
+        if (key is null)
+        {
+            ActiveTrainingTip = null;
+            _tips.Clear();
+            return;
+        }
+
+        for (int remaining = _tips.Count; remaining > 0; remaining--)
+        {
+            var cue = _tips.Dequeue();
+            if (!cue.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) _tips.Enqueue(cue);
+        }
+        if (string.Equals(ActiveTrainingTip?.Key, key, StringComparison.OrdinalIgnoreCase))
+            ActiveTrainingTip = _tips.TryDequeue(out var next) ? next : null;
     }
 
     private static CutsceneCue? AdvanceCue(CutsceneCue? active, Queue<CutsceneCue> queue, float dt)
