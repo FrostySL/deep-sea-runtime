@@ -71,7 +71,8 @@ public static class GodotLevelBuilder
 
         if (level.BspCollisionTriangles.Length >= 3)
         {
-            var bspBody = new StaticBody3D { Name = "BspSolidCollision" };
+            var bspBody = new StaticBody3D { Name = "BspSolidCollision",
+                CollisionLayer = 1u | ScriptedPropSurfaces.WorldLayer, CollisionMask = 1u | ScriptedPropSurfaces.PropLayer };
             var shape = new ConcavePolygonShape3D { Data = ToGodotVectors(level.BspCollisionTriangles), BackfaceCollision = true };
             bspBody.AddChild(new CollisionShape3D { Shape = shape });
             bspRoot.AddChild(bspBody);

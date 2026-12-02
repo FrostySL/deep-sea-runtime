@@ -309,7 +309,7 @@ public partial class DeepSeaApp : Node3D
             data, _builtLevel.Root, _builtLevel.ActorNodes,
             _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
             _rigLoader, _builtLevel.MaterialFactory,
-            _audio, _playerState, _originalRoot, DisplayToast, _handProfile);
+            _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player);
         _worldRuntime.LevelChangeRequested += nextMap => CallDeferred(nameof(DeferredLoadMap), nextMap);
 
         _enemyManager = new EnemyManager(
@@ -1111,7 +1111,7 @@ public partial class DeepSeaApp : Node3D
     {
         var from = _player.Camera.GlobalPosition;
         var to = from - _player.Camera.GlobalBasis.Z * maxRange;
-        var query = PhysicsRayQueryParameters3D.Create(from, to);
+        var query = PhysicsRayQueryParameters3D.Create(from, to, ScriptedPropSurfaces.GameRayMask);
         query.Exclude = new Godot.Collections.Array<Rid> { _player.GetRid() };
         var result = GetWorld3D().DirectSpaceState.IntersectRay(query);
         if (result.Count > 0 && result.TryGetValue("position", out var posVar))
@@ -1280,7 +1280,8 @@ public partial class DeepSeaApp : Node3D
             _pendingFloorSnapCenter = null;
             if (!_player.MovementDisabled && !_player.Noclip)
             {
-                var q = PhysicsRayQueryParameters3D.Create(center + new Vector3(0f, 0.35f, 0f), center - new Vector3(0f, 1.85f, 0f));
+                var q = PhysicsRayQueryParameters3D.Create(center + new Vector3(0f, 0.35f, 0f),
+                    center - new Vector3(0f, 1.85f, 0f), ScriptedPropSurfaces.GameRayMask);
                 q.Exclude = new Godot.Collections.Array<Rid> { _player.GetRid() };
                 var hit = GetWorld3D().DirectSpaceState.IntersectRay(q);
                 if (hit.Count > 0 && hit.TryGetValue("position", out var hp))

@@ -133,7 +133,8 @@ public sealed class SecurityCameraRig
                     if (candidate != camera.Target && distance >= nearest ||
                         !camera.Sight.InView(new(offset.X, offset.Y, offset.Z),
                             new(camera.RestDirection.X, camera.RestDirection.Y, camera.RestDirection.Z))) continue;
-                    using var ray = PhysicsRayQueryParameters3D.Create(light.GlobalPosition, candidate.GlobalPosition);
+                    using var ray = PhysicsRayQueryParameters3D.Create(light.GlobalPosition, candidate.GlobalPosition,
+                        ScriptedPropSurfaces.GameRayMask);
                     using var hit = space.IntersectRay(ray);
                     if (hit.Count != 0 && hit["collider"].AsGodotObject() != candidate.GetParent()) continue;
                     target = candidate;
