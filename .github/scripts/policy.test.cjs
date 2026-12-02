@@ -49,7 +49,7 @@ for (const [name, body, meta, number, needsApproval] of [
     .replace('The old output omitted the revision.', '').replace('The output now includes the tested revision.', ''), {}, null, false],
   ['capture links inside HTML details and local output inside pre', expandedCaptures, {}, null, false],
   ['concrete model ID without a numeric version', aiDraft.replace('GPT-5.2', 'deepseek-reasoner'), {}, null, false],
-  ['specific model and personal verification', aiDraft, {}, null, false]
+  ['specific model and a completed verification section', aiDraft, {}, null, false]
 ]) {
   test('accepts ' + name, () => {
     assert.deepEqual(evaluate(body, meta), { issues: [], issueNumber: number, requiresApproval: needsApproval })
@@ -70,8 +70,8 @@ for (const [name, body, meta, message] of [
   ['missing model', aiDraft.replace(' GPT-5.2', ''), {}, /Models and versions/],
   ['generic model', aiDraft.replace(' GPT-5.2', ' ChatGPT'), {}, /specific model/],
   ['conflicting disclosure', aiDraft.replace('- [ ] None (hand-written)', '- [x] None (hand-written)'), {}, /exactly one/],
-  ['unconfirmed clean-room statement', draft.replace(/- \[x\](.*ds:clean -->)/, '- [ ]$1'), {}, /every personal/],
-  ['renamed checkbox', draft.replace('I reviewed and verified the changes myself', 'I skimmed'), {}, /original form checkboxes/],
+  ['unconfirmed clean-room statement', draft.replace(/- \[x\](.*ds:clean -->)/, '- [ ]$1'), {}, /every verification/],
+  ['renamed checkbox', draft.replace(/^(- \[x\] ).+( <!-- ds:read -->)$/m, '$1I skimmed.$2'), {}, /original form checkboxes/],
   ['quoted checkbox', draft.replace(/(- \[x\].*ds:tested -->)/, '> $1'), {}, /original form checkboxes/],
   ['checkbox inside a code block', draft.replace(/(- \[x\].*ds:read -->)/, '~~~\n$1\n~~~'), {}, /original form checkboxes/],
   ['checkbox inside HTML details', draft.replace(/(- \[x\].*ds:read -->)/, '<details>\n$1\n</details>'), {}, /original form checkboxes/],

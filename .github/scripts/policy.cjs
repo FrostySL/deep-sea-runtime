@@ -213,7 +213,7 @@ function inspectPolicy(pr, { base, head, template }, faults) {
       faults.add('Identify the specific model used by each tool or agent group.')
     }
   }
-  if (!confirmations.every(selected)) faults.add('Complete every personal verification checkbox.')
+  if (!confirmations.every(selected)) faults.add('Complete every verification checkbox.')
   return { issueNumber: issue ? Number(issue[1]) : null, requiresApproval }
 }
 
