@@ -42,10 +42,10 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: Expected result
+      label: Expected result (optional)
       description: Describe the base-game behavior or documented tool output you expected.
     validations:
-      required: true
+      required: false
   - type: textarea
     id: actual
     attributes:
