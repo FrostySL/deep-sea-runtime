@@ -28,12 +28,14 @@ public static class GodotLevelBuilder
         ArrayMesh? PistolMesh,
         int RenderedMeshInstances,
         int PlacedLights,
-        int ShadowedLights);
+        int ShadowedLights,
+        Dictionary<ulong, RaycastColliderMetadata> ColliderMetadata);
 
     public static BuiltLevel Build(BsmLevelData level)
     {
         var root = new Node3D { Name = $"Level_{level.MapName}" };
         var matFactory = new GodotMaterialFactory();
+        var colliderMetadata = new Dictionary<ulong, RaycastColliderMetadata>();
 
         // 1) WorldEnvironment — Remastered+ Forward+ Vulkan look (deep Rapture chiaroscuro, ZoneInfo fog/ambient, SSAO, SSR, Bloom)
         var worldEnv = new WorldEnvironment { Name = "RemasteredEnvironment", Environment = CreateRemasteredEnvironment(enableSdfgi: false, level.Atmosphere) };
@@ -73,16 +75,20 @@ public static class GodotLevelBuilder
             var shape = new ConcavePolygonShape3D { Data = ToGodotVectors(level.BspCollisionTriangles), BackfaceCollision = true };
             bspBody.AddChild(new CollisionShape3D { Shape = shape });
             bspRoot.AddChild(bspBody);
+            colliderMetadata.Add(bspBody.GetInstanceId(),
+                new(null, "WorldBSP", null, "BspSolidCollision", 0, IsBspWorld: true));
         }
 
         // 3) Build shared Godot ArrayMesh & CollisionShape per unique StaticMesh ONCE
         var sharedMeshes = new Dictionary<int, ArrayMesh>(level.StaticMeshes.Count);
         var sharedShapes = new Dictionary<int, ConcavePolygonShape3D>();
+        var primaryMaterialRefs = new Dictionary<int, int>();
 
         foreach (var (meshRef, data) in level.StaticMeshes)
         {
             var arrayMesh = new ArrayMesh();
             var colTris = new List<Vector3>();
+            int? primaryMaterialRef = null;
             var gVerts = ToGodotVectors(data.Positions);
             var gNorms = ToGodotVectors(data.Normals);
             var gUvs = ToGodotUvs(data.Uvs);
@@ -92,6 +98,7 @@ public static class GodotLevelBuilder
                 if (level.Materials.TryGetValue(sec.MaterialRef, out var rm) && GodotMaterialFactory.IsHiddenEditorMaterial(rm))
                     continue;
 
+                primaryMaterialRef ??= sec.MaterialRef;
                 int idxCount = sec.TriangleCount * 3;
                 var secIdx = new int[idxCount];
                 Array.Copy(data.Indices, sec.FirstIndex, secIdx, 0, idxCount);
@@ -117,7 +124,10 @@ public static class GodotLevelBuilder
             if (arrayMesh.GetSurfaceCount() > 0)
                 sharedMeshes[meshRef] = arrayMesh;
             if (colTris.Count >= 3)
+            {
                 sharedShapes[meshRef] = new ConcavePolygonShape3D { Data = colTris.ToArray(), BackfaceCollision = true };
+                primaryMaterialRefs.Add(meshRef, primaryMaterialRef.GetValueOrDefault());
+            }
         }
 
         // 3b) Build shared Godot ArrayMeshes for extracted USkeletalMeshes (Splicers, Turrets, Bots, Big Daddies!)
@@ -200,6 +210,9 @@ public static class GodotLevelBuilder
                 body.AddChild(new CollisionShape3D { Shape = colShape });
                 propsRoot.AddChild(body);
                 RegisterNode(inst.ActorExportRef, body);
+                colliderMetadata.Add(body.GetInstanceId(), new(inst.Label ?? inst.ActorName, inst.ClassName,
+                    inst.ActorExportRef, level.StaticMeshes[inst.StaticMeshRef].Name,
+                    primaryMaterialRefs[inst.StaticMeshRef], inst.StaticMeshRef));
             }
         }
 
@@ -445,7 +458,8 @@ public static class GodotLevelBuilder
         var initial = landmarks.Count > 0 ? landmarks[0] : new LevelLandmark("Origin", new Vector3(0, 2, 0), 0f);
 
         return new BuiltLevel(root, worldEnv, fillLight, initial.Position, initial.Yaw, landmarks, actorNodes,
-            sharedMeshes, sharedShapes, sharedSkelMeshes, matFactory, wrenchMesh, pistolMesh, meshInstances, placedLights, shadowedLights);
+            sharedMeshes, sharedShapes, sharedSkelMeshes, matFactory, wrenchMesh, pistolMesh, meshInstances,
+            placedLights, shadowedLights, colliderMetadata);
     }
 
     public static Godot.Environment CreateRemasteredEnvironment(bool enableSdfgi, LevelAtmosphere? atmosphere = null)

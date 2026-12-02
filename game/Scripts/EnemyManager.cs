@@ -827,6 +827,18 @@ public sealed class EnemyManager
         return false;
     }
 
+    public IReadOnlyList<NearbyEnemyInfo> CaptureNearbyEnemies(Vector3 origin, float radiusMeters = 12f, int maxCount = 5) =>
+        _enemies.Select(enemy => new NearbyEnemyInfo(enemy.Label, enemy.PawnClassName, enemy.ActorExportRef,
+                enemy.Unit.Archetype.ToString(), enemy.Unit.State.ToString(), enemy.Unit.Health, enemy.Unit.MaxHealth,
+                origin.DistanceTo(enemy.Root.GlobalPosition), enemy.Unit.IsDead, enemy.Unit.IsShocked, enemy.Root.IsVisibleInTree()))
+            .Where(enemy => enemy.DistanceMeters <= radiusMeters).OrderBy(enemy => enemy.DistanceMeters).Take(maxCount).ToArray();
+
+    public RaycastColliderMetadata? TryResolveEnemyCollider(ulong colliderId)
+    {
+        var enemy = _enemies.Find(e => e.HitBody.GetInstanceId() == colliderId);
+        return enemy is null ? null : new(enemy.Label, enemy.PawnClassName, enemy.ActorExportRef, null, 0);
+    }
+
     public List<string> GetDefeatedIds() =>
         _enemies.Where(e => e.Unit.IsDead).Select(e => e.Unit.Id).ToList();
 

@@ -24,16 +24,12 @@ body:
       placeholder: "1-Medical.bsm"
     validations:
       required: true
-  - type: dropdown
+  - type: input
     id: game_data
     attributes:
       label: Game data and textures
-      options:
-        - Original (2007) with original textures
-        - Original (2007) with the Remastered texture overlay
-        - Reproduces with both texture settings
-        - No game data involved
-        - Texture setting unknown
+      description: State whether you tested with original textures, the Remastered texture overlay, both, or without game data.
+      placeholder: "Original (2007) with the Remastered texture overlay"
     validations:
       required: true
   - type: textarea
@@ -55,6 +51,13 @@ body:
     attributes:
       label: Observed result
       description: Describe what happened, how often, and any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot
+      description: Drag and drop screenshot.png from your F10 report folder (opened via Open Folder). For headless or CLI issues without visuals, write N/A (headless).
     validations:
       required: true
   - type: textarea

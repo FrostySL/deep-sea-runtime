@@ -112,6 +112,7 @@ These bindings are temporary inspection and testing helpers for engine developme
 | `M`, `J` | Toggle mute or skip the current music track. |
 | `F3`, `F4` | Toggle the diagnostic HUD or cycle lighting presets. |
 | `F5`, `F6` | Return to the map spawn or jump to the next available landmark. |
+| `F10` | Open the in-game bug report and diagnostics overlay. Save reports to `user://bugreports/`. |
 | `N` | Toggle noclip (`Space` ascends, `Ctrl` descends, `Shift` increases speed). |
 | `Tab`, `F11` | `Tab` skips the active cutscene and releases movement locks. `F11` triggers the level intro. |
 
