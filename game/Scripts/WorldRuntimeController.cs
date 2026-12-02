@@ -2748,6 +2748,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public void RestoreSave(PlayerSaveState save)
     {
         DiagnosticsBuffer.Clear();
+        CutsceneDirector.ResetPlayerRestrictions();
         _playerState.RestoreFromSave(save);
         if (save.InventorySnapshot is not null)
             InventoryDirector.RestoreSnapshot(save.InventorySnapshot);

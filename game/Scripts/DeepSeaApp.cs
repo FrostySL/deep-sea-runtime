@@ -1170,6 +1170,11 @@ public partial class DeepSeaApp : Node3D
     private void SaveQuickSave()
     {
         if (_worldRuntime is null) return;
+        if (_worldRuntime.CutsceneDirector.IsLevelSavingDisabled)
+        {
+            ShowToast("Saving is disabled during this sequence");
+            return;
+        }
         try
         {
             var save = _worldRuntime.CaptureSave(_currentMap, _player.GlobalPosition, _player.Yaw, _player.Pitch, _enemyManager?.GetDefeatedIds());

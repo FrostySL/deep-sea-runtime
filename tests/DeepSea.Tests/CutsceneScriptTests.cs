@@ -226,6 +226,16 @@ internal static class CutsceneScriptTests
     private static void CheckDirector(Action<string, bool> check)
     {
         var director = new CutsceneDirector();
+        var inhibit = Request("ActionEnableOrDisableLevelSaving", Args(("DisableLevelSaving", true)));
+        var permit = Request("ActionEnableOrDisableLevelSaving", Args());
+        bool disabled = director.HandleWorldAction(inhibit) && director.IsLevelSavingDisabled;
+        check("cutscene_saving_follows_authored_disable_and_release",
+            disabled && director.HandleWorldAction(permit) && !director.IsLevelSavingDisabled);
+        director.HandleWorldAction(inhibit);
+        director.HandleWorldAction(Request("ActionSetOrUnsetInputContext", Args(("Context", "Dialogue"), ("Set", true))));
+        director.ResetPlayerRestrictions();
+        check("ordinary_load_clears_previous_cutscene_input_and_saving_restrictions",
+            !director.IsPlayerInputLocked && !director.IsLevelSavingDisabled);
         director.HandleWorldAction(Request("ActionCinematicFadeView", Args(("fadeAlphaEnd", 0.8f),
             ("fadeStart", new UnrealColor(255, 0, 0, 255)), ("fadeEnd", new UnrealColor(0, 0, 255, 255)),
             ("Duration", 2.0), ("Letterbox", true))));
@@ -272,10 +282,11 @@ internal static class CutsceneScriptTests
         check("cutscene_director_ignores_stale_animation_completion",
             !director.CompleteSequence(started[^2]) && director.ActiveSequenceActors.Count == 1);
         check("cutscene_director_animation_end_behavior_loops", director.ActiveSequenceActors.Single().Loop);
+        director.HandleWorldAction(inhibit);
         director.SkipActiveCutscene();
         hud = director.CaptureHudSnapshot();
         check("cutscene_director_skip_releases_input_and_clears_presentation",
-            !hud.IsPlayerInputLocked && !hud.IsLetterboxed && hud.FadeAlpha == 0 &&
+            !hud.IsPlayerInputLocked && !director.IsLevelSavingDisabled && !hud.IsLetterboxed && hud.FadeAlpha == 0 &&
             hud.ActiveSubtitle is null && director.ActiveSequenceActors.Count == 0 &&
             stopped.Count == 4 && hud.FadeColor == Vector3.Zero && hud.CurrentObjective is { Completed: true });
     }
