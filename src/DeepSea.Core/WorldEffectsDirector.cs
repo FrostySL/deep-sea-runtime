@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using DeepSea.Packages;
 
 namespace DeepSea.Core;
@@ -21,6 +22,7 @@ public sealed record SoundEffectRequest(
     bool Looping, bool IsVoiceOrSpeech)
 {
     public bool AttachToSource { get; init; }
+    public bool IsLocal { get; init; }
 }
 
 public sealed record CameraFeedbackState(
@@ -63,11 +65,14 @@ public sealed record WorldEffectsSnapshot(IReadOnlyList<ActiveVisualEffect> Acti
     public IReadOnlyList<ActiveCameraEffect> CameraEffects { get; init; } = [];
 }
 
-public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
+public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
+    Func<SoundEffectRequest, EffectPlaybackStart?, Task>? playSound = null)
 {
     private readonly Dictionary<long, ActiveVisualEffect> _visuals = [];
     private readonly Dictionary<long, SoundEffectRequest> _sounds = [];
     private readonly List<ActiveCameraEffect> _cameraEffects = [];
+    private readonly ConditionalWeakTable<WorldActionRequest, EffectPlaybackStart> _effectStarts = new();
+    private readonly List<WorldActionRequest> _pendingStarts = [];
     private long _lastVisualId;
     private long _lastSoundId;
 
@@ -77,6 +82,9 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
 
     /// <summary>A request ID of zero stops speech by the supplied actor and tag scope.</summary>
     public event Action<SoundEffectRequest>? SoundEffectStopRequested;
+
+    public bool HasEffectStarted(WorldActionRequest request) =>
+        _effectStarts.TryGetValue(request, out var start) && start.TryStart();
 
     public bool HandleWorldAction(WorldActionRequest request)
     {
@@ -127,14 +135,23 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
 
         string label = ReadActorLabel(request.Args);
         var references = ReadActorRefs(request);
+        var start = request.ActionClass == "ActionPlayEffectAndWaitForStart" ? new EffectPlaybackStart() : null;
         foreach (int actorRef in references.DefaultIfEmpty(0))
         {
             foreach (var visual in visuals)
                 StartVisual(request.Args, tag, actorRef, label, visual, mods);
             foreach (var sound in sounds)
-                RequestSound(tag, actorRef, label, sound, voice);
+            {
+                var preparation = RequestSound(tag, actorRef, label, sound, voice, start);
+                start?.Track(preparation);
+            }
             foreach (var mod in mods)
                 StartCameraEffect(tag, actorRef, label, mod);
+        }
+        if (start is not null)
+        {
+            _effectStarts.AddOrUpdate(request, start);
+            _pendingStarts.Add(request);
         }
         return true;
     }
@@ -200,17 +217,20 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
         return true;
     }
 
-    private void RequestSound(string tag, int actorRef, string label, SoundEffectBinding binding, bool voice)
+    private Task RequestSound(string tag, int actorRef, string label, SoundEffectBinding binding, bool voice,
+        EffectPlaybackStart? start = null)
     {
-        if (binding.SoundNames.Count == 0) return;
+        if (binding.SoundNames.Count == 0) return Task.CompletedTask;
         var sound = new SoundEffectRequest(++_lastSoundId, tag, binding.SpecName, binding.SoundNames,
             actorRef, label, binding.Volume, binding.InnerRadiusMeters, binding.OuterRadiusMeters,
             binding.Looping, voice || IsVoice(binding.SpecName) || binding.SoundNames.Any(IsVoice))
         {
-            AttachToSource = binding.AttachToSource
+            AttachToSource = binding.AttachToSource,
+            IsLocal = binding.IsLocal
         };
         _sounds.Add(sound.RequestId, sound);
         SoundEffectRequested?.Invoke(sound);
+        return playSound?.Invoke(sound, start) ?? Task.CompletedTask;
     }
 
     /// <summary>Releases a request after the audio host finishes playback or fails to resolve a clip.</summary>
@@ -261,10 +281,16 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
                     0f, 0f, 0f, Looping: false, IsVoiceOrSpeech: true));
     }
 
-    public CameraFeedbackState Update(float dt)
+    public CameraFeedbackState Update(float dt, Predicate<WorldActionRequest>? isWaiting = null)
     {
         if (!float.IsFinite(dt) || dt < 0f) throw new ArgumentOutOfRangeException(nameof(dt));
         if (dt == 0f) return GetCameraFeedback();
+        // A timeout or script restart ends the wait, while its play request can still finish preparing.
+        for (int i = _pendingStarts.Count - 1; i >= 0; i--)
+        {
+            var request = _pendingStarts[i];
+            if (isWaiting?.Invoke(request) != true && HasEffectStarted(request)) _pendingStarts.RemoveAt(i);
+        }
 
         foreach (long id in _visuals.Keys.ToArray())
         {
@@ -324,6 +350,8 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
         var sounds = _sounds.Values.ToArray();
         _visuals.Clear();
         _sounds.Clear();
+        _pendingStarts.Clear();
+        _effectStarts.Clear();
         _cameraEffects.Clear();
         foreach (var visual in visuals)
             VisualEffectStopped?.Invoke(visual);
@@ -402,7 +430,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null)
     {
         IReadOnlyList<string> names = tag.StartsWith("vo_S_", StringComparison.OrdinalIgnoreCase)
             ? [tag] : ["vo_S_" + tag, tag];
-        return new(tag, tag, names, 1f, 0f, 0f, Looping: false, AttachToSource: false);
+        return new(tag, tag, names, 1f, 0f, 0f, Looping: false, AttachToSource: false) { IsLocal = true };
     }
 
     private static float? GetVisualLifetime(VisualEffectKind kind) => kind switch

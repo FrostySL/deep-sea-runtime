@@ -35,6 +35,7 @@ public sealed class ClassDefaultsReader
         "ForceShape", "ForceType", "ForceFilter", "ShapeOffset", "IsEnabled",
         "Breadth", "Width", "Height", "ForceDirection", "Impulse",
         "bShockable", "DamagedReactions", "DamageResistanceSetName",
+        "Local", "InnerRadius", "OuterRadius",
         "Attachments", "AnimatedMeshAttachments", "MeshName", "AttachSocket", "TargetAttachmentBone",
         "OpenAnimationName", "CloseAnimationName", "BlockedAnimationName", "BrokenAnimationName",
         "InitialAITypes", "GlobalAITypes", "RepopulationAITypes", "OverriddenAIArchetypeNames",

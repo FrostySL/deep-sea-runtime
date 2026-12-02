@@ -160,6 +160,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Vector3> _liveMarkerPositions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, string> _markerKeysByRef = new();
     private readonly Dictionary<string, float> _liveMarkerYaws = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<Node3D>> _dynamicNodesByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<int>> _dynamicRefsByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -168,9 +169,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
     private readonly Dictionary<int, MoverState> _lastMoverStates = new();
     private readonly List<long> _startedSequenceIdsThisAction = new();
+    private readonly Predicate<WorldActionRequest> _isWaitingForAction;
     private readonly Dictionary<(int ScriptRef, int ActionRef), (WorldActionRequest Request, long[] SequenceIds)> _sequenceWaits = new();
     private readonly HashSet<string> _completedGoals = new(StringComparer.OrdinalIgnoreCase);
-    private WorldActionRequest? _startedEffectRequest;
     private int _nextDynamicActorRef = -100;
     private readonly HashSet<int> _dispatchedWorldActions = new();
     private readonly HashSet<int> _insideTriggers = new();
@@ -288,11 +289,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         StoryDirector.ViewTriggerFired += OnViewTriggerFired;
 
         EffectsCatalog = EffectsCatalogReader.Read(level.Package, classDefaults);
-        EffectsDirector = new WorldEffectsDirector(EffectsCatalog);
+        EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested);
         EffectsRenderer = new WorldEffectsRenderer(levelRoot);
         EffectsDirector.VisualEffectStarted += OnVisualEffectStarted;
         EffectsDirector.VisualEffectStopped += EffectsRenderer.OnEffectStopped;
-        EffectsDirector.SoundEffectRequested += OnSoundEffectRequested;
         EffectsDirector.SoundEffectStopRequested += _audio.StopWorldSound;
 
         _runtimeRoot = new Node3D { Name = "InteractiveRuntime" };
@@ -301,6 +301,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var (key, marker) in level.MarkersByLabel)
         {
             _liveMarkerPositions[key] = ToGodot(marker.Position);
+            _markerKeysByRef.TryAdd(marker.ActorExportRef, key);
             _liveMarkerYaws[key] = marker.YawRadians;
         }
 
@@ -319,6 +320,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _moversByRef.ContainsKey));
 
         ScriptRuntime = LevelScriptRuntime.FromPackage(level.Package, this, level.MapName, classDefaults);
+        _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
                 sourceRef is int actorRef ? $"Source export {actorRef}" : "");
@@ -1061,21 +1063,27 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private void OnVisualEffectStarted(ActiveVisualEffect effect)
     {
         var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel);
-        EffectsRenderer.OnEffectStarted(effect, pos, parent);
+        EffectsRenderer.OnEffectStarted(effect, pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f), parent);
     }
 
-    private void OnSoundEffectRequested(SoundEffectRequest req)
+    private Task OnSoundEffectRequested(SoundEffectRequest req, EffectPlaybackStart? start)
     {
-        bool started = _audio.TryPlayWorldSound(req);
-        if (!started || !req.Looping)
+        Vector3? LocateSource() => ResolveEffectLocation(req.ActorRef, req.ActorLabel,
+            _audio.GetViewport().GetCamera3D(), resolveMarkerByRef: true).Position;
+        bool started = _audio.TryPlayWorldSound(req, LocateSource, start, out var playback);
+        if (started && !req.Looping && start is not null)
+            start.AddLayer(() => EffectsDirector.CompleteSoundEffect(req.RequestId));
+        else if (!started || !req.Looping)
             EffectsDirector.CompleteSoundEffect(req.RequestId);
+        return playback;
     }
 
-    private (Vector3 Position, Node3D? Parent) ResolveEffectLocation(int actorRef, string actorLabel)
+    private (Vector3? Position, Node3D? Parent) ResolveEffectLocation(int actorRef, string actorLabel,
+        Node3D? playerHead = null, bool resolveMarkerByRef = false)
     {
         if (actorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase) ||
             actorLabel.Equals("PlayerHead", StringComparison.OrdinalIgnoreCase))
-            return (_lastPlayerPos + new Vector3(0f, 1.3f, 0f), null);
+            return (playerHead?.GlobalPosition ?? _lastPlayerPos + new Vector3(0f, 1.3f, 0f), playerHead);
 
         if (actorRef != 0)
         {
@@ -1086,6 +1094,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 var n = nodes.FirstOrDefault(GodotObject.IsInstanceValid);
                 if (n is not null) return (n.GlobalPosition, n);
             }
+            if (resolveMarkerByRef && _markerKeysByRef.TryGetValue(actorRef, out string? key))
+                return (_liveMarkerPositions[key], null);
         }
         if (!string.IsNullOrWhiteSpace(actorLabel))
         {
@@ -1103,7 +1113,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         return (n.GlobalPosition, n);
             }
         }
-        return (_lastPlayerPos + new Vector3(0f, 1.4f, 0f), null);
+        return (null, null);
     }
 
     public void TriggerLevelIntro(bool silentToast = false)
@@ -1654,7 +1664,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _bobTime += dt;
         ScriptRuntime.Advance(dt);
         CutsceneDirector.Update(dt);
-        LatestCameraFeedback = EffectsDirector.Update(dt);
+        LatestCameraFeedback = EffectsDirector.Update(dt, _isWaitingForAction);
         EffectsRenderer.Update(dt);
 
         // Advance active RadioLog timer so ActionWaitForQuestLogToFinish completes cleanly across live and simulated playback.
@@ -2345,8 +2355,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ? InventoryDirector.HandleWorldAction(req)
             : false;
         bool effectsHandled = EffectsDirector.HandleWorldAction(req);
-        if (req.ActionClass == "ActionPlayEffectAndWaitForStart" && effectsHandled)
-            _startedEffectRequest = req;
 
         bool moverHandled = MoverController.HandleWorldAction(req);
         if (moverHandled)
@@ -2709,7 +2717,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             return _playerOnFloor;
 
         if (request.ActionClass.Equals("ActionPlayEffectAndWaitForStart", StringComparison.OrdinalIgnoreCase))
-            return ReferenceEquals(_startedEffectRequest, request);
+            return EffectsDirector.HasEffectStarted(request);
 
         if (request.ActionClass.Equals("ActionStopScriptedHandAnimationSequence", StringComparison.OrdinalIgnoreCase))
             return !CutsceneDirector.ActiveSequenceActors.Any(a => a.IsFirstPersonHands);

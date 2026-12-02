@@ -1,0 +1,118 @@
+using DeepSea.Core;
+using Godot;
+
+namespace DeepSea.Game;
+
+/// <summary>One reusable voice with either listener-relative or world-space playback.</summary>
+internal sealed class WorldSoundChannel
+{
+    private readonly AudioStreamPlayer _flat;
+    private readonly AudioStreamPlayer3D _spatial;
+    private SoundEffectRequest? _request;
+    private Func<Vector3?>? _followSource;
+    private bool _positioned;
+    private float _gain;
+    private long _generation;
+
+    private long _reservedId;
+
+    public WorldSoundChannel(Node owner, string name, Action? finished = null)
+    {
+        _flat = new AudioStreamPlayer { Name = name };
+        _spatial = new AudioStreamPlayer3D
+        {
+            Name = $"{name}3D",
+            AttenuationModel = AudioStreamPlayer3D.AttenuationModelEnum.Disabled,
+            AttenuationFilterDb = 0f
+        };
+        owner.AddChild(_flat);
+        owner.AddChild(_spatial);
+        void OnFinished()
+        {
+            _positioned = false;
+            _followSource = null;
+            _request = null;
+            finished?.Invoke();
+        }
+        _flat.Finished += OnFinished;
+        _spatial.Finished += OnFinished;
+    }
+
+    public Action<AudioStream> Prepare(float volumeDb, SoundEffectRequest? request = null,
+        Func<Vector3?>? locateSource = null, EffectPlaybackStart? start = null, Action? onStarted = null)
+    {
+        if (start is not null && request is not null)
+        {
+            long reservation = ++_generation;
+            _reservedId = request.RequestId;
+            return stream => start.AddLayer(() =>
+            {
+                if (_generation == reservation) Prepare(volumeDb, request, locateSource, onStarted: onStarted)(stream);
+            });
+        }
+        Stop();
+        _request = request;
+        if (request is not null && SoundEffectRange.IsBounded(request) && locateSource?.Invoke() is Vector3 position)
+        {
+            _positioned = true;
+            _gain = Mathf.DbToLinear(volumeDb);
+            _spatial.GlobalPosition = position;
+            UpdatePosition();
+            if (request.AttachToSource) _followSource = locateSource;
+        }
+        else
+        {
+            _flat.VolumeDb = volumeDb;
+        }
+
+        long generation = _generation;
+        return stream =>
+        {
+            // A stop, map transition or slot reuse can precede an FSB decode's completion.
+            if (_generation != generation) return;
+            if (_positioned)
+            {
+                _spatial.Stream = stream;
+                _spatial.Play();
+            }
+            else
+            {
+                _flat.Stream = stream;
+                _flat.Play();
+            }
+            onStarted?.Invoke();
+        };
+    }
+
+    public void UpdatePosition()
+    {
+        if (!_positioned || _request is null) return;
+        if (_followSource?.Invoke() is Vector3 source)
+            _spatial.GlobalPosition = source;
+
+        var viewport = _spatial.GetViewport();
+        var listener = viewport.GetAudioListener3D()?.GetListenerTransform().Origin ??
+            viewport.GetCamera3D()?.GetCameraTransform().Origin;
+        if (listener is Vector3 position)
+            _spatial.VolumeLinear = _gain * SoundEffectRange.Gain(_request, position.DistanceTo(_spatial.GlobalPosition));
+    }
+
+    public bool Stop(long requestId = 0)
+    {
+        bool active = requestId == 0 || requestId == _request?.RequestId;
+        if (requestId == 0 || requestId == _reservedId || (_reservedId == 0 && active))
+        {
+            _generation++;
+            _reservedId = 0;
+        }
+        if (!active) return false;
+        _request = null;
+        _followSource = null;
+        _positioned = false;
+        _flat.Stop();
+        _flat.Stream = null;
+        _spatial.Stop();
+        _spatial.Stream = null;
+        return true;
+    }
+}

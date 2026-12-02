@@ -521,6 +521,9 @@ public sealed class LevelScriptRuntime
         (string.Equals(subscribedClass, "MessageSomethingDoneToItem", StringComparison.OrdinalIgnoreCase) &&
             publishedClass.Equals("MessageReceivedInventory", StringComparison.OrdinalIgnoreCase));
 
+    public bool IsWaitingForWorldAction(WorldActionRequest request) =>
+        _active.TryGetValue(request.ScriptRef, out var execution) && ReferenceEquals(execution.WaitingOnWorld, request);
+
     public ScriptRuntimeSnapshot CaptureSnapshot() => new(
         TimeSeconds,
         new Dictionary<string, object>(_globals, StringComparer.OrdinalIgnoreCase),
