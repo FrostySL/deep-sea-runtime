@@ -251,6 +251,7 @@ public sealed class LevelScriptRuntime
     public double TimeSeconds { get; private set; }
     public IReadOnlyDictionary<string, object> Globals => _globals;
     public IReadOnlyDictionary<int, bool> EnabledScripts => _enabled;
+    public event Action<double, string, string, int?>? MessagePublished;
 
     public LevelScriptRuntime(
         IEnumerable<ScriptDefinition> scripts,
@@ -460,6 +461,7 @@ public sealed class LevelScriptRuntime
     private void DeliverMessage(string messageClass, string senderLabel, int? sourceRef,
         IReadOnlyDictionary<string, object?>? fields, bool deferExecution = false)
     {
+        MessagePublished?.Invoke(TimeSeconds, messageClass, senderLabel, sourceRef);
         var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         if (fields is not null)
             foreach (var field in fields)

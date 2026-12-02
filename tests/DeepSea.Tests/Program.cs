@@ -221,6 +221,7 @@ internal static class Program
         Wave6ProgressionTimelineTests.RunUnit(Check);
         Wave6PlaytestRunnerTests.RunUnit(Check);
         Wave6PackageMetadataTests.RunUnit(Check);
+        Wave7BugReportTests.RunUnit(Check);
         CheckWave6SaveRoundtrip(Check);
         if (data is not null)
         {
