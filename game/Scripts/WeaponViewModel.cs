@@ -273,6 +273,9 @@ public partial class WeaponViewModel : Node3D
 
         if (attachmentClassName.Contains("Hypo", StringComparison.OrdinalIgnoreCase))
         {
+            if (holder == _socketAttachmentHolder)
+                root.Position = new Vector3(-11.22449f, 0.40076f, 1.38721f);
+
             var vialMat = new StandardMaterial3D
             {
                 AlbedoColor = new Color(0.92f, 0.18f, 0.14f),
