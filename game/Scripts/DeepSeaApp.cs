@@ -37,6 +37,11 @@ public partial class DeepSeaApp : Node3D
     private float? _overrideCameraPitchDeg;
     private Vector3? _pendingFloorSnapCenter;
     private bool _showHud = true;
+    private bool _gameplayHudVisible = true;
+    private bool _starterLoadout;
+    private string? _playtestScriptPath;
+    private string? _playtestTelemetryPath;
+    private bool _mapExplicitlySpecified;
 
     private BulkTextureCatalog? _origBulk;
     private BulkTextureCatalog? _remBulk;
@@ -51,6 +56,7 @@ public partial class DeepSeaApp : Node3D
     private readonly HandControlProfile _handProfile = new();
     private WorldRuntimeController? _worldRuntime;
     private EnemyManager? _enemyManager;
+    private PlaytestHostAdapter? _playtestAdapter;
 
     private CanvasLayer _uiLayer = null!;
     private ColorRect _damageFlash = null!;
@@ -79,6 +85,8 @@ public partial class DeepSeaApp : Node3D
 
     public override void _ExitTree()
     {
+        _playtestAdapter?.Detach();
+        _playtestAdapter = null;
         _rigLoader?.ClearCaches();
         _builtLevel = null;
         _worldRuntime = null;
@@ -133,6 +141,7 @@ public partial class DeepSeaApp : Node3D
         _rigLoader = new GltfRigLoader();
 
         // Load real BioShock weapon/plasmid configs from ConfigINI.IBF
+        var initialLoadout = _starterLoadout ? PlayerLoadoutPreset.SandboxStarter : PlayerLoadoutPreset.CampaignEmpty;
         string iniPath = Path.Combine(_originalRoot, "Content", "ConfigINI.IBF");
         if (File.Exists(iniPath))
         {
@@ -142,11 +151,12 @@ public partial class DeepSeaApp : Node3D
                 p.MagazineSize, p.MaxAmmoReserve,
                 w.BaseDamage, w.TraceDistanceMeters, w.ShockedBonusMultiplier,
                 p.BaseDamage, p.FireRate, p.ReloadRate,
-                b.EveCost, b.Damage, b.StunSeconds);
+                b.EveCost, b.Damage, b.StunSeconds,
+                initialLoadout);
         }
         else
         {
-            _playerState = new PlayerState();
+            _playerState = new PlayerState(initialLoadout: initialLoadout);
         }
 
         _availableMaps = BsmLevelLoader.DiscoverCampaignMaps(_originalRoot);
@@ -164,12 +174,13 @@ public partial class DeepSeaApp : Node3D
         _handProfile.FireWeaponRequested += PerformPrimaryAttack;
         _handProfile.CastPlasmidRequested += PerformElectroBolt;
         _handProfile.SwapStarted += () => _audio.PlaySfx("switch");
+        _player.ViewModel.BindPlayerState(_playerState);
         _player.ViewModel.BindHandProfile(_handProfile);
 
         BuildUi();
         LoadMap(_currentMap);
 
-        if (_smokeFrames <= 0 && string.IsNullOrEmpty(_screenshotPath))
+        if (_smokeFrames <= 0 && string.IsNullOrEmpty(_screenshotPath) && string.IsNullOrEmpty(_playtestScriptPath))
         {
             DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
             DisplayServer.WindowMoveToForeground();
@@ -184,12 +195,15 @@ public partial class DeepSeaApp : Node3D
         for (int i = 0; i < args.Length; i++)
         {
             string a = args[i];
-            if (a == "--map" && i + 1 < args.Length) _currentMap = args[++i];
+            if (a == "--map" && i + 1 < args.Length) { _currentMap = args[++i]; _mapExplicitlySpecified = true; }
             else if (a == "--original-root" && i + 1 < args.Length) _originalRoot = args[++i];
             else if (a == "--remastered-root" && i + 1 < args.Length) _remasteredRoot = args[++i];
             else if (a == "--no-remastered-textures") originalTexturesOnly = true;
             else if (a == "--texture-mode" && i + 1 < args.Length)
                 originalTexturesOnly |= args[++i].Equals("original", StringComparison.OrdinalIgnoreCase);
+            else if (a == "--starter-loadout") _starterLoadout = true;
+            else if (a == "--playtest-script" && i + 1 < args.Length) _playtestScriptPath = args[++i];
+            else if (a == "--playtest-telemetry" && i + 1 < args.Length) _playtestTelemetryPath = args[++i];
             else if (a == "--screenshot" && i + 1 < args.Length) _screenshotPath = args[++i];
             else if (a == "--smoke-frames" && i + 1 < args.Length && int.TryParse(args[++i], out int sf)) _smokeFrames = sf;
             else if (a == "--landmark" && i + 1 < args.Length)
@@ -231,12 +245,26 @@ public partial class DeepSeaApp : Node3D
                 _overrideCameraPitchDeg = cpitch;
         }
         _injectedEvents.Sort((a, b) => a.TimeSeconds.CompareTo(b.TimeSeconds));
+        if (!_mapExplicitlySpecified && !string.IsNullOrWhiteSpace(_playtestScriptPath) && File.Exists(_playtestScriptPath))
+        {
+            try
+            {
+                var def = PlaytestScriptRunner.LoadFromFile(_playtestScriptPath).Definition;
+                if (!string.IsNullOrWhiteSpace(def.MapName))
+                    _currentMap = def.MapName.EndsWith(".bsm", StringComparison.OrdinalIgnoreCase)
+                        ? def.MapName
+                        : def.MapName + ".bsm";
+            }
+            catch { }
+        }
         _originalRoot = GamePaths.FindOriginalRoot(_originalRoot) ?? "";
         _remasteredRoot = GamePaths.FindRemasteredRoot(_remasteredRoot, originalTexturesOnly);
     }
 
     private void LoadMap(string mapFile, PlayerSaveState? pendingRestore = null)
     {
+        _playtestAdapter?.Detach();
+        _playtestAdapter = null;
         if (_builtLevel is not null)
         {
             _builtLevel.Root.QueueFree();
@@ -263,7 +291,7 @@ public partial class DeepSeaApp : Node3D
             data, _builtLevel.Root, _builtLevel.ActorNodes,
             _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
             _rigLoader, _builtLevel.MaterialFactory,
-            _audio, _playerState, _originalRoot, ShowToast);
+            _audio, _playerState, _originalRoot, ShowToast, _handProfile);
         _worldRuntime.LevelChangeRequested += nextMap => CallDeferred(nameof(DeferredLoadMap), nextMap);
 
         _enemyManager = new EnemyManager(
@@ -272,12 +300,37 @@ public partial class DeepSeaApp : Node3D
             _worldRuntime.TryGetRootMotionTrack);
         _enemyManager.SequenceCompleted += seq => _worldRuntime?.CutsceneDirector.CompleteSequence(seq);
         _enemyManager.MovementGoalReached += (lbl, goal) => _worldRuntime?.NotifyMovementGoalReached(lbl, goal);
+        _enemyManager.EnemyDied += (lbl, aref, cls, inst) => _worldRuntime?.NotifyEnemyDied(lbl, aref, cls, inst);
         _worldRuntime.ActorVisibilityChanged += _enemyManager.OnActorVisibilityChanged;
         _worldRuntime.MoverTagMoved += _enemyManager.OnMoverTagMoved;
         _worldRuntime.ForcedPlayerMoveRequested += req =>
         {
             var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel);
             _player.Teleport(pos, yaw);
+        };
+        _worldRuntime.InventoryDirector.InventoryReceived += _ =>
+        {
+            _player.ViewModel.SetWeapon(_playerState.ActiveWeapon);
+            _player.ViewModel.RefreshVisibility();
+            UpdateHud();
+        };
+        _worldRuntime.WorldActionDispatched += req =>
+        {
+            if (req.ActionClass is "ActionGiveItemsToPlayer" or "ActionRemoveItemsFromPlayer" or "ActionRunConsoleCommand")
+            {
+                _player.ViewModel.SetWeapon(_playerState.ActiveWeapon);
+                _player.ViewModel.RefreshVisibility();
+            }
+        };
+        _worldRuntime.CutsceneDirector.HandAttachmentApplied += att =>
+        {
+            _player.ViewModel.ApplyScriptedHandAttachment(att);
+            SyncViewModelVisibility();
+        };
+        _worldRuntime.CutsceneDirector.HandAttachmentRemoved += _ =>
+        {
+            _player.ViewModel.RemoveScriptedHandAttachment();
+            SyncViewModelVisibility();
         };
 
         var choreo = _worldRuntime.ChoreographyDirector;
@@ -310,20 +363,36 @@ public partial class DeepSeaApp : Node3D
         _worldRuntime.SequenceStarted += seq =>
         {
             if (seq.IsFirstPersonHands)
-                _player.ViewModel.PlayCutsceneHandClip(seq.ClipName, seq.AnimationRate, seq.HoldFinalPose, seq.Loop, seq);
+            {
+                if (seq.IsScriptedSequence)
+                    _player.ViewModel.SetScriptedHandSequenceActive(true);
+                if (!string.IsNullOrWhiteSpace(seq.ClipName))
+                    _player.ViewModel.PlayCutsceneHandClip(seq.ClipName, seq.AnimationRate, seq.HoldFinalPose, seq.Loop, seq);
+                SyncViewModelVisibility();
+            }
             else
+            {
                 _enemyManager.OnSequenceStarted(seq);
+            }
         };
         _worldRuntime.SequenceStopped += seq =>
         {
             if (seq.IsFirstPersonHands)
+            {
+                if (seq.IsScriptedSequence)
+                    _player.ViewModel.SetScriptedHandSequenceActive(false);
                 _player.ViewModel.StopCutsceneHandClip();
+                SyncViewModelVisibility();
+            }
             else
+            {
                 _enemyManager.OnSequenceStopped(seq);
+            }
         };
 
         _player.ViewModel.InitializeAnimatedHands(_rigLoader, data, _builtLevel.MaterialFactory);
         _player.ViewModel.ApplyOriginalWeaponMeshes(_builtLevel.WrenchMesh, _builtLevel.PistolMesh);
+        _player.ViewModel.RefreshVisibility();
 
         buildSw.Stop();
         _lastBuildMs = buildSw.Elapsed.TotalMilliseconds;
@@ -357,7 +426,7 @@ public partial class DeepSeaApp : Node3D
         {
             _worldRuntime.RestoreSave(pendingRestore);
             _enemyManager.RestoreDefeated(pendingRestore.DefeatedEnemies);
-            _player.ViewModel.SetWeapon(_playerState.ActiveWeapon);
+            SyncRestoredViewModel();
             _player.Teleport(new Vector3(pendingRestore.PosX, pendingRestore.PosY, pendingRestore.PosZ),
                 pendingRestore.Yaw, pendingRestore.Pitch);
             ShowToast($"Loaded Quicksave ({pendingRestore.MapName})");
@@ -374,13 +443,14 @@ public partial class DeepSeaApp : Node3D
             _player.Teleport(feetPos, rawYaw);
         }
 
-        _player.Noclip = !_runIntroOnLoad && (!string.IsNullOrEmpty(_screenshotPath) || _smokeFrames > 0);
+        bool hasPlaytest = !string.IsNullOrWhiteSpace(_playtestScriptPath);
+        _player.Noclip = !_runIntroOnLoad && !hasPlaytest && (!string.IsNullOrEmpty(_screenshotPath) || _smokeFrames > 0);
         string localizedMapPath = Path.Combine(_originalRoot, "Content", "Maps", Path.GetFileNameWithoutExtension(mapPath) + "_int.bsm");
         _audio.OnMapLoaded(data.MapName, data.Package, File.Exists(localizedMapPath) ? localizedMapPath : null);
 
         _nextInjectedEventIndex = 0;
         bool interactiveLoad = string.IsNullOrEmpty(_screenshotPath) && _smokeFrames <= 0;
-        if (pendingRestore is null && (interactiveLoad || _runIntroOnLoad))
+        if (pendingRestore is null && (interactiveLoad || _runIntroOnLoad || hasPlaytest))
         {
             _worldRuntime.TriggerLevelIntro(silentToast: true);
             FlushDueInjectedEvents();
@@ -394,12 +464,31 @@ public partial class DeepSeaApp : Node3D
                     float dtStep = MathF.Min(step, rem);
                     rem -= dtStep;
                     _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
-                        _player.ApplyMoverCarry, _player.LastFloorRid);
+                        _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor());
                     FlushDueInjectedEvents();
                     _worldRuntime.AdvanceActiveAnimations(dtStep);
                     _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space);
                     _enemyManager.AdvanceActiveAnimations(dtStep);
                 }
+            }
+        }
+
+        if (hasPlaytest)
+        {
+            try
+            {
+                var runner = PlaytestScriptRunner.LoadFromFile(_playtestScriptPath!);
+                _playtestAdapter = new PlaytestHostAdapter(
+                    runner, _player, _playerState, _handProfile, _worldRuntime, _enemyManager,
+                    PerformInteract, PerformPrimaryAttack, PerformElectroBolt,
+                    TrySelectPlayerWeapon, SkipActiveCutsceneAndLocks);
+                GD.Print($"[Deep Sea Runtime] Playtest script loaded: {Path.GetFileName(_playtestScriptPath)} ({runner.Definition.Steps.Count} steps)");
+            }
+            catch (Exception ex)
+            {
+                GD.PushError($"Playtest script load failed: {ex.Message}");
+                _ = QuitAsync(1);
+                return;
             }
         }
 
@@ -450,11 +539,16 @@ public partial class DeepSeaApp : Node3D
         _damageFlashTimer = 0.28f;
         if (_playerState.Health <= 0f && _builtLevel is not null)
         {
+            var invSnapshot = _worldRuntime?.InventoryDirector.CaptureSnapshot();
             _playerState.RestoreFromSave(new PlayerSaveState(
                 _currentMap, 0, 0, 0, 0, 0, 75f, 60f,
                 _playerState.MedKits, _playerState.EveHypos, _playerState.Dollars, _playerState.Adam,
                 _playerState.PistolMagSize, _playerState.PistolReserve, _playerState.ActiveWeapon.ToString(),
-                new(), new(), new(), new(), null, null));
+                new(), new(), new(), new(), null, null,
+                InventorySnapshot: invSnapshot));
+            if (invSnapshot is not null)
+                _worldRuntime?.InventoryDirector.RestoreSnapshot(invSnapshot);
+            _player.ViewModel.RefreshVisibility();
             _player.Teleport(_builtLevel.SpawnPosition, _builtLevel.SpawnYawRadians);
             _audio.PlaySfx("save");
             ShowToast("Reconstructed at Vita-Chamber");
@@ -697,10 +791,71 @@ public partial class DeepSeaApp : Node3D
 
     private void ApplyGameplayHudVisibility(bool visible)
     {
+        _gameplayHudVisible = visible;
         if (_vitalsPanel is not null) _vitalsPanel.Visible = visible;
         if (_weaponPanel is not null) _weaponPanel.Visible = visible;
         if (_crosshair is not null) _crosshair.Visible = visible;
-        if (_player?.ViewModel is not null) _player.ViewModel.Visible = visible;
+        SyncViewModelVisibility();
+    }
+
+    private void SyncViewModelVisibility()
+    {
+        if (_player?.ViewModel is not null)
+            _player.ViewModel.Visible = _gameplayHudVisible || _player.ViewModel.IsInScriptedHandCutscene;
+    }
+
+    private void SyncRestoredViewModel()
+    {
+        _player.ViewModel.SetWeapon(_playerState.ActiveWeapon);
+        if (_worldRuntime is not null)
+        {
+            var cs = _worldRuntime.CutsceneDirector;
+            _player.ViewModel.SetScriptedHandSequenceActive(cs.IsScriptedHandSequenceActive);
+            if (cs.ActiveHandAttachment is { } att)
+                _player.ViewModel.ApplyScriptedHandAttachment(att);
+            else
+                _player.ViewModel.RemoveScriptedHandAttachment();
+        }
+        _player.ViewModel.RefreshVisibility();
+        SyncViewModelVisibility();
+    }
+
+    private void SkipActiveCutsceneAndLocks()
+    {
+        if (_worldRuntime is null) return;
+        _worldRuntime.CutsceneDirector.SkipActiveCutscene();
+        _worldRuntime.ChoreographyDirector.ReleasePlayerLocks();
+        _player.MovementDisabled = false;
+        _player.ViewModel.SetScriptedHandSequenceActive(false);
+        _player.ViewModel.RemoveScriptedHandAttachment();
+        _player.ViewModel.StopCutsceneHandClip();
+        _player.ViewModel.RefreshVisibility();
+        ApplyGameplayHudVisibility(true);
+        ShowToast("Skipped active cutscene / unlocked movement & HUD");
+    }
+
+    private void TrySelectPlayerWeapon(ActiveWeaponKind weapon)
+    {
+        if (!_playerState.TrySelectWeapon(weapon))
+            return;
+        _player.ViewModel.SetWeapon(weapon);
+        if (_handProfile.ActiveHand == ActiveHandMode.Plasmid)
+        {
+            if (_playerState.HasAnyPlasmid)
+                _handProfile.PressSecondary();
+            else
+                _handProfile.ForceActiveHand(ActiveHandMode.Weapon);
+        }
+        _player.ViewModel.RefreshVisibility();
+        ShowToast(weapon == ActiveWeaponKind.Wrench
+            ? "Equipped Pipe Wrench"
+            : $"Equipped Pistol ({_playerState.PistolMag}/{_playerState.PistolReserve})");
+    }
+
+    private void PerformInteract()
+    {
+        if (_enemyManager?.TryLootDeadBody(_player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z) != true)
+            _worldRuntime?.TryInteract(_player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z);
     }
 
     private void ToggleMapMenu(bool open)
@@ -709,6 +864,13 @@ public partial class DeepSeaApp : Node3D
         _player.InputLocked = open || (_worldRuntime?.CutsceneDirector.IsPlayerInputLocked ?? false);
         Input.MouseMode = open ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
     }
+
+    private string LightingModeLabel => _lightingMode switch
+    {
+        0 => "Remastered+",
+        1 => "Ultra (+SDFGI)",
+        _ => "Bright Debug"
+    };
 
     private void ApplyLightingPreset()
     {
@@ -719,7 +881,7 @@ public partial class DeepSeaApp : Node3D
             1 => GodotLevelBuilder.CreateRemasteredEnvironment(enableSdfgi: true, _currentAtmosphere),
             _ => GodotLevelBuilder.CreateNeutralDebugEnvironment()
         };
-        _builtLevel.FillLight.LightEnergy = _lightingMode == 2 ? 0.65f : 0.0f;
+        _builtLevel.FillLight.LightEnergy = _lightingMode == 2 ? 1.6f : 0.0f;
     }
 
     public override void _Input(InputEvent @event)
@@ -744,14 +906,7 @@ public partial class DeepSeaApp : Node3D
             switch (key.Keycode)
             {
                 case Key.Tab:
-                    if (_worldRuntime is not null)
-                    {
-                        _worldRuntime.CutsceneDirector.SkipActiveCutscene();
-                        _worldRuntime.ChoreographyDirector.ReleasePlayerLocks();
-                        _player.MovementDisabled = false;
-                        ApplyGameplayHudVisibility(true);
-                        ShowToast("Skipped active cutscene / unlocked movement & HUD");
-                    }
+                    SkipActiveCutsceneAndLocks();
                     break;
                 case Key.Escape:
                     if (_mapPanel.Visible) ToggleMapMenu(false);
@@ -767,6 +922,7 @@ public partial class DeepSeaApp : Node3D
                 case Key.F4:
                     _lightingMode = (_lightingMode + 1) % 3;
                     ApplyLightingPreset();
+                    ShowToast($"Lighting: {LightingModeLabel} ([F4] cycle)");
                     UpdateHud();
                     break;
                 case Key.F5:
@@ -789,18 +945,10 @@ public partial class DeepSeaApp : Node3D
                     if (!_mapPanel.Visible) _player.Noclip = !_player.Noclip;
                     break;
                 case Key.Key1:
-                    _playerState.SelectWeapon(ActiveWeaponKind.Wrench);
-                    _player.ViewModel.SetWeapon(ActiveWeaponKind.Wrench);
-                    if (_handProfile.ActiveHand == ActiveHandMode.Plasmid)
-                        _handProfile.PressSecondary();
-                    ShowToast("Equipped Pipe Wrench");
+                    TrySelectPlayerWeapon(ActiveWeaponKind.Wrench);
                     break;
                 case Key.Key2:
-                    _playerState.SelectWeapon(ActiveWeaponKind.Pistol);
-                    _player.ViewModel.SetWeapon(ActiveWeaponKind.Pistol);
-                    if (_handProfile.ActiveHand == ActiveHandMode.Plasmid)
-                        _handProfile.PressSecondary();
-                    ShowToast($"Equipped Pistol ({_playerState.PistolMag}/{_playerState.PistolReserve})");
+                    TrySelectPlayerWeapon(ActiveWeaponKind.Pistol);
                     break;
                 case Key.R:
                     if (_playerState.StartReload())
@@ -811,8 +959,7 @@ public partial class DeepSeaApp : Node3D
                     }
                     break;
                 case Key.E:
-                    if (_enemyManager?.TryLootDeadBody(_player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z) != true)
-                        _worldRuntime?.TryInteract(_player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z);
+                    PerformInteract();
                     break;
                 case Key.Q:
                     _handProfile.PressPlasmid();
@@ -959,7 +1106,7 @@ public partial class DeepSeaApp : Node3D
             {
                 _worldRuntime.RestoreSave(save);
                 _enemyManager?.RestoreDefeated(save.DefeatedEnemies);
-                _player.ViewModel.SetWeapon(_playerState.ActiveWeapon);
+                SyncRestoredViewModel();
                 _player.Teleport(new Vector3(save.PosX, save.PosY, save.PosZ), save.Yaw, save.Pitch);
                 _audio.PlaySfx("save");
                 ShowToast($"Quickloaded ({save.MapName})");
@@ -1000,9 +1147,13 @@ public partial class DeepSeaApp : Node3D
         _playerState.Step(dt);
         _handProfile.Advance(dt);
         _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
-            _player.ApplyMoverCarry, _player.LastFloorRid);
+            _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor());
         FlushDueInjectedEvents();
         _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState);
+        SyncViewModelVisibility();
+
+        if (_playtestAdapter is not null && !_playtestAdapter.IsFinished)
+            _playtestAdapter.Step(dt);
 
         // Apply CutsceneDirector visual state (fade, letterbox, subtitles, objective, training tips, input lock) + Camera Shake/Blur
         if (_worldRuntime is not null)
@@ -1054,6 +1205,20 @@ public partial class DeepSeaApp : Node3D
         }
 
         if (_renderedFrames % 4 == 0) UpdateHud();
+
+        if (_playtestAdapter is { IsFinished: true })
+        {
+            UpdateHud();
+            _playtestAdapter.WriteTelemetry(_playtestTelemetryPath);
+            var report = _playtestAdapter.Runner.BuildTelemetryReport();
+            GD.Print($"[Deep Sea Runtime] Playtest finished: Succeeded={report.Succeeded} Steps={report.StepResults.Count} " +
+                     $"Duration={report.TotalDurationSeconds:F2}s Stuck={_playtestAdapter.Runner.StuckSeconds:F2}s Failure={report.FailureReason ?? "none"}");
+            int exitCode = _playtestAdapter.Succeeded ? 0 : 1;
+            _playtestAdapter.Detach();
+            _playtestAdapter = null;
+            _ = QuitAsync(exitCode);
+            return;
+        }
 
         int targetFrames = _smokeFrames > 0 ? _smokeFrames : (!string.IsNullOrEmpty(_screenshotPath) ? 25 : 0);
         if (targetFrames > 0 && _renderedFrames >= targetFrames)
@@ -1233,21 +1398,34 @@ public partial class DeepSeaApp : Node3D
             $"Deep Sea Runtime (Forward+ {driverName}) | Map: {_currentStats.MapName} | FPS: {displayFps:F0} (Load {_currentStats.LoadMilliseconds:F0}ms + GPU {_lastBuildMs:F0}ms)\n" +
             $"Mode: {modeLabel} | Enemies: {_enemyManager?.AliveCount ?? 0}/{_enemyManager?.TotalCount ?? 0} (Anim {_enemyManager?.AnimatedCount ?? 0}) | Doors: {_worldRuntime?.DoorCount ?? 0} ({_worldRuntime?.AuthenticMeshDoorCount ?? 0} real) | Scripts: {_worldRuntime?.FiredScriptActions ?? 0}\n" +
             $"Meshes: {_builtLevel.RenderedMeshInstances} | Lights: {_builtLevel.PlacedLights} | Setpieces: {_worldRuntime?.AnimatedSetpieceCount ?? 0} | VFX: {_worldRuntime?.EffectsRenderer.ActiveVisualCount ?? 0} | Clips: {_rigLoader.Catalog.Count}\n" +
-            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | {mouseHint}  [F2] Maps  [F6] Rooms  [F8/F9] Save  [F11] Intro  [N] Noclip";
+            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | Light: {LightingModeLabel} | {mouseHint}  [F2] Maps  [F4] Light  [F6] Rooms  [F8/F9] Save  [F11] Intro  [N] Noclip";
 
         _healthBar.Value = _playerState.Health;
         _eveBar.Value = _playerState.Eve;
         _vitalsLabel.Text = $"HP {_playerState.Health:F0}  [H] MedKits: {_playerState.MedKits}  |  EVE {_playerState.Eve:F0}  [V] Hypos: {_playerState.EveHypos}  |  ${_playerState.Dollars}  ADAM {_playerState.Adam}";
 
-        string weapStr = _playerState.ActiveWeapon == ActiveWeaponKind.Wrench
-            ? "[1] Pipe Wrench"
-            : _playerState.IsReloading
-                ? "[2] Pistol — Reloading..."
-                : $"[2] Pistol ({_playerState.PistolMag}/{_playerState.PistolReserve}) [R]";
-
-        string handLine = _handProfile.ActiveHand == ActiveHandMode.Weapon
-            ? $"ACTIVE: {weapStr}  |  [RMB] Switch to Plasmid"
-            : $"ACTIVE: Electro Bolt ({_playerState.ElectroBoltEveCost:g} EVE)  |  [RMB] Switch to Weapon";
+        string handLine;
+        if (!_playerState.HasAnyWeapon && !_playerState.HasAnyPlasmid)
+        {
+            handLine = "ACTIVE: Hands Empty";
+        }
+        else if (_handProfile.ActiveHand == ActiveHandMode.Weapon && _playerState.HasAnyWeapon)
+        {
+            string weapStr = _playerState.ActiveWeapon == ActiveWeaponKind.Wrench
+                ? "[1] Pipe Wrench"
+                : _playerState.IsReloading
+                    ? "[2] Pistol — Reloading..."
+                    : $"[2] Pistol ({_playerState.PistolMag}/{_playerState.PistolReserve}) [R]";
+            handLine = _playerState.HasAnyPlasmid
+                ? $"ACTIVE: {weapStr}  |  [RMB] Switch to Plasmid"
+                : $"ACTIVE: {weapStr}";
+        }
+        else
+        {
+            handLine = _playerState.HasAnyWeapon
+                ? $"ACTIVE: Electro Bolt ({_playerState.ElectroBoltEveCost:g} EVE)  |  [RMB] Switch to Weapon"
+                : $"ACTIVE: Electro Bolt ({_playerState.ElectroBoltEveCost:g} EVE)";
+        }
 
         string audioLine = !string.IsNullOrEmpty(_audio.CurrentVoiceName)
             ? $"Diary: {_audio.CurrentVoiceName}"
