@@ -293,7 +293,13 @@ public static class MaterialReader
                 twoSided = true;
             }
 
-            float distortionStrength = props.GetFloat("DistortionStrength", 0f);
+            props.TryGet("DistortionStrength", out var distortion);
+            float distortionStrength = distortion?.Value switch
+            {
+                byte strength => strength,
+                float strength => strength,
+                _ => 0f
+            };
             var (sw, sh) = albedoTex > 0 && textureSizes.TryGetValue(albedoTex, out var dim) ? dim : (256, 256);
 
             return cache[materialRef] = new ResolvedMaterial(

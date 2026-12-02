@@ -33,13 +33,21 @@ internal static class Wave6PackageMetadataTests
             string maps = Path.Combine(fixture.FullName, "Content", "Maps");
             Directory.CreateDirectory(maps);
             string path = Path.Combine(maps, "Fixture.bsm");
-            WritePickupFixture(path);
+            WritePackageFixture(path);
             var level = BsmLevelLoader.LoadMap(path, decodeTextures: false);
             check("wave6_pickup_inherits_loot_slot_and_prompts_and_uses_min_stack",
                 level.Interactables is [{ ClassName: "FixtureContainer", Kind: InteractableKind.Weapon,
                     ItemClassName: "FixtureItems.FixtureItem", ItemClassRef: -4, StackSize: 3,
                     FriendlyName: "Fixture Pickup", UseVerbText: "Collect" }] && level.Destructibles.Count == 0,
                 level.Interactables.FirstOrDefault()?.ToString());
+
+            foreach (var (name, expected) in new[] { ("ByteDistortion", 173f), ("FloatDistortion", 61.5f), ("PlainSurface", 0f) })
+            {
+                var export = level.Package.Exports.Single(item => item.Name == name);
+                var material = MaterialReader.Resolve(level.Package, export.Index, [], []);
+                check($"material_distortion_{name}", material.ClassName == "Shader" && material.DistortionStrength == expected,
+                    $"strength={material.DistortionStrength}, expected={expected}");
+            }
         }
         finally
         {
@@ -47,7 +55,7 @@ internal static class Wave6PackageMetadataTests
         }
     }
 
-    private static void WritePickupFixture(string path)
+    private static void WritePackageFixture(string path)
     {
         var names = new Dictionary<string, int> { ["None"] = 0 };
         var exports = new List<(string Name, int Class, int Super, byte[] Payload)>();
@@ -84,6 +92,11 @@ internal static class Wave6PackageMetadataTests
             writer.Write(19);
             Compact(writer, model);
         }));
+
+        int shaderClass = Add("Shader", 0, []);
+        Add("ByteDistortion", shaderClass, Object(w => Tag(w, "DistortionStrength", PropertyKind.Byte, b => b.Write((byte)173))));
+        Add("FloatDistortion", shaderClass, Object(w => Tag(w, "DistortionStrength", PropertyKind.Float, b => b.Write(61.5f))));
+        Add("PlainSurface", shaderClass, Object(_ => { }));
 
         (string Name, string Class, int Outer)[] imports =
         [

@@ -158,6 +158,12 @@ internal static class Wave2DoorsShadersTests
             handsMaterial is { ShaderKind: MaterialShaderKind.Facing, AlbedoTextureRef: > 0, EmissionTextureRef: 0, EmissiveBrightness: 0 },
             $"albedo ref={handsMaterial?.AlbedoTextureRef}, emission ref={handsMaterial?.EmissionTextureRef}");
 
+        var waterline = level.Materials.Values.SingleOrDefault(m => m.FullName == "FX_tex.SurfaceTension_Shader");
+        check("welcome_waterline_refraction_inputs",
+            waterline is { DistortionStrength: 255, AlbedoTextureRef: 0, BlendMode: MaterialBlendMode.Transparent } &&
+            level.Textures.ContainsKey(waterline.NormalTextureRef) && level.Textures.ContainsKey(waterline.OpacityTextureRef),
+            $"strength={waterline?.DistortionStrength}, normal={waterline?.NormalTextureRef}, opacity={waterline?.OpacityTextureRef}");
+
         CheckWelcomeEnemies(level, check);
 
         LevelDoor? FindDoor(string label) => level.Doors.FirstOrDefault(door => Matches(door.Label, label));
