@@ -106,9 +106,22 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public bool IsShockable { get; }
         public bool Collected { get; set; }
         public bool Activated { get; set; }
+        public MeshInstance3D? InitiallyHiddenPickupMesh { get; init; }
+        public PickupAim? Aim { get; init; }
         public PickupState(LevelInteractable data, Node3D root, bool hasOriginalMesh, bool isShockable)
         {
             Data = data; Root = root; HasOriginalMesh = hasOriginalMesh; IsShockable = isShockable;
+        }
+
+        public void SetScriptVisibility(bool visible, bool destroyed)
+        {
+            if (destroyed) Collected = true;
+            if (InitiallyHiddenPickupMesh is { } mesh)
+            {
+                visible &= !Collected;
+                mesh.Visible = visible;
+            }
+            Root.Visible = visible;
         }
     }
 
@@ -1531,30 +1544,23 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         foreach (var item in _level.Interactables)
         {
-            bool hasOriginalMesh = _actorNodes.ContainsKey(item.ActorExportRef);
+            var origNodes = _actorNodes.GetValueOrDefault(item.ActorExportRef);
+            var originalMesh = origNodes?.OfType<MeshInstance3D>().FirstOrDefault(node =>
+                node.Mesh is { } mesh && mesh.GetAabb().Size.LengthSquared() > 1e-6f);
+            bool hasOriginalMesh = origNodes is not null;
             bool hasMeta = placementByRef.TryGetValue(item.ActorExportRef, out var meta);
             bool isShockable = hasMeta && meta!.IsShockable;
             bool initiallyHidden = hasMeta && !meta!.Visible;
 
             Vector3 anchorPos = ToGodot(item.Position) + (hasOriginalMesh ? Vector3.Zero : new Vector3(0f, 0.15f, 0f));
-            if (hasOriginalMesh && _actorNodes.TryGetValue(item.ActorExportRef, out var origNodes))
+            if (origNodes is not null)
             {
                 foreach (var body in origNodes.OfType<StaticBody3D>())
                     _dynamicColliderMetadata.TryAdd(body.GetInstanceId(),
                         new(item.Label, item.ClassName, item.ActorExportRef, null, 0));
 
-                foreach (var n in origNodes)
-                {
-                    if (n is MeshInstance3D mi && mi.Mesh is not null)
-                    {
-                        var aabb = mi.Mesh.GetAabb();
-                        if (aabb.Size.LengthSquared() > 1e-6f)
-                        {
-                            anchorPos = mi.GlobalTransform * aabb.GetCenter();
-                            break;
-                        }
-                    }
-                }
+                if (originalMesh is not null)
+                    anchorPos = originalMesh.GlobalTransform * originalMesh.Mesh.GetAabb().GetCenter();
             }
 
             var root = new Node3D
@@ -1616,7 +1622,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
 
             _runtimeRoot.AddChild(root);
-            _interactables.Add(new PickupState(item, root, hasOriginalMesh, isShockable));
+            var hiddenPickupMesh = initiallyHidden && meta?.StaticMesh is not null && PickupAim.IsCollectible(item.Kind)
+                ? originalMesh : null;
+            _interactables.Add(new PickupState(item, root, hasOriginalMesh, isShockable)
+            {
+                InitiallyHiddenPickupMesh = hiddenPickupMesh,
+                Aim = PickupAim.ForStaticMesh(item.Kind, hiddenPickupMesh)
+            });
         }
     }
 
@@ -1893,12 +1905,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var p in _interactables)
         {
             if (p.Collected || !p.Root.Visible) continue;
-            var pos = p.Root.GlobalPosition;
-            float dist = camPos.DistanceTo(pos);
-            if (dist > 3.5f) continue;
-            float dot = camForward.Dot((pos - camPos).Normalized());
-            if (dot < 0.76f) continue;
-            float score = dist * (1.25f - dot) * 0.85f;
+            if (!PickupAim.TryGetScore(p.Aim, p.Root.GlobalPosition, camPos, camForward, out float score)) continue;
             if (score < bestScore) { bestScore = score; bestPickup = p; bestDoor = null; }
         }
 
@@ -2451,8 +2458,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     p.Data.ActorName.Equals(lbl, StringComparison.OrdinalIgnoreCase) ||
                     p.Data.ClassName.Equals(lbl, StringComparison.OrdinalIgnoreCase))
                 {
-                    p.Root.Visible = visible;
-                    if (ch.IsDestroyed) p.Collected = true;
+                    p.SetScriptVisibility(visible, ch.IsDestroyed);
                 }
             }
             if (ch.IsDestroyed)
@@ -2469,8 +2475,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             {
                 if (p.Data.ActorExportRef == aref)
                 {
-                    p.Root.Visible = visible;
-                    if (ch.IsDestroyed) p.Collected = true;
+                    p.SetScriptVisibility(visible, ch.IsDestroyed);
                 }
             }
             if (ch.IsDestroyed)
@@ -2777,9 +2782,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var p in _interactables)
         {
             p.Collected = collected.Contains(p.Data.Label);
-            p.Root.Visible = !p.Collected;
+            p.Root.Visible = !p.Collected && p.InitiallyHiddenPickupMesh is null;
             if (_actorNodes.TryGetValue(p.Data.ActorExportRef, out var nodes))
-                foreach (var n in nodes) n.Visible = !p.Collected;
+                foreach (var node in nodes)
+                {
+                    node.Visible = p.Root.Visible;
+                    // The saved actor state below reapplies destruction and collision overrides.
+                    if (p.InitiallyHiddenPickupMesh is not null && node is StaticBody3D body)
+                        SetCollisionShapesDisabledRecursive(body, false);
+                }
         }
         _triggeredOnce.Clear();
         foreach (var t in save.TriggeredOnceZones) _triggeredOnce.Add(t);
