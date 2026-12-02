@@ -431,6 +431,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             Node3D setpieceRoot;
             AnimationPlayer? animPlayer = null;
             HavokSkeleton? nativeSkeleton = null;
+            string? firstStepClip = sk.ScriptedSequenceSteps.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.AnimationName))?.AnimationName;
             bool isAmbient = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
                              meshHint.Contains("InteriorWires", StringComparison.OrdinalIgnoreCase) ||
                              meshHint.Contains("SecCamera", StringComparison.OrdinalIgnoreCase);
@@ -466,7 +467,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     }
                 }
 
-                string? firstStepClip = sk.ScriptedSequenceSteps.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.AnimationName))?.AnimationName;
                 if (rig.Player is not null &&
                     _rigLoader.ResolveInitialAnimation(rig, meshHint, firstStepClip) is { } resolved)
                 {
@@ -508,7 +508,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     Visible = sk.Visible
                 };
                 _runtimeRoot.AddChild(nativeRoot);
-                RootMotionLibrary.TryGetSkeleton(meshHint, out var resolvedSkeleton);
+                if (!RootMotionLibrary.TryGetInitialConstantPose(meshHint, firstStepClip, out var resolvedSkeleton))
+                    RootMotionLibrary.TryGetSkeleton(meshHint, out resolvedSkeleton);
 
                 int mountedNativeAtt = 0;
                 foreach (var att in sk.Attachments)
