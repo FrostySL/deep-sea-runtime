@@ -30,6 +30,10 @@ public sealed class ClassDefaultsReader
     {
         "StaticMesh", "Mesh", "Skins", "DrawScale", "DrawScale3D", "PrePivot", "bHidden",
         "bCollideActors", "bBlockActors", "bBlockPlayers", "bLocked", "CollisionRadius", "CollisionHeight",
+        "bBlockHavok", "HavokDataClass", "Mass", "Material", "SolidsFraction", "Density",
+        "Friction", "Restitution", "LinearDamping", "AngularDamping",
+        "ForceShape", "ForceType", "ForceFilter", "ShapeOffset", "IsEnabled",
+        "Breadth", "Width", "Height", "ForceDirection", "Impulse",
         "bShockable", "DamagedReactions", "DamageResistanceSetName",
         "Attachments", "AnimatedMeshAttachments", "MeshName", "AttachSocket", "TargetAttachmentBone",
         "OpenAnimationName", "CloseAnimationName", "BlockedAnimationName", "BrokenAnimationName",
