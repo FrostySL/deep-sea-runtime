@@ -82,7 +82,7 @@ public sealed record RootMotionClip(
     public float NetYawRadians => Samples.Count == 0 ? 0f : Samples[^1].YawRadians - Samples[0].YawRadians;
 }
 
-public sealed class RootMotionLibrary
+public sealed partial class RootMotionLibrary
 {
     private readonly Dictionary<string, RootMotionClip> _clips = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HavokSkeleton> _skeletons = new(StringComparer.OrdinalIgnoreCase);
@@ -140,7 +140,7 @@ public sealed class RootMotionLibrary
 }
 
 /// <summary>Reads extracted motion from 32-bit little-endian Havok 4.1 packfiles.</summary>
-public static class HavokRootMotionReader
+public static partial class HavokRootMotionReader
 {
     private const int WrapperPrefixSize = 8;
     private const int WrapperNativeHeaderSize = 8;
@@ -377,6 +377,7 @@ public static class HavokRootMotionReader
         if (index is null)
             return;
 
+        HavokSkeleton? poseRig = null;
         foreach (var (skelAddress, className) in index.Classes)
         {
             if (className != "hkSkeleton")
@@ -384,10 +385,13 @@ public static class HavokRootMotionReader
             if (ReadSkeleton(bytes, index, skelAddress, packageKey, wrapperName) is { } skeleton)
             {
                 library.AddSkeleton(skeleton);
+                if (index.Classes.Values.Count(name => name == "hkSkeleton") == 1)
+                    poseRig = skeleton;
                 break;
             }
         }
 
+        var poseClips = library.RegisterPoseClips(packageKey, wrapperName);
         if (!index.Contains(index.Root, animationCountField + sizeof(int)) ||
             !index.TryGetPointer(index.Root.At(animationTableField), out Address entries))
             return;
@@ -403,12 +407,21 @@ public static class HavokRootMotionReader
         {
             Address entry = entries.At(i * animationEntrySize);
             if (!index.TryGetPointer(entry, out Address nameAddress) ||
-                !TryReadString(bytes, index, nameAddress, out string? name) ||
-                library.TryGetClip(name, out _) ||
-                !index.TryGetPointer(entry.At(8), out Address binding) ||
+                !TryReadString(bytes, index, nameAddress, out string? name))
+                continue;
+
+            if (!index.TryGetPointer(entry.At(8), out Address binding) ||
                 index.Classes.GetValueOrDefault(binding) != "hkAnimationBinding" ||
-                !index.TryGetPointer(binding, out Address animation) ||
-                !index.Contains(animation, 24) ||
+                !index.TryGetPointer(binding, out Address animation))
+            {
+                poseClips.Add(i, name, null);
+                continue;
+            }
+
+            poseClips.Add(i, name, poseRig is not null && index.Classes.GetValueOrDefault(animation) == "hkWaveletSkeletalAnimation"
+                ? ReadConstantPose(bytes, index, binding, animation, poseRig) : null);
+
+            if (library.TryGetClip(name, out _) || !index.Contains(animation, 24) ||
                 index.Classes.GetValueOrDefault(animation) is not (
                     "hkInterleavedSkeletalAnimation" or "hkWaveletSkeletalAnimation" or "hkDeltaCompressedSkeletalAnimation") ||
                 !index.TryGetPointer(animation.At(20), out Address frame) ||

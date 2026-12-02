@@ -11,6 +11,7 @@ internal static class Wave5HavokRootMotionTests
     {
         CheckSynthetic(check);
         CheckSyntheticSkeletonLookup(check);
+        NativeConstantPoseTests.Run(check);
     }
 
     private static void CheckSyntheticSkeletonLookup(Action<string, bool, string?> check)
@@ -329,6 +330,18 @@ internal static class Wave5HavokRootMotionTests
                     MathF.Abs(b2.ModelRotation.X - (-0.0871557f)) < 0.001f;
                 check("wave5_havok_original_welcome_bathysphere_skeleton_bone02", hasSphereSkel,
                     sphereSkel is null ? "skeleton missing" : $"bones={sphereSkel.Bones.Count}");
+
+                var cabin = BsmLevelLoader.ReadPlacementMetadata(package, BsmLevelLoader.CreateClassDefaultsReader(root))
+                    .SingleOrDefault(actor => actor.Label == "WelcomeBat");
+                string? meshHint = cabin?.SkeletalMesh is { } mesh ? mesh.Package.GetFullName(mesh.Index) : null;
+                string? firstClip = cabin?.ScriptedSequenceSteps.FirstOrDefault()?.AnimationName;
+                var expectedRotation = new Quaternion(0.045437f, 0.705645f, 0.045437f, 0.705645f);
+                check("native_welcome_placed_cabin_uses_authored_constant_hinge_pose",
+                    firstClip == "BlastDoorPost_Fall" && library.TryGetInitialConstantPose(meshHint, firstClip, out var parked) &&
+                    parked.TryGetBone("Bone02", out var hinge) &&
+                    Vector3.Distance(hinge.ModelPositionMeters, new(-1.14f, 0.62708f, -2.47f)) < 0.002f &&
+                    MathF.Abs(Quaternion.Dot(hinge.ModelRotation, expectedRotation)) > 0.99999f &&
+                    !library.TryGetInitialConstantPose(meshHint, "WelcomeBat_Shake", out _), $"mesh={meshHint}, first={firstClip}");
             }
         }
         Console.WriteLine($"  WAVE5_REAL Original campaign: maps={maps.Count}, wrappers={totalWrappers}, clips={totalClips} (sum per map)");
