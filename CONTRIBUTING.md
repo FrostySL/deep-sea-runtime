@@ -46,8 +46,10 @@ Run the applicable commands from the repository root with the toolchain in the R
 ./scripts/test.ps1 -Mode WithGameData -Configuration Release
 ```
 
-Review and verify your changes yourself so you can explain what the PR does, how you tested it, and any trade-offs. Record the platform, tool versions, commands, results and exit status you verified locally. For text-only changes, check the rendered text, links and commands. Record any gaps in coverage.
+Review the PR diff and verify the evidence so you can explain the change, how it was tested and any trade-offs. Record who ran each check, the revision or source fingerprint tested, commands, results, exit status, platform, tool versions and coverage gaps. For text-only changes, check the rendered text, links and commands.
 
-AI-assisted work is welcome at any level (research, drafting, code, tests or review). Select the applicable AI disclosure level in every PR, including hand-written work. When AI assisted, name the tool, the specific model ID or version (a generic product name alone is not enough), and give a short summary of what the AI handled versus what you checked locally.
+The maintainer can approve a verified wave snapshot and its named review units together. Record the approved snapshot, review units and maintainer approval. The release operator checks each actual PR diff against its approved unit and records the applicable evidence in that PR. Distinguish the maintainer's own playtest, checks run by Codex or another contributor, and CI. A wave approval covers the approved content and review units. Obtain renewed approval for content changes outside that scope.
+
+AI-assisted work is welcome at any level (research, drafting, code, tests or review). Select the applicable AI disclosure level in every PR, including hand-written work. When AI assisted, name the tool and specific model ID or version, and summarize the work and checks it performed alongside any checks performed by people.
 
 The maintainer reviews the evidence before merging. Missing evidence blocks review. The labels `needs-evidence` and `out-of-scope` block merging.

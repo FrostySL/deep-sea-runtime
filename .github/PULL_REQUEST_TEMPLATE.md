@@ -40,8 +40,9 @@ Select every type that applies. For an engine or importer refactor, also select 
 
 ## How I verified this locally <!-- ds:local -->
 
-<!-- Give the commands you ran, the named test or check, the relevant output and the exit status.
-     Record the applicable build and test runs, including ./scripts/test.ps1 -Mode UnitOnly and,
+<!-- For each check, give who ran it, the revision or source fingerprint tested, the command,
+     relevant output and exit status. Distinguish maintainer playtesting, Codex or contributor checks,
+     and CI. Record the applicable build and test runs, including ./scripts/test.ps1 -Mode UnitOnly and,
      for game-data changes, ./scripts/test.ps1 -Mode WithGameData. Include the OS, renderer and versions.
      For captures, record the shot settings and whether you enabled the Remastered texture overlay.
      Share short, redacted results you can publish. -->
@@ -69,7 +70,8 @@ Change purpose:
 <!-- Enter exactly one of bugfix, feature or maintenance in the field above. Use lowercase.
      Small PRs (up to 500 additions plus deletions and up to 15 files) can be opened directly.
      Any PR over 500 additions plus deletions or over 15 changed files requires prior maintainer
-     agreement in the linked issue, the large-pr-approved label, and a commit review order below. -->
+     agreement in the linked issue, the large-pr-approved label, and a commit review order below.
+     For an approved wave, record the maintainer approval, snapshot and review unit here. -->
 
 ## AI disclosure <!-- ds:ai -->
 
@@ -80,18 +82,18 @@ AI-assisted contributions are welcome. Choose one level (include help with resea
 - [ ] Substantial / Agent-driven <!-- ds:ai-substantial -->
 
 <!-- For assisted or agent-driven work, complete all three fields below so reviewers know what was generated
-     and what you verified. Name the tool, the specific model ID or version (not just a generic product name),
-     and a brief summary of what the AI did vs. what you checked yourself. Leave these lines empty for None. -->
+     and who verified them. Name the tool, the specific model ID or version (not just a generic product name),
+     and summarize what the AI did and who performed the local checks. Leave these lines empty for None. -->
 - Tools and interfaces:
 - Models and versions:
 - Workflow and affected work:
 
-## Personal verification <!-- ds:verify -->
+## Verification <!-- ds:verify -->
 
 <!-- Verify that engine and importer changes work without hardcoded map-specific export IDs, actor names or controllers. -->
 
-- [ ] I reviewed and verified the changes myself and can explain what this PR does, how it was tested, and its trade-offs. <!-- ds:read -->
-- [ ] I personally ran the applicable local build and tests, including documentation checks for docs changes, and recorded my commands and results above. <!-- ds:tested -->
+- [ ] I reviewed the PR diff and can explain its scope, evidence and trade-offs. For an approved wave, I checked it against the approved snapshot and review unit. <!-- ds:read -->
+- [ ] I verified that the required checks were run and recorded who ran each one, the tested revision, commands and results. <!-- ds:tested -->
 - [ ] I verified the change against the base-game scope and the map coverage described above. <!-- ds:scope -->
-- [ ] I used independently sourced implementation material and no decompiled original source. I included no original game files or extracted assets in commits or attachments. I have the right to share the evidence above. <!-- ds:clean -->
+- [ ] I verified implementation provenance and the right to share the evidence. The commits and attachments contain no decompiled original source, original game files or extracted assets. <!-- ds:clean -->
 - [ ] I checked that the contribution, including its commit messages and user-facing text, is in English. <!-- ds:english -->
