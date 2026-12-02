@@ -88,7 +88,8 @@ public static class BugReportCollector
         Vector3 normal = result["normal"].AsVector3();
         var collider = result["collider"].AsGodotObject() as Node;
         ulong colliderId = result["collider_id"].AsUInt64();
-        if (!ctx.StaticColliderMetadata.TryGetValue(colliderId, out var metadata))
+        bool hasStaticMetadata = ctx.StaticColliderMetadata.TryGetValue(colliderId, out var metadata);
+        if (!hasStaticMetadata)
             metadata = ctx.DynamicColliderResolver(colliderId);
 
         string? meshName = metadata?.MeshName;
@@ -98,7 +99,8 @@ public static class BugReportCollector
             Transform3D transform = (collider as Node3D)?.GlobalTransform ?? ctx.BuiltLevel.Root.GlobalTransform;
             materialRef = FindBspMaterial(ctx.LevelData, transform, point, normal) ?? materialRef;
         }
-        else if (metadata is { StaticMeshRef: > 0 } && ctx.LevelData.StaticMeshes.TryGetValue(metadata.StaticMeshRef, out var mesh))
+        else if (!hasStaticMetadata && metadata is { StaticMeshRef: > 0 } &&
+                 ctx.LevelData.StaticMeshes.TryGetValue(metadata.StaticMeshRef, out var mesh))
         {
             meshName = mesh.Name;
             materialRef = ResolveStaticMeshMaterial(ctx.LevelData, mesh, materialRef);
