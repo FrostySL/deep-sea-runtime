@@ -6,12 +6,12 @@ namespace DeepSea.Game;
 
 public partial class PlayerController
 {
-    private sealed class CameraPlayback(long id, CameraAnimationBinding binding, CookedCameraAnimation clip,
+    private sealed class CameraPlayback(long id, CameraAnimationBinding binding, IPlayerCameraAnimation clip,
         float time, WorldEffectsDirector effects)
     {
         public readonly long Id = id;
         public readonly CameraAnimationBinding Binding = binding;
-        public readonly CookedCameraAnimation Clip = clip;
+        public readonly IPlayerCameraAnimation Clip = clip;
         public readonly WorldEffectsDirector Effects = effects;
         public float Time = time;
         public Transform3D Pose = clip.Sample(time);
@@ -38,11 +38,16 @@ public partial class PlayerController
         LastFloorRid = null;
     }
 
-    public void StartCameraEffect(ActiveVisualEffect effect, GltfRigLoader loader, WorldEffectsDirector effects)
+    public void StartCameraEffect(ActiveVisualEffect effect, RootMotionLibrary library, GltfRigLoader loader,
+        WorldEffectsDirector effects)
     {
         if (effect.CameraAnimation is not { } settings ||
             !effect.ActorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase)) return;
-        if (!_allowCutsceneMotion || CookedCameraAnimation.TryLoad(loader, settings.ClipName) is not { } clip ||
+        IPlayerCameraAnimation? clip = null;
+        if (_allowCutsceneMotion)
+            clip = library.TryGetCameraClip(settings.ClipName, out var native)
+                ? new PackageCameraAnimation(native) : CookedCameraAnimation.TryLoad(loader, settings.ClipName);
+        if (clip is null ||
             (!settings.Loop && effect.ElapsedSeconds >= clip.DurationSeconds))
         {
             effects.CompleteVisualEffect(effect.InstanceId);
