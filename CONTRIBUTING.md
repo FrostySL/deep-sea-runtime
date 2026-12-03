@@ -1,6 +1,6 @@
 # Contributing to Deep Sea Runtime
 
-Contributions are welcome — including AI-assisted PRs. We use AI tools ourselves during development and PR reviews, so our guidelines focus on keeping changes small, clean-room, verifiable, and easy to review rather than adding bureaucracy.
+Contributions are welcome, including AI-assisted work. Focus each PR on a change you can explain and demonstrate.
 
 Mainline recreates the original PC base game. A proposal should identify the campaign behavior it restores or the part of the engine, tooling or documentation it improves. Rendering improvements can use the optional Remastered texture overlay. Immersive controls, dual-wield combat, custom modes, custom campaigns and gameplay overhauls belong in separate GPLv3 forks.
 
@@ -8,12 +8,18 @@ Use English for code, identifiers, comments, UI, command output, documentation, 
 
 ## When to open an issue
 
+If an issue already exists, consider leaving a short note there about what you plan to tackle so others can avoid duplicating work.
+
+For your first external contribution, fork the repository. For each change, create a branch from upstream `main`, push it to your fork, and open a PR against upstream `main`. Collaborators with push access can use a branch in the project repository.
+
+Open a draft when you want feedback on work in progress. The policy check can report missing evidence while you work. When the evidence is ready, update the description and select **Ready for review**. GitHub reruns the check.
+
 | Change | Before starting work | In the pull request |
 | --- | --- | --- |
 | Small PR (up to 500 lines and up to 15 files) | An issue is optional (open one if you want early feedback on scope or design). | Link an existing issue (`#123`), or put `None` in the related-issue field. |
-| Large PR (over 500 lines or over 15 files) | Obtain the maintainer's agreement in an issue before implementation. | Link the agreed issue (`#123`), list commits in review order, and obtain `large-pr-approved` on the PR. |
+| Large PR (over 500 lines or over 15 files) | Agree with a maintainer in an issue on the scope and how to verify it before implementation. | Link the agreed issue (`#123`), list commits in review order, and obtain `large-pr-approved` on the PR. |
 
-Count additions **plus** deletions. Either more than 500 changed lines **or** more than 15 changed files makes a PR large (whether it is a bug fix, feature or maintenance change). Small PRs of any type — bug fixes, documentation/CI updates, or focused base-game features — can be opened directly without prior approval.
+Count additions **plus** deletions. The limits apply to bug fixes, features and maintenance. Give each independently useful and testable change its own PR. If one fix addresses several reports with the same cause, put one issue in the related-issue field, link the others in the description, and show evidence for each report.
 
 ## Clean-room contributions
 
@@ -46,9 +52,9 @@ Run the applicable commands from the repository root with the toolchain in the R
 ./scripts/test.ps1 -Mode WithGameData -Configuration Release
 ```
 
-Review the PR diff and verify the evidence so you can explain the change, how it was tested and any trade-offs. Record who ran each check, the revision or source fingerprint tested, commands, results, exit status, platform, tool versions and coverage gaps. For text-only changes, check the rendered text, links and commands.
+Have the actual PR diff reviewed by the contributor, a maintainer, or a named review tool such as Codex. Record who or what reviewed it in the `Diff reviewed by:` field. For each applicable check, record who ran it, the revision or source fingerprint, commands, results, exit status, platform, tool versions and coverage gaps. Distinguish contributor, maintainer, tool and CI results. For text-only changes, check the rendered text, links and commands. If you need help running checks that require local game data, ask in the issue or PR and say which checks you need help with.
 
-The maintainer can approve a verified wave snapshot and its named review units together. Record the approved snapshot, review units and maintainer approval. The release operator checks each actual PR diff against its approved unit and records the applicable evidence in that PR. Distinguish the maintainer's own playtest, checks run by Codex or another contributor, and CI. A wave approval covers the approved content and review units. Obtain renewed approval for content changes outside that scope.
+A maintainer can approve a verified wave snapshot and its named review units together. Record that approval, snapshot and applicable unit in each PR, and confirm the actual PR diff matches the approved unit. Obtain renewed approval for changes outside the approved scope.
 
 AI-assisted work is welcome at any level (research, drafting, code, tests or review). Select the applicable AI disclosure level in every PR, including hand-written work. When AI assisted, name the tool and specific model ID or version, and summarize the work and checks it performed alongside any checks performed by people.
 

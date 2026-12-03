@@ -4,6 +4,8 @@ const aiLevels = ['ai-none', 'ai-assisted', 'ai-substantial']
 const confirmations = ['read', 'tested', 'scope', 'clean', 'english']
 const maps = ['0-Lighthouse.bsm', '1-Welcome.bsm', '1-Medical.bsm']
 const localFields = ['Commands', 'Test or check', 'Result and exit status', 'Environment']
+const reviewerField = 'Diff reviewed by'
+const legacyReadTitle = 'I reviewed the PR diff and can explain its scope, evidence and trade-offs. For an approved wave, I checked it against the approved snapshot and review unit.'
 const aiFields = ['Tools and interfaces', 'Models and versions', 'Workflow and affected work']
 const meaningful = value => Boolean(value && value.trim()) &&
   !/^(?:todo|tbd|unknown|skip(?:ped)?|not (?:applicable|yet|tested|run|executed)|n\/?a|none|pending|[-.]+|<[^>]+>|\[[^\]]+\])$/i.test(value.trim())
@@ -74,7 +76,10 @@ function readFields(rows, names, faults) {
       values.get(name).push(line)
     }
   }
-  return key => values.get(key)?.join('\n').trim()
+  return (key, { inline = false } = {}) => {
+    const lines = values.get(key)
+    return inline ? lines?.[0].trim() : lines?.join('\n').trim()
+  }
 }
 
 function readVisualComparison(rows) {
@@ -132,7 +137,8 @@ function inspectPolicy(pr, { base, head, template }, faults) {
     const original = reference.boxes.get(key)
     const submitted = form.boxes.get(key)
     if (!original) throw new Error('Invalid trusted template')
-    if (!submitted || original.section !== submitted.section || original.title !== submitted.title) {
+    const legacyRead = key === 'read' && submitted?.title === legacyReadTitle
+    if (!submitted || original.section !== submitted.section || (original.title !== submitted.title && !legacyRead)) {
       faults.add('Restore the original form checkboxes.')
     }
   }
@@ -161,8 +167,14 @@ function inspectPolicy(pr, { base, head, template }, faults) {
       faults.add('Link both comparison views, or fill in "Test evidence: <test name> | <observed result>" in Before and After with the same synthetic test and its observed result on each revision.')
     }
   }
-  const local = readFields(rows('local'), localFields, faults)
+  const local = readFields(rows('local'), [...localFields, reviewerField], faults)
   for (const key of localFields) if (!meaningful(local(key))) faults.add(`Complete the ${key} field.`)
+  const reviewer = local(reviewerField, { inline: true })
+    ?.replace(/^[*`_]+|[*`_]+$/g, '').replace(/[.!?]+$/, '').trim()
+  const placeholder = /^(?:name|reviewer(?: name)?|(?:a )?(?:named )?tool|contributor, maintainer or named tool|ai|assistant|reviewed|yes|done)$/i
+  if (!meaningful(reviewer) || !/[\p{L}\p{N}]/u.test(reviewer) || placeholder.test(reviewer)) {
+    faults.add('Name the contributor, maintainer or tool that reviewed the diff in the Diff reviewed by field.')
+  }
   const exitResult = local('Result and exit status') || ''
   if (!/(?:\bexit(?:\s+(?:code|status))?\s*[:=]?\s*-?\d+\b|^\s*-?\d+\s*$)/i.test(exitResult)) {
     faults.add('Give the observed exit code in the local result field.')

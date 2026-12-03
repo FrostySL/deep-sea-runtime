@@ -1,5 +1,6 @@
 <!-- Write in English. Keep the headings, checkboxes and field names.
-     Use a draft while collecting evidence. Keep game files and extracted assets out of Git and attachments. -->
+     For an early draft, start with the symptom, how to reproduce it and what you still need to check.
+     Complete the evidence below when the change is ready for review. Keep game files and extracted assets out of Git and attachments. -->
 
 ## What changed and why? <!-- ds:summary -->
 
@@ -40,13 +41,15 @@ Select every type that applies. For an engine or importer refactor, also select 
 
 ## How I verified this locally <!-- ds:local -->
 
-<!-- For each check, give who ran it, the revision or source fingerprint tested, the command,
+<!-- Name the person (a public handle is enough) or tool that reviewed the diff.
+     For each check, give who ran it, the revision or source fingerprint tested, the command,
      relevant output and exit status. Distinguish maintainer playtesting, Codex or contributor checks,
      and CI. Record the applicable build and test runs, including ./scripts/test.ps1 -Mode UnitOnly and,
      for game-data changes, ./scripts/test.ps1 -Mode WithGameData. Include the OS, renderer and versions.
      For captures, record the shot settings and whether you enabled the Remastered texture overlay.
      Share short, redacted results you can publish. -->
 
+- Diff reviewed by:
 - Commands:
 - Test or check:
 - Result and exit status:
@@ -71,7 +74,8 @@ Change purpose:
      Small PRs (up to 500 additions plus deletions and up to 15 files) can be opened directly.
      Any PR over 500 additions plus deletions or over 15 changed files requires prior maintainer
      agreement in the linked issue, the large-pr-approved label, and a commit review order below.
-     For an approved wave, record the maintainer approval, snapshot and review unit here. -->
+     For an approved wave, record the maintainer approval, snapshot and review unit here.
+     Mention an issue for a partial fix. Use a closing keyword only for a fully demonstrated fix. -->
 
 ## AI disclosure <!-- ds:ai -->
 
@@ -92,7 +96,7 @@ AI-assisted contributions are welcome. Choose one level (include help with resea
 
 <!-- Verify that engine and importer changes work without hardcoded map-specific export IDs, actor names or controllers. -->
 
-- [ ] I reviewed the PR diff and can explain its scope, evidence and trade-offs. For an approved wave, I checked it against the approved snapshot and review unit. <!-- ds:read -->
+- [ ] The diff reviewer is named above and checked the scope, evidence and regression risks. For an approved wave, the diff matches the approved snapshot and review unit. <!-- ds:read -->
 - [ ] I verified that the required checks were run and recorded who ran each one, the tested revision, commands and results. <!-- ds:tested -->
 - [ ] I verified the change against the base-game scope and the map coverage described above. <!-- ds:scope -->
 - [ ] I verified implementation provenance and the right to share the evidence. The commits and attachments contain no decompiled original source, original game files or extracted assets. <!-- ds:clean -->
