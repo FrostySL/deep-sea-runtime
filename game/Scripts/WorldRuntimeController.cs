@@ -289,7 +289,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         StoryDirector.RadioLogStarted += OnRadioLogStarted;
         StoryDirector.ViewTriggerFired += OnViewTriggerFired;
 
-        EffectsCatalog = EffectsCatalogReader.Read(level.Package, classDefaults);
+        EffectsCatalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, classDefaults);
         EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested);
         EffectsRenderer = new WorldEffectsRenderer(levelRoot);
         EffectsDirector.VisualEffectStarted += OnVisualEffectStarted;

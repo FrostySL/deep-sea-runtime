@@ -432,6 +432,7 @@ public partial class DeepSeaApp : Node3D
 
         _player.ViewModel.InitializeAnimatedHands(_rigLoader, data, _builtLevel.MaterialFactory);
         _player.ViewModel.SetScriptedHandMesh(new ScriptedHandMesh(data, _builtLevel));
+        _player.ViewModel.InitializeNativeHands(data, _builtLevel.MaterialFactory);
         _player.ViewModel.ApplyOriginalWeaponMeshes(_builtLevel.WrenchMesh, _builtLevel.PistolMesh);
         _player.ViewModel.RefreshVisibility();
 
