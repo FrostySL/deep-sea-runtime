@@ -42,6 +42,7 @@ public sealed record PlacedSkeletalInstance(
     public string? AttachTag { get; init; }
     public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
     public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
+    public Vector3? VisualMeshOriginMeters { get; init; }
 }
 
 public sealed record ActorPlacementMetadata(
@@ -992,31 +993,62 @@ public static class BsmLevelLoader
             enemySpawns[i] = WithEnemyMetadata(spawn, info);
         }
 
+        var aliveBindings = EffectsCatalogReader.ReadAliveVisualSpawns(pkg, defaults);
+        var aliveSources = aliveBindings.Select(binding => binding.SourceClassName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var actorAnchors = placement.Select(info => ReadCleanName(info.EffectiveProperties.Properties, "AttachTag"))
+            .Concat(scriptGraph.Nodes.SelectMany(node => node.Properties)
+                .Where(field => field.Key is "MarkerLabel" or "DestinationLabel" or "TargetActorLabel" or "SpawnLocationLabel")
+                .Select(field => field.Value as string))
+            .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var skeletalPlacements = new List<PlacedSkeletalInstance>();
         foreach (var info in placement)
         {
             if (info.SkeletalMesh is not { } mesh) continue;
             if (doorActorRefs.Contains(info.Actor.Index) || enemyActorRefs.Contains(info.Actor.Index)) continue;
             var effective = info.EffectiveProperties;
+            string? attachTag = ReadCleanName(effective.Properties, "AttachTag");
+            string? tag = ReadCleanName(effective.Properties, "Tag");
+            Vector3? visualOrigin = ReadVisualOrigin(info, mesh, attachTag, tag);
             skeletalPlacements.Add(new(info.Actor.Index, info.Actor.Name, info.ClassName, info.Label,
                 mesh.Index, info.Position, info.BasisX, info.BasisY, info.BasisZ, info.Visible, info.Collidable)
             {
                 MeshReference = mesh,
                 MaterialReferences = info.SkeletalMaterialReferences,
-                AttachTag = ReadCleanName(effective.Properties, "AttachTag"),
-                Tag = ReadCleanName(effective.Properties, "Tag"),
+                AttachTag = attachTag,
+                Tag = tag,
                 Attachments = LoadAttachments(effective),
-                ScriptedSequenceSteps = info.ScriptedSequenceSteps
+                ScriptedSequenceSteps = info.ScriptedSequenceSteps,
+                VisualMeshOriginMeters = visualOrigin
             });
         }
 
         var cameraBots = SecurityCameraBot.Read(pkg, defaults, placement, LoadSkeletalMesh, LoadMeshMaterial);
-        var aliveVisualSpawns = EffectsCatalogReader.ReadAliveVisualSpawns(pkg, defaults)
+        var aliveVisualSpawns = aliveBindings
             .Select(binding => binding with
             {
                 SkeletalMeshRef = LoadSkeletalMesh(binding.SkeletalMeshReference),
                 StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference)
             }).ToArray();
+
+        Vector3? ReadVisualOrigin(ActorPlacementMetadata info, PackageObjectReference mesh, string? attachTag, string? tag)
+        {
+            bool Matches(HashSet<string> names) => names.Contains(info.Actor.Name) ||
+                info.Label is not null && names.Contains(info.Label) || tag is not null && names.Contains(tag);
+
+            if (info.Collidable || attachTag is not null || physicalProps.ContainsKey(info.Actor.Index) ||
+                aliveSources.Contains(info.ClassName) || Matches(actorAnchors) ||
+                !(info.ScriptedSequenceSteps.Count > 0 || scriptedRefs.Contains(info.Actor.Index) || Matches(scriptedNames)) ||
+                !defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "ReactiveAnimatedMesh") ||
+                defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "Pawn") ||
+                defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "Mover") ||
+                defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "ScriptableMover"))
+                return null;
+
+            var geometry = mesh.Package == pkg ? skeletalMeshes.GetValueOrDefault(mesh.Index)
+                : SkeletalMeshReader.TryRead(mesh.Package, mesh.Index);
+            return geometry?.LocalOriginMeters is { } origin && origin != Vector3.Zero ? origin : null;
+        }
         var scriptedHandAttachmentVisuals = LoadScriptedHandAttachmentVisuals();
         NativeFirstPersonRig? nativePlayerHands = null;
         EffectsCatalog? handEffects = null;

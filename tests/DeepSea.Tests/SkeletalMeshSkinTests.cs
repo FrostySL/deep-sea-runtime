@@ -30,6 +30,12 @@ internal static class SkeletalMeshSkinTests
             check("lod0_skin_rejects_empty_rig_or_out_of_range_palette",
                 SkeletalMeshReader.TryRead(package, 1, skinBoneCount: 0) is null &&
                 SkeletalMeshReader.TryRead(package, 1, skinBoneCount: 257) is null, null);
+            check("lod0_mesh_origin_is_decoded_in_runtime_axes_for_both_readers",
+                geometry is { LocalOriginMeters: { } origin } && origin == new Vector3(-2, -3, 1) &&
+                skinned?.LocalOriginMeters == origin, null);
+            var rotated = WriteFixture(path, palette, 0, fourInfluences, meshPitch: 8192);
+            check("lod0_unsupported_mesh_rotation_leaves_geometry_available",
+                SkeletalMeshReader.TryRead(rotated, 1) is { LocalOriginMeters: null, Positions.Length: 3 }, null);
 
             CheckInvalid("empty_palette", [], 0, fourInfluences);
             CheckInvalid("rigid_slot", palette, 4, fourInfluences);
@@ -51,7 +57,8 @@ internal static class SkeletalMeshSkinTests
         }
     }
 
-    private static UnrealPackage WriteFixture(string path, ushort[] palette, byte rigidSlot, byte[] softPairs)
+    private static UnrealPackage WriteFixture(string path, ushort[] palette, byte rigidSlot, byte[] softPairs,
+        int meshPitch = 0)
     {
         using var payloadStream = new MemoryStream();
         using var payload = new BinaryWriter(payloadStream);
@@ -63,7 +70,14 @@ internal static class SkeletalMeshSkinTests
         payload.Write(5);
         payload.Write((byte)1); // One material with a null reference.
         payload.Write((byte)0);
-        payload.Write(new byte[44]);
+        payload.Write(1f);
+        payload.Write(1f);
+        payload.Write(1f);
+        payload.Write(-200f);
+        payload.Write(100f);
+        payload.Write(-300f);
+        payload.Write(meshPitch);
+        payload.Write(new byte[16]); // Remaining rotation components and LOD metadata.
         payload.Write(4);
         payload.Write(3);
         payload.Write((byte)1); // One section with all three vertices and one triangle.

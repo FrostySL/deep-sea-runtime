@@ -449,8 +449,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                                      meshHint.Contains("Bouncer", StringComparison.OrdinalIgnoreCase) ||
                                      meshHint.Contains("Protector", StringComparison.OrdinalIgnoreCase) ||
                                      meshHint.Contains("Rosie", StringComparison.OrdinalIgnoreCase);
-                if (isHumanoidRig && rig.MinY >= -0.15f)
-                    spawnPos.Y -= 0.86f;
+                var legacyOffset = isHumanoidRig && rig.MinY >= -0.15f ? Vector3.Down * 0.86f : Vector3.Zero;
+                // Keep the actor transform used by scripts and shift the mesh and its visual sockets together.
+                if (sk.VisualMeshOriginMeters is { } origin)
+                    rig.ModelRoot.Position -= ToGodot(origin) + basis.Inverse() * legacyOffset;
+                spawnPos += legacyOffset;
                 rig.Root.Name = $"Setpiece_{sk.Label ?? sk.ActorName}";
                 rig.Root.Transform = new Transform3D(basis, spawnPos);
                 rig.Root.Visible = sk.Visible;
@@ -515,17 +518,21 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     RootMotionLibrary.TryGetSkeleton(meshHint, out resolvedSkeleton);
 
                 int mountedNativeAtt = 0;
+                var visualOffset = sk.VisualMeshOriginMeters is { } nativeOrigin ? -ToGodot(nativeOrigin) : Vector3.Zero;
                 foreach (var att in sk.Attachments)
                 {
                     ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
                         ? sm
                         : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var skm) ? skm : null);
                     if (attMesh is null) continue;
+                    var attachmentTransform = ComposeNativeBoneTransform(
+                        resolvedSkeleton, att.SocketName, att.LocationOffsetMeters, att.RotationOffset);
+                    attachmentTransform.Origin += visualOffset;
                     nativeRoot.AddChild(new MeshInstance3D
                     {
                         Name = $"SetpieceAtt_{att.SocketName}",
                         Mesh = attMesh,
-                        Transform = ComposeNativeBoneTransform(resolvedSkeleton, att.SocketName, att.LocationOffsetMeters, att.RotationOffset)
+                        Transform = attachmentTransform
                     });
                     mountedNativeAtt++;
                     SetpieceAttachmentCount++;
@@ -540,7 +547,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         nativeRoot.AddChild(new MeshInstance3D
                         {
                             Name = "NativeMesh",
-                            Mesh = nativeSkelMesh
+                            Mesh = nativeSkelMesh,
+                            Position = visualOffset
                         });
                     }
                 }

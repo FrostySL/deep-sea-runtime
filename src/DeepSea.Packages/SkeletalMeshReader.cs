@@ -26,6 +26,8 @@ public sealed record SkeletalMeshData(
     float MaxY)
 {
     public SkeletalMeshSkinData? Skin { get; init; }
+    /// <summary>Mesh origin in runtime axes for the unit-scale, unrotated mesh header layout.</summary>
+    public Vector3? LocalOriginMeters { get; init; }
 }
 
 /// <summary>
@@ -69,6 +71,8 @@ public static class SkeletalMeshReader
             var materialRefs = new int[matCount];
             for (int i = 0; i < matCount; i++)
                 materialRefs[i] = r.ReadCompactIndex();
+
+            Vector3? localOrigin = ReadUnscaledOrigin(r);
 
             // 2) Locate LOD0 Vengeance (4, 3) header cleanly
             int lodPos = -1;
@@ -220,13 +224,26 @@ public static class SkeletalMeshReader
             if (!float.IsFinite(minY)) { minY = 0f; maxY = 1.8f; }
             return new SkeletalMeshData(exp.Index, exp.Name, positions, cwNormals, uvs, indices, sections.ToArray(), minY, maxY)
             {
-                Skin = skin
+                Skin = skin,
+                LocalOriginMeters = localOrigin
             };
         }
         catch
         {
             return null;
         }
+    }
+
+    private static Vector3? ReadUnscaledOrigin(UnrealReader header)
+    {
+        if (header.Remaining < 36 || header.ReadVector3() != Vector3.One)
+            return null;
+
+        Vector3 origin = header.ReadVector3();
+        return header.ReadRotator() == default &&
+            float.IsFinite(origin.X) && float.IsFinite(origin.Y) && float.IsFinite(origin.Z)
+            ? UnrealCoords.ToGodotPoint(origin)
+            : null;
     }
 
     private static SkeletalMeshSkinData? TryReadSkin(UnrealReader paletteReader, int paletteCount, int rigBoneCount,
