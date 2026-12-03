@@ -158,6 +158,8 @@ public static partial class HavokRootMotionReader
     private const int SectionHeaderSize = 48;
     private const int PointerSize = 4;
     private const int VectorSize = 16;
+    private const int AnimationEntrySize = 12;
+    private const int ReferenceTransformSize = 48;
 
     public static RootMotionLibrary ReadFromPackage(UnrealPackage package)
     {
@@ -165,25 +167,15 @@ public static partial class HavokRootMotionReader
         var library = new RootMotionLibrary();
         foreach (ExportEntry export in package.Exports)
         {
-            if (export.SerialSize < HeaderSize || export.SerialOffset < 0 ||
-                export.SerialSize > int.MaxValue - export.SerialOffset ||
-                package.GetClassName(export) != "AnimationPackageWrapper")
+            if (package.GetClassName(export) != "AnimationPackageWrapper")
                 continue;
 
             try
             {
-                var reader = new UnrealReader(package.GetPayload(export), WrapperPrefixSize);
-                // The empty property list ends with a variable-width FName.
-                if (!reader.ReadFName(package.Names).Equals("None", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                // A compact-size TArray<byte> follows the native header and can have trailing data.
-                reader.Skip(WrapperNativeHeaderSize);
-                int length = reader.ReadCompactIndex();
-                if (length >= HeaderSize && length <= reader.Remaining)
+                if (TryReadAnimationWrapper(package, export, out var bytes))
                 {
                     string outerKey = export.Outer != 0 ? package.GetFullName(export.Outer) : export.Name;
-                    ReadPackfile(reader.ReadSpan(length), package.PackageName, outerKey, export.Name, library);
+                    ReadPackfile(bytes.Span, package.PackageName, outerKey, export.Name, library);
                 }
             }
             catch (InvalidDataException)
@@ -193,6 +185,25 @@ public static partial class HavokRootMotionReader
         }
 
         return library;
+    }
+
+    private static bool TryReadAnimationWrapper(UnrealPackage package, ExportEntry export, out ReadOnlyMemory<byte> bytes)
+    {
+        bytes = default;
+        if (export.SerialSize < HeaderSize || export.SerialOffset < 0 ||
+            export.SerialSize > int.MaxValue - export.SerialOffset) return false;
+
+        byte[] payload = package.GetPayload(export);
+        var reader = new UnrealReader(payload, WrapperPrefixSize);
+        // The empty property list ends with a variable-width FName.
+        if (!reader.ReadFName(package.Names).Equals("None", StringComparison.OrdinalIgnoreCase)) return false;
+
+        // A compact-size TArray<byte> follows the native header and can have trailing data.
+        reader.Skip(WrapperNativeHeaderSize);
+        int length = reader.ReadCompactIndex();
+        if (length < HeaderSize || length > reader.Remaining) return false;
+        bytes = payload.AsMemory(reader.Position, length);
+        return true;
     }
 
     /// <summary>Reads a named BioShock animation packfile previously unwrapped from its Unreal export.</summary>
@@ -379,10 +390,6 @@ public static partial class HavokRootMotionReader
         string wrapperName,
         RootMotionLibrary library)
     {
-        const int animationTableField = 16;
-        const int animationCountField = 20;
-        const int animationEntrySize = 12;
-
         PackfileIndex? index = ReadIndex(bytes);
         if (index is null)
             return;
@@ -402,20 +409,12 @@ public static partial class HavokRootMotionReader
         }
 
         var poseClips = library.RegisterPoseClips(packageKey, wrapperName);
-        if (!index.Contains(index.Root, animationCountField + sizeof(int)) ||
-            !index.TryGetPointer(index.Root.At(animationTableField), out Address entries))
-            return;
-
-        // ap4AnimationPackageRoot owns an inline array of ap4AnimationPackageAnimation.
-        // Each record carries a name, a group name, and a binding pointer, in that order.
-        int count = ReadInt(Slice(bytes, index, index.Root, animationCountField + sizeof(int)), animationCountField);
-        if (count <= 0 || count > (index.Sections[entries.Section].Local - entries.Offset) / animationEntrySize)
-            return;
+        if (!TryReadAnimationTable(bytes, index, out var entries, out int count)) return;
 
         var frames = new Dictionary<Address, RootMotionClip?>();
         for (int i = 0; i < count; i++)
         {
-            Address entry = entries.At(i * animationEntrySize);
+            Address entry = entries.At(i * AnimationEntrySize);
             if (!index.TryGetPointer(entry, out Address nameAddress) ||
                 !TryReadString(bytes, index, nameAddress, out string? name))
                 continue;
@@ -457,6 +456,21 @@ public static partial class HavokRootMotionReader
             if (clip is not null)
                 library.Add(clip.ClipName == name ? clip : clip with { ClipName = name });
         }
+    }
+
+    private static bool TryReadAnimationTable(ReadOnlySpan<byte> bytes, PackfileIndex index,
+        out Address entries, out int count)
+    {
+        const int tableField = 16;
+        const int countField = 20;
+        entries = default;
+        count = 0;
+        if (!index.Contains(index.Root, countField + sizeof(int)) ||
+            !index.TryGetPointer(index.Root.At(tableField), out entries)) return false;
+
+        // Inline ap4AnimationPackageAnimation records contain the name, group name and binding pointer.
+        count = ReadInt(Slice(bytes, index, index.Root, countField + sizeof(int)), countField);
+        return count > 0 && count <= (index.Sections[entries.Section].Local - entries.Offset) / AnimationEntrySize;
     }
 
     private static RootMotionClip? ReadReferenceFrame(
@@ -506,37 +520,8 @@ public static partial class HavokRootMotionReader
     private static HavokSkeleton? ReadSkeleton(
         ReadOnlySpan<byte> bytes, PackfileIndex index, Address skeletonAddress, string packageKey, string wrapperName)
     {
-        const int parentIndicesField = 4;
-        const int parentCountField = 8;
-        const int bonesField = 12;
-        const int boneCountField = 16;
-        const int referencePoseField = 20;
-        const int referencePoseCountField = 24;
-        const int skeletonSize = 28;
-        const int qsTransformSize = 48;
-
-        if (!index.Contains(skeletonAddress, skeletonSize))
-            return null;
-
-        ReadOnlySpan<byte> fields = Slice(bytes, index, skeletonAddress, skeletonSize);
-        int parentCount = ReadInt(fields, parentCountField);
-        int boneCount = ReadInt(fields, boneCountField);
-        int poseCount = ReadInt(fields, referencePoseCountField);
-        if (boneCount <= 0 || boneCount > 512 || parentCount < boneCount || poseCount < boneCount)
-            return null;
-
-        if (!index.TryGetPointer(skeletonAddress.At(parentIndicesField), out Address parentAddr) ||
-            !index.TryGetPointer(skeletonAddress.At(bonesField), out Address bonesAddr) ||
-            !index.TryGetPointer(skeletonAddress.At(referencePoseField), out Address poseAddr))
-            return null;
-
-        if (!index.Contains(parentAddr, boneCount * sizeof(short)) ||
-            !index.Contains(bonesAddr, boneCount * PointerSize) ||
-            !index.Contains(poseAddr, boneCount * qsTransformSize))
-            return null;
-
-        ReadOnlySpan<byte> parentBytes = Slice(bytes, index, parentAddr, boneCount * sizeof(short));
-        ReadOnlySpan<byte> poseBytes = Slice(bytes, index, poseAddr, boneCount * qsTransformSize);
+        if (!TryReadSkeletonTables(bytes, index, skeletonAddress, out var parentBytes, out var bonesAddr,
+                out var poseBytes, out int boneCount)) return null;
 
         var names = new string[boneCount];
         var parents = new int[boneCount];
@@ -547,16 +532,9 @@ public static partial class HavokRootMotionReader
         for (int i = 0; i < boneCount; i++)
         {
             parents[i] = BinaryPrimitives.ReadInt16LittleEndian(parentBytes[(i * sizeof(short))..]);
-            string boneName = $"Bone{i}";
-            if (index.TryGetPointer(bonesAddr.At(i * PointerSize), out Address boneObjAddr) &&
-                index.TryGetPointer(boneObjAddr, out Address boneNameAddr) &&
-                TryReadString(bytes, index, boneNameAddr, out string? parsedName))
-            {
-                boneName = parsedName;
-            }
-            names[i] = boneName;
+            names[i] = TryReadBoneName(bytes, index, bonesAddr.At(i * PointerSize), out var name) ? name : $"Bone{i}";
 
-            int po = i * qsTransformSize;
+            int po = i * ReferenceTransformSize;
             Vector3 t = ReadVector(poseBytes, po);
             var q = new Quaternion(
                 ReadFloat(poseBytes, po + 16),
@@ -609,5 +587,33 @@ public static partial class HavokRootMotionReader
         }
 
         return new HavokSkeleton(packageKey, wrapperName, Array.AsReadOnly(bones));
+    }
+
+    private static bool TryReadSkeletonTables(ReadOnlySpan<byte> bytes, PackfileIndex index, Address skeleton,
+        out ReadOnlySpan<byte> parents, out Address names, out ReadOnlySpan<byte> reference, out int count)
+    {
+        const int skeletonSize = 28;
+        parents = reference = default;
+        names = default;
+        count = 0;
+        if (!index.Contains(skeleton, skeletonSize)) return false;
+        var fields = Slice(bytes, index, skeleton, skeletonSize);
+        count = ReadInt(fields, 16);
+        if (count is <= 0 or > 512 || ReadInt(fields, 8) < count || ReadInt(fields, 24) < count ||
+            !index.TryGetPointer(skeleton.At(4), out var parentData) || !index.Contains(parentData, count * sizeof(short)) ||
+            !index.TryGetPointer(skeleton.At(12), out names) || !index.Contains(names, count * PointerSize) ||
+            !index.TryGetPointer(skeleton.At(20), out var poseData) || !index.Contains(poseData, count * ReferenceTransformSize))
+            return false;
+        parents = Slice(bytes, index, parentData, count * sizeof(short));
+        reference = Slice(bytes, index, poseData, count * ReferenceTransformSize);
+        return true;
+    }
+
+    private static bool TryReadBoneName(ReadOnlySpan<byte> bytes, PackfileIndex index, Address bonePointer,
+        [NotNullWhen(true)] out string? name)
+    {
+        name = null;
+        return index.TryGetPointer(bonePointer, out var bone) && index.TryGetPointer(bone, out var text) &&
+            TryReadString(bytes, index, text, out name);
     }
 }
