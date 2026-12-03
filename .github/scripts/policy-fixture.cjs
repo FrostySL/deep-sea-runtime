@@ -2,7 +2,8 @@
 const base = 'a'.repeat(40)
 const head = 'b'.repeat(40)
 
-function filledBody(template, { purpose = 'bugfix', issue = 'None', kind = 'docs-ci', ai = false, reviewOrder = '' } = {}) {
+function filledBody(template, { purpose = 'bugfix', issue = 'None', kind = 'docs-ci', ai = false, reviewOrder = '',
+  reviewer = ai ? 'Codex CLI (GPT-5.2)' : '@sample-reviewer' } = {}) {
   const maps = ['0-Lighthouse.bsm', '1-Welcome.bsm', '1-Medical.bsm']
   const selected = new Set([kind, ai ? 'ai-assisted' : 'ai-none', 'read', 'tested', 'scope', 'clean', 'english'])
   const evidence = {
@@ -22,7 +23,8 @@ function filledBody(template, { purpose = 'bugfix', issue = 'None', kind = 'docs
     'Commands': 'node --test',
     'Test or check': 'Comparison output',
     'Result and exit status': 'The comparison includes the revision. Exit 0.',
-    'Environment': 'Linux with Node 24'
+    'Environment': 'Linux with Node 24',
+    'Diff reviewed by': reviewer
   }
   if (ai) {
     fields['Tools and interfaces'] = 'Codex CLI'

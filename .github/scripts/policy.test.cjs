@@ -13,6 +13,9 @@ const aiDraft = filledBody(template, { ai: true })
 const approved = [{ name: 'large-pr-approved' }]
 const large = filledBody(template, { issue: '#321', reviewOrder: 'Read the parser before the test fixture.' })
 const feature = filledBody(template, { purpose: 'feature', issue: '#12', kind: 'logic', ai: true })
+const legacyRead = 'I reviewed the PR diff and can explain its scope, evidence and trade-offs. For an approved wave, I checked it against the approved snapshot and review unit.'
+const legacyBody = draft.replace(/^(- \[x\] ).+( <!-- ds:read -->)$/m, '$1' + legacyRead + '$2')
+const reviewerLine = /^- Diff reviewed by:.*$/m
 
 const visual = filledBody(template, { kind: 'visual' })
 const beforeTest = 'Test evidence: OverlayRevisionLabel | Observed an empty revision label at frame 90.'
@@ -40,6 +43,9 @@ for (const [name, body, meta, number, needsApproval] of [
   ['approved large bugfix', large, { additions: 300, deletions: 201, labels: approved }, 321, true],
   ['small maintenance with issue', filledBody(template, { purpose: 'maintenance', issue: '#8' }), {}, 8, false],
   ['small maintenance without issue', filledBody(template, { purpose: 'maintenance' }), {}, null, false],
+  ['submitted old checkbox wording with a named reviewer', legacyBody, {}, null, false],
+  ['diff reviewed by a maintainer', filledBody(template, { reviewer: 'Sam Example (maintainer)' }), {}, null, false],
+  ['diff reviewed by a numeric GitHub handle', filledBody(template, { reviewer: '@12345' }), {}, null, false],
   ['before and after mentioning multiple commit SHAs alongside observations', draft.replace('The output now includes the tested revision.', base + ' ' + head + ' The output now includes the tested revision.'), {}, null, false],
   ['visual change with two links and three map results', filledBody(template, { kind: 'visual' }), {}, null, false],
   ['visual change with the same named test and measured before and after results', testedVisual, {}, null, false],
@@ -63,6 +69,16 @@ for (const [name, body, meta, message] of [
   ['approved large feature without issue', feature.replace('#12\n', 'None\n'), { additions: 501, labels: approved }, /over 500 changed lines or 15 files/],
   ['approved large bugfix without issue', draft, { additions: 501, labels: approved }, /over 500 changed lines or 15 files/],
   ['large change without review order', filledBody(template, { issue: '#45' }), { additions: 501, labels: approved }, /review order/],
+  ['small change without a reviewer field', draft.replace(reviewerLine, ''), {}, /Diff reviewed by/],
+  ['approved large change without a reviewer field', large.replace(reviewerLine, ''), { additions: 501, labels: approved }, /Diff reviewed by/],
+  ['old diff checkbox with no attributed review', legacyBody.replace(reviewerLine, ''), {}, /Diff reviewed by/],
+  ['blank reviewer field followed by a verifier note', draft.replace(reviewerLine, '- Diff reviewed by:\n  For details, see the results below.'), {}, /Diff reviewed by/],
+  ['reviewer field inside a code block', draft.replace(reviewerLine, '```\n$&\n```'), {}, /Diff reviewed by/],
+  ['duplicate reviewer fields', draft.replace(reviewerLine, '$&\n$&'), {}, /Use the Diff reviewed by field once/],
+  ...['TBD', '**TODO.**', '<reviewer>', 'contributor, maintainer or named tool', 'AI'].map(reviewer => [
+    'reviewer entered as ' + reviewer,
+    filledBody(template, { reviewer }), {}, /Diff reviewed by/
+  ]),
   ['missing change purpose', draft.replace('Change purpose: bugfix', 'Change purpose:'), {}, /Complete Change purpose/],
   ['duplicate change purpose', draft.replace('Change purpose: bugfix', 'Change purpose: bugfix\nChange purpose: feature'), {}, /Complete Change purpose/],
   ['before without an observation', draft.replace('The old output omitted the revision.', ''), {}, /before comparison/],

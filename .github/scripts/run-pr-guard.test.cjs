@@ -72,6 +72,18 @@ test('approves a small feature without prior approval or a linked issue', async 
   assert.equal(ex.failures.length, 0)
 })
 
+test('requires attribution when an incomplete draft becomes ready', async () => {
+  const ex = example({ reviewer: '' })
+  ex.pr.draft = true
+  assert.deepEqual(await ex.run(), ['pending', 'failure'])
+  ex.pr.draft = false
+  assert.deepEqual((await ex.run()).slice(-2), ['pending', 'failure'])
+  assert.match(ex.comments[0].body, /Diff reviewed by/)
+  ex.pr.body = filledBody(template, { reviewer: 'Sam Example (maintainer)' })
+  assert.deepEqual((await ex.run()).slice(-2), ['pending', 'success'])
+  assert.equal(ex.comments.length, 1)
+})
+
 function largePr() {
   const ex = example({ purpose: 'feature', issue: '#123', reviewOrder: 'Read the parser before the test fixture.' })
   ex.pr.additions = 501
