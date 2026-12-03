@@ -12,6 +12,7 @@ public sealed class GltfRigLoader
 {
     public sealed record RigInstance(
         Node3D Root,
+        Node3D ModelRoot,
         AnimationPlayer? Player,
         Skeleton3D? Skeleton,
         IReadOnlyList<string> ClipNames,
@@ -103,7 +104,7 @@ public sealed class GltfRigLoader
         float maxY = float.IsFinite(rawAabb.End.Y) ? rawAabb.End.Y * scale : 1.8f;
         if (maxY - minY < 0.05f) { minY = 0f; maxY = 1.8f; }
 
-        return new RigInstance(wrapper, player, skeleton, clips, minY, maxY, scale, applySdkFlip);
+        return new RigInstance(wrapper, sceneRoot, player, skeleton, clips, minY, maxY, scale, applySdkFlip);
     }
 
     public static Node3D? AttachMeshToSocket(
