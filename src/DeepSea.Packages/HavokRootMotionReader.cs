@@ -86,6 +86,7 @@ public sealed partial class RootMotionLibrary
 {
     private readonly Dictionary<string, RootMotionClip> _clips = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HavokSkeleton> _skeletons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, float?> _animationDurations = new(StringComparer.OrdinalIgnoreCase);
 
     internal RootMotionLibrary() { }
 
@@ -95,6 +96,15 @@ public sealed partial class RootMotionLibrary
 
     public bool TryGetClip(string clipName, [NotNullWhen(true)] out RootMotionClip? clip) =>
         _clips.TryGetValue(clipName, out clip);
+
+    public float? GetAnimationDuration(string clipName) => _animationDurations.GetValueOrDefault(clipName);
+
+    internal void AddAnimationDuration(string clipName, float duration)
+    {
+        if (float.IsFinite(duration) && duration > 0 &&
+            !_animationDurations.TryAdd(clipName, duration) && _animationDurations[clipName] != duration)
+            _animationDurations[clipName] = null;
+    }
 
     public bool TryGetSkeleton(string? meshOrPackageHint, [NotNullWhen(true)] out HavokSkeleton? skeleton)
     {
@@ -418,8 +428,14 @@ public static partial class HavokRootMotionReader
                 continue;
             }
 
+            string? type = index.Classes.GetValueOrDefault(animation);
+            bool skeletal = type is "hkInterleavedSkeletalAnimation" or "hkWaveletSkeletalAnimation"
+                or "hkDeltaCompressedSkeletalAnimation";
+            if (skeletal && index.Contains(animation, 24))
+                library.AddAnimationDuration(name, ReadFloat(Slice(bytes, index, animation, 24), 12));
+
             HavokSkeleton? constantPose = null;
-            if (poseRig is not null && index.Classes.GetValueOrDefault(animation) == "hkWaveletSkeletalAnimation")
+            if (poseRig is not null && type == "hkWaveletSkeletalAnimation")
             {
                 constantPose = ReadConstantPose(bytes, index, binding, animation, poseRig);
                 if (ReadCameraClip(bytes, index, binding, animation, poseRig) is { } camera)
@@ -427,9 +443,7 @@ public static partial class HavokRootMotionReader
             }
             poseClips.Add(i, name, constantPose);
 
-            if (library.TryGetClip(name, out _) || !index.Contains(animation, 24) ||
-                index.Classes.GetValueOrDefault(animation) is not (
-                    "hkInterleavedSkeletalAnimation" or "hkWaveletSkeletalAnimation" or "hkDeltaCompressedSkeletalAnimation") ||
+            if (library.TryGetClip(name, out _) || !skeletal || !index.Contains(animation, 24) ||
                 !index.TryGetPointer(animation.At(20), out Address frame) ||
                 index.Classes.GetValueOrDefault(frame) != "hkDefaultAnimatedReferenceFrame")
                 continue;

@@ -266,7 +266,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Localization = new LocalizationReader(
             File.Exists(lbfPath) ? lbfPath : null,
             File.Exists(localizedMap) ? new[] { localizedMap } : null, config);
-        CutsceneDirector = new CutsceneDirector(Localization, Directory.Exists(contentDir) ? contentDir : null);
+        RootMotionLibrary = HavokRootMotionReader.ReadFromPackage(level.Package);
+        CutsceneDirector = new CutsceneDirector(Localization, Directory.Exists(contentDir) ? contentDir : null,
+            RootMotionLibrary.GetAnimationDuration);
         CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
         CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;
 
@@ -274,8 +276,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ChoreographyDirector.ReactiveActorSpawnRequested += OnReactiveActorSpawnRequested;
         ChoreographyDirector.PickupSpawnRequested += OnPickupSpawnRequested;
         ChoreographyDirector.ForcedPlayerMoveRequested += req => ForcedPlayerMoveRequested?.Invoke(req);
-
-        RootMotionLibrary = HavokRootMotionReader.ReadFromPackage(level.Package);
 
         ActorStateDirector = new ActorStateDirector(level.Package);
         ActorStateDirector.VisibilityChanged += OnActorStateVisibilityChanged;
@@ -2702,6 +2702,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         isActive = false;
         return false;
     }
+
+    public double? GetExpectedWorldActionDuration(WorldActionRequest request) =>
+        CutsceneDirector.GetExpectedHandActionDuration(request);
 
     public bool IsWorldActionComplete(WorldActionRequest request)
     {

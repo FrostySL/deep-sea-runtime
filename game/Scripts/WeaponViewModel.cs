@@ -25,6 +25,9 @@ public partial class WeaponViewModel : Node3D
     private Node3D? _socketWrenchHolder;
     private Node3D? _socketPistolHolder;
     private Node3D? _socketAttachmentHolder;
+    private Node3D? _nativeAttachmentMount;
+    private GltfRigLoader.RigInstance? _fpRig;
+    private ScriptedHandMesh? _scriptedHandMesh;
     private GltfRigLoader? _rigLoader;
     private PlayerState? _playerState;
     private ActiveWeaponKind _activeWeapon = ActiveWeaponKind.Wrench;
@@ -118,6 +121,7 @@ public partial class WeaponViewModel : Node3D
         AddChild(_fpRigContainer);
 
         _fpAnimPlayer = rig.Player;
+        _fpRig = rig;
 
         // Attach Wrench, Pistol & scripted cutscene attachment holders directly to Jack's hand bones/sockets!
         _socketWrenchHolder = new Node3D { Name = "SocketWrench" };
@@ -254,15 +258,52 @@ public partial class WeaponViewModel : Node3D
     private void RebuildAttachmentVisuals(ScriptedHandAttachment? attachment)
     {
         _cutscenePlunger = null;
-        foreach (Node child in _cutsceneAttachmentHolder.GetChildren()) child.QueueFree();
+        RemovePropChildren(_cutsceneAttachmentHolder);
         if (_socketAttachmentHolder is not null)
-            foreach (Node child in _socketAttachmentHolder.GetChildren()) child.QueueFree();
+            RemovePropChildren(_socketAttachmentHolder);
+        if (_nativeAttachmentMount is not null)
+        {
+            _nativeAttachmentMount.GetParent().RemoveChild(_nativeAttachmentMount);
+            _nativeAttachmentMount.QueueFree();
+            _nativeAttachmentMount = null;
+        }
 
         if (attachment is null) return;
 
-        BuildAttachmentProp(_cutsceneAttachmentHolder, attachment.AttachmentClassName, scale: 1f, capturePlunger: true);
-        if (_socketAttachmentHolder is not null)
+        if (_scriptedHandMesh?.Instantiate(attachment, procedural: true) is { } held)
+            _cutsceneAttachmentHolder.AddChild(held);
+        else
+            BuildAttachmentProp(_cutsceneAttachmentHolder, attachment.AttachmentClassName, scale: 1f, capturePlunger: true);
+        if (_socketAttachmentHolder is null) return;
+
+        if (!TryAttachNativePropToSocket(attachment))
             BuildAttachmentProp(_socketAttachmentHolder, attachment.AttachmentClassName, scale: 100f, capturePlunger: false);
+    }
+
+    internal void SetScriptedHandMesh(ScriptedHandMesh mesh)
+    {
+        _scriptedHandMesh = mesh;
+        RebuildAttachmentVisuals(_activeAttachment);
+    }
+
+    private bool TryAttachNativePropToSocket(ScriptedHandAttachment attachment)
+    {
+        if (_fpRig is null || _scriptedHandMesh?.Instantiate(attachment, procedural: false) is not { } prop)
+            return false;
+        _nativeAttachmentMount = GltfRigLoader.AttachNodeToSocket(_fpRig, attachment.AttachmentBone, prop,
+            System.Numerics.Vector3.Zero, default, "ScriptedHandMount");
+        if (_nativeAttachmentMount is not null) return true;
+        prop.Free();
+        return false;
+    }
+
+    private static void RemovePropChildren(Node3D holder)
+    {
+        foreach (Node child in holder.GetChildren())
+        {
+            holder.RemoveChild(child);
+            child.QueueFree();
+        }
     }
 
     private void BuildAttachmentProp(Node3D holder, string attachmentClassName, float scale, bool capturePlunger)
@@ -494,11 +535,12 @@ public partial class WeaponViewModel : Node3D
         bool loop = false,
         ActiveSequenceActor? sequence = null)
     {
-        float rate = float.IsFinite(animationRate) && animationRate > 0.05f ? animationRate : 1f;
+        float rate = CutsceneDirector.HandPlaybackRate(animationRate);
+        float? sourceDuration = sequence?.SourceDurationSeconds;
         string effectiveClip = string.IsNullOrWhiteSpace(clipName) ? "ScriptedHand" : clipName;
         var clip = _rigLoader?.Catalog.TryResolveNamedClip(effectiveClip);
         bool usedFallbackAnimatedClip = false;
-        if (HasAnimatedHands && clip is null && !string.IsNullOrWhiteSpace(clipName))
+        if (HasAnimatedHands && clip is null && sourceDuration is null && !string.IsNullOrWhiteSpace(clipName))
         {
             if (effectiveClip.Contains("Flourish", StringComparison.OrdinalIgnoreCase) ||
                 effectiveClip.Contains("Plasmid", StringComparison.OrdinalIgnoreCase) ||
@@ -518,7 +560,8 @@ public partial class WeaponViewModel : Node3D
             _proceduralCutsceneClip = null;
             _holdCutscenePose = holdFinalPose && !loop;
             _activeHandSequence = sequence;
-            float baseDur = clip?.DurationSeconds > 0.1f ? clip.DurationSeconds : EstimateCutsceneClipDuration(effectiveClip);
+            float baseDur = sourceDuration ??
+                (clip?.DurationSeconds > 0.1f ? clip.DurationSeconds : EstimateCutsceneClipDuration(effectiveClip));
             if (usedFallbackAnimatedClip)
                 baseDur = MathF.Max(baseDur, EstimateCutsceneClipDuration(effectiveClip));
             _oneShotAnimTimer = loop ? 0f : baseDur / rate;
@@ -535,7 +578,7 @@ public partial class WeaponViewModel : Node3D
         // Procedural cutscene hand fallback so public builds without cooked GLB hands animate & complete cleanly.
         _proceduralCutsceneClip = effectiveClip;
         _proceduralCutsceneElapsed = 0f;
-        _proceduralCutsceneDuration = EstimateCutsceneClipDuration(effectiveClip) / rate;
+        _proceduralCutsceneDuration = (sourceDuration ?? EstimateCutsceneClipDuration(effectiveClip)) / rate;
         _proceduralCutsceneLoop = loop;
         _holdCutscenePose = holdFinalPose && !loop;
         _activeHandSequence = sequence;
@@ -575,7 +618,7 @@ public partial class WeaponViewModel : Node3D
         // React to Classic BioShock 1 single-hand swap transitions (Holster -> Draw)
         if (_handProfile.Phase != _lastPhase || _handProfile.ActiveHand != _lastRenderedHand)
         {
-            if (_handProfile.Phase == HandSwapPhase.Holster && HasAnimatedHands)
+            if (_handProfile.Phase == HandSwapPhase.Holster && HasAnimatedHands && !IsInScriptedHandCutscene)
             {
                 string? holsterClip = _handProfile.ActiveHand == ActiveHandMode.Weapon
                     ? _rigLoader?.Catalog.TryResolveWeaponClip(_activeWeapon, WeaponAnimIntent.Holster)?.Name
@@ -583,7 +626,7 @@ public partial class WeaponViewModel : Node3D
                 if (GltfRigLoader.PlayClip(_fpAnimPlayer, holsterClip, loop: false, blendSeconds: 0.05f, forceRestart: true))
                     _oneShotAnimTimer = HandControlProfile.SwapSeconds * 0.5f;
             }
-            else if (_handProfile.Phase == HandSwapPhase.Draw && HasAnimatedHands)
+            else if (_handProfile.Phase == HandSwapPhase.Draw && HasAnimatedHands && !IsInScriptedHandCutscene)
             {
                 string? drawClip = _handProfile.ActiveHand == ActiveHandMode.Weapon
                     ? _rigLoader?.Catalog.TryResolveWeaponClip(_activeWeapon, WeaponAnimIntent.Draw)?.Name
@@ -749,12 +792,14 @@ public partial class WeaponViewModel : Node3D
     {
         if (IsInScriptedHandCutscene)
         {
+            bool showScriptedPose = _activeHandSequence is not null || _proceduralCutsceneClip is not null ||
+                _activeAttachment is not null || _holdCutscenePose;
             bool useProceduralCutscene = _proceduralCutsceneClip is not null || !HasAnimatedHands;
             _rightPivot.Visible = false;
             _leftPivot.Visible = false;
-            _cutscenePivot.Visible = useProceduralCutscene;
+            _cutscenePivot.Visible = showScriptedPose && useProceduralCutscene;
             if (_fpRigContainer is not null)
-                _fpRigContainer.Visible = !useProceduralCutscene;
+                _fpRigContainer.Visible = showScriptedPose && !useProceduralCutscene;
             if (_socketWrenchHolder is not null) _socketWrenchHolder.Visible = false;
             if (_socketPistolHolder is not null) _socketPistolHolder.Visible = false;
             if (_socketAttachmentHolder is not null) _socketAttachmentHolder.Visible = !useProceduralCutscene && _activeAttachment is not null;

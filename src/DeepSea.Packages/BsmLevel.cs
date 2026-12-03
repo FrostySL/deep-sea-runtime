@@ -112,6 +112,12 @@ public sealed record ActorAttachment(
     Vector3 LocationOffsetMeters,
     UnrealRotator RotationOffset);
 
+/// <summary>Mesh and skin keys in the level dictionaries for a scripted hand attachment class.</summary>
+public sealed record ScriptedHandAttachmentVisual(
+    int SkeletalMeshRef,
+    int StaticMeshRef,
+    IReadOnlyList<int> MaterialOverrideRefs);
+
 public sealed record LevelDoor(
     int ActorExportRef,
     string ActorName,
@@ -257,6 +263,8 @@ public sealed record BsmLevelData(
     public IReadOnlyDictionary<int, PropBodyMaterial> PhysicalProps { get; init; } = new Dictionary<int, PropBodyMaterial>();
     public IReadOnlyList<LevelDestructible> Destructibles { get; init; } = [];
     public IReadOnlyList<PlacedSkeletalInstance> PlacedSkeletalInstances { get; init; } = [];
+    public IReadOnlyDictionary<int, ScriptedHandAttachmentVisual> ScriptedHandAttachmentVisuals { get; init; } =
+        new Dictionary<int, ScriptedHandAttachmentVisual>();
     /// <summary>Class-triggered visual spawns with mesh keys in this level's mesh dictionaries.</summary>
     public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
     public IReadOnlyDictionary<string, LevelActorMarker> MarkersByLabel { get; init; } =
@@ -1003,6 +1011,7 @@ public static class BsmLevelLoader
                 SkeletalMeshRef = LoadSkeletalMesh(binding.SkeletalMeshReference),
                 StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference)
             }).ToArray();
+        var scriptedHandAttachmentVisuals = LoadScriptedHandAttachmentVisuals();
 
         // 3) Resolve all BSP materials and build BSP render + collision geometry
         foreach (var surf in bspModel.Surfaces)
@@ -1082,6 +1091,7 @@ public static class BsmLevelLoader
             PhysicalProps = physicalProps,
             Destructibles = destructibles,
             PlacedSkeletalInstances = skeletalPlacements,
+            ScriptedHandAttachmentVisuals = scriptedHandAttachmentVisuals,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),
             MarkersByLabel = markers,
             Atmosphere = atmosphere
@@ -1275,6 +1285,30 @@ public static class BsmLevelLoader
                         entry.GetRotator("AttachRotationOffset") ?? default));
                 }
             }
+        }
+
+        IReadOnlyDictionary<int, ScriptedHandAttachmentVisual> LoadScriptedHandAttachmentVisuals()
+        {
+            var visuals = new Dictionary<int, ScriptedHandAttachmentVisual>();
+            var classRefs = scriptGraph.Nodes
+                .Where(node => node.ClassName.Equals("ActionApplyScriptedHandAttachment", StringComparison.OrdinalIgnoreCase))
+                .Select(node => node.Properties.GetValueOrDefault("AttachmentClass"))
+                .OfType<int>().Distinct();
+            foreach (int classRef in classRefs)
+            {
+                if (defaults.ResolveExport(new(pkg, classRef), pkg) is not { } resolved ||
+                    resolved.Package.GetExport(resolved.Index) is not { ClassIndex: 0 })
+                    continue;
+
+                var attachment = defaults.ResolveClass(resolved.Package, resolved.Index);
+                var skeletal = defaults.ResolveExport(attachment.SkeletalMesh, pkg);
+                int skeletalRef = LoadSkeletalMesh(skeletal);
+                // Skeletal attachment classes can inherit a static placeholder from their base class.
+                int staticRef = skeletal is null ? LoadStaticMesh(defaults.ResolveExport(attachment.StaticMesh, pkg)) : 0;
+                if (skeletalRef != 0 || staticRef != 0)
+                    visuals.Add(classRef, new(skeletalRef, staticRef, LoadSkinMaterials(attachment)));
+            }
+            return visuals;
         }
 
         int LoadStaticMesh(PackageObjectReference? source)

@@ -431,6 +431,7 @@ public partial class DeepSeaApp : Node3D
         };
 
         _player.ViewModel.InitializeAnimatedHands(_rigLoader, data, _builtLevel.MaterialFactory);
+        _player.ViewModel.SetScriptedHandMesh(new ScriptedHandMesh(data, _builtLevel));
         _player.ViewModel.ApplyOriginalWeaponMeshes(_builtLevel.WrenchMesh, _builtLevel.PistolMesh);
         _player.ViewModel.RefreshVisibility();
 
@@ -1118,7 +1119,7 @@ public partial class DeepSeaApp : Node3D
     private void SaveQuickSave()
     {
         if (_worldRuntime is null) return;
-        if (_worldRuntime.CutsceneDirector.IsLevelSavingDisabled)
+        if (_worldRuntime.CutsceneDirector.IsQuickSaveBlocked)
         {
             ShowToast("Saving is disabled during this sequence");
             return;

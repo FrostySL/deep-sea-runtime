@@ -16,6 +16,7 @@ internal static class CutsceneScriptTests
         CheckMessagesAndFacts(Assert);
         CheckComparisons(Assert);
         CheckWorldActions(Assert);
+        CheckHandTiming(Assert);
         CheckResolvedProperties(Assert);
         CheckDirector(Assert);
         CheckLocalizationAndMovies(Assert);
@@ -126,6 +127,48 @@ internal static class CutsceneScriptTests
         runtime.RestoreSnapshot(JsonSerializer.Deserialize<ScriptRuntimeSnapshot>(
             """{"TimeSeconds":0,"Globals":{},"EnabledScripts":{},"ReactedActors":[]}""")!);
         check("cutscene_legacy_snapshot_allows_missing_facts", runtime.CaptureSnapshot().Facts is { Count: 0 });
+    }
+
+    private static void CheckHandTiming(Action<string, bool> check)
+    {
+        var director = new CutsceneDirector(getHandClipDuration: clip => clip == "FixtureHands" ? 14f : null);
+        ActiveSequenceActor? sequence = null;
+        director.SequenceStarted += actor => sequence = actor;
+        var parameters = Args(("HandAnimation", "FixtureHands"), ("AnimationRate", 2f),
+            ("WaitForAnimationToFinish", true));
+        var request = Request("ActionPlayScriptedHandAnimation", parameters);
+        director.HandleWorldAction(request);
+        check("cutscene_hand_metadata_sets_source_duration_and_rate_adjusted_deadline",
+            sequence?.SourceDurationSeconds == 14f && director.GetExpectedHandActionDuration(request) == 7);
+
+        var host = new Host { ExpectedDuration = director.GetExpectedHandActionDuration };
+        var runtime = new LevelScriptRuntime([Script(1, "Fixture", [101, 102])],
+            [Node(101, "ActionPlayScriptedHandAnimation", parameters), Node(102, "ActionOpenDoor")], host);
+        runtime.StartScript(1);
+        runtime.Advance(6);
+        bool heldBeyondDefaultTimeout = host.Requests.Count == 1;
+        host.CompletedAction = 101;
+        runtime.Advance(0.1);
+        check("cutscene_hand_wait_observes_completion_beyond_generic_timeout",
+            heldBeyondDefaultTimeout && host.Requests.Count == 2);
+
+        var limited = Args(("HandAnimation", "FixtureHands"), ("WaitForAnimationToFinish", true),
+            ("TimeoutSeconds", 1.0));
+        host.CompletedAction = null;
+        host.Requests.Clear();
+        runtime = new LevelScriptRuntime([Script(1, "Fixture", [101, 102])],
+            [Node(101, "ActionPlayScriptedHandAnimation", limited), Node(102, "ActionOpenDoor")], host);
+        runtime.StartScript(1);
+        runtime.Advance(1.1);
+        check("cutscene_hand_wait_preserves_explicit_timeout", host.Requests.Count == 2);
+
+        director.HandleWorldAction(Request("ActionStartScriptedHandAnimationSequence", Args()));
+        director.HandleWorldAction(Request("ActionSetOrUnsetInputContext", Args(("InputContext", "Fixture"))));
+        director.HandleWorldAction(Request("ActionEnableOrDisableLevelSaving", Args(("DisableLevelSaving", false))));
+        bool protectedDuringSequence = director.IsQuickSaveBlocked;
+        director.HandleWorldAction(Request("ActionSetOrUnsetInputContext", Args(("InputContext", "Fixture"), ("Set", false))));
+        check("cutscene_hand_quicksave_waits_for_input_release_when_save_cue_fires_early",
+            protectedDuringSequence && !director.IsQuickSaveBlocked);
     }
 
     private static void CheckComparisons(Action<string, bool> check)
@@ -592,6 +635,7 @@ internal static class CutsceneScriptTests
         public Dictionary<string, IReadOnlyList<int>> ActorRefs { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<WorldActionRequest> Requests { get; } = [];
         public int? CompletedAction { get; set; }
+        public Func<WorldActionRequest, double?>? ExpectedDuration { get; init; }
         public int InventoryCount { get; init; }
         public string? RequestedItemClass { get; private set; }
 
@@ -599,6 +643,7 @@ internal static class CutsceneScriptTests
         public void OnWorldAction(WorldActionRequest request) => Requests.Add(request);
         public void OnUnimplementedAction(int scriptRef, int actionRef, string actionClass) { }
         public bool IsWorldActionComplete(WorldActionRequest request) => request.ActionRef == CompletedAction;
+        public double? GetExpectedWorldActionDuration(WorldActionRequest request) => ExpectedDuration?.Invoke(request);
         public int GetPlayerInventoryCount(string itemClass)
         {
             RequestedItemClass = itemClass;
