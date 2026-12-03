@@ -12,6 +12,7 @@ internal static class NativeConstantPoseTests
 
     public static void Run(Action<string, bool, string?> check)
     {
+        CheckCameraClip(check);
         byte[] bytes = Packfile();
         var library = RootMotionLibrary.ReadFromHkxBytes(bytes, "Fixture");
         var expected = new Vector3(0.3f, 1, 1.2f);
@@ -49,7 +50,40 @@ internal static class NativeConstantPoseTests
         }
     }
 
-    private static byte[] Packfile()
+    private static void CheckCameraClip(Action<string, bool, string?> check)
+    {
+        byte[] bytes = Packfile(camera: true);
+        var library = RootMotionLibrary.ReadFromHkxBytes(bytes, "CameraFixture");
+        check("native_camera_wavelet_composes_reordered_tracks_and_reads_partial_final_block",
+            library.TryGetCameraClip("zulu", out var clip) && clip.DurationSeconds == 2 && clip.Samples.Count == 3 &&
+            clip.Samples.Select(p => p.PositionMeters).Zip(new[] { 0.8025f, 1.2075f, 2.0025f })
+                .All(pair => Vector3.Distance(pair.First, pair.Second * Vector3.UnitZ) < 1e-5f) &&
+            clip.Samples.All(p => Vector3.Distance(Vector3.Transform(Vector3.UnitX, p.Rotation), Vector3.UnitZ) < 1e-5f) &&
+            !library.TryGetClip("Zulu", out _), null);
+        check("native_camera_keeps_absolute_orientation_without_dynamic_channels",
+            library.TryGetCameraClip("Alpha", out var loop) && loop.Samples.Count == 2 &&
+            loop.Samples[0] == loop.Samples[1] && loop.Samples[0].PositionMeters == new Vector3(0, 0, 2) &&
+            Vector3.Distance(Vector3.Transform(Vector3.UnitX, loop.Samples[0].Rotation), Vector3.UnitY) < 1e-5f, null);
+        var eight = RootMotionLibrary.ReadFromHkxBytes(Packfile(camera: true, eightFrames: true), "EightFrames");
+        check("native_camera_lifts_eight_bit_coefficients_at_three_scales",
+            eight.TryGetCameraClip("Zulu", out var fullBlock) && fullBlock.Samples.Count == 8 &&
+            fullBlock.Samples.Zip(new[] { 6, 11.5f, 9, 10.5f, 12, 12, 12, 12 })
+                .All(pair => MathF.Abs(pair.First.PositionMeters.Z * 100 - pair.Second) < 1e-4f), null);
+        check("native_camera_rejects_truncated_blocks_invalid_bindings_and_unsupported_formats",
+            Rejects(FirstAnimation + 80, 7) && Rejects(FirstBuffer + 44, int.MaxValue) &&
+            Rejects(FirstBuffer + 36, 12) && Rejects(FirstAnimation + 40, 0x110) && Rejects(FirstAnimation + 48, 4) &&
+            Rejects(TrackMap, 0) && Rejects(FirstBuffer + 28, BitConverter.SingleToInt32Bits(float.NaN)) &&
+            !RootMotionLibrary.ReadFromHkxBytes(Packfile(), "OrdinaryRig").TryGetCameraClip("Zulu", out _), null);
+
+        bool Rejects(int offset, int value)
+        {
+            byte[] copy = (byte[])bytes.Clone();
+            BitConverter.TryWriteBytes(copy.AsSpan(Data + offset), value);
+            return !RootMotionLibrary.ReadFromHkxBytes(copy, "Malformed").TryGetCameraClip("Zulu", out _);
+        }
+    }
+
+    private static byte[] Packfile(bool camera = false, bool eightFrames = false)
     {
         const int classes = 160, entries = 32;
         const int skeleton = 112, parents = 144, bonePointers = 152, boneNames = 160, bindTransforms = 192;
@@ -87,7 +121,7 @@ internal static class NativeConstantPoseTests
         WriteInts(Data + skeleton + 8, 2, 0, 2, 0, 2);
         WriteInts(Data + parents, 0x0000ffff); // Root (-1) and child (0), two signed shorts.
         WriteText(Data + rootName, "Root");
-        WriteText(Data + tipName, "Tip");
+        WriteText(Data + tipName, camera ? "CameraDummy" : "Tip");
         WriteFloats(Data + bindTransforms, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0);
         WriteFloats(Data + bindTransforms + 48, 0, 60, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0);
         WriteText(Data + firstName, "Zulu");
@@ -98,6 +132,31 @@ internal static class NativeConstantPoseTests
         float half = MathF.Sqrt(0.5f);
         WriteFloats(Data + FirstBuffer, 100, 0, 0, half, 0, 0, half, 30, 20, 100, 0, 0, half, half);
         WriteFloats(Data + SecondBuffer + 4, 0, 200, 0, 0, 0, 0, 1);
+        if (camera)
+        {
+            // The child has a changing X under a parent rotated 90 degrees about native Z.
+            WriteFloats(Data + FirstAnimation + 12, 2);
+            WriteInts(Data + FirstAnimation + 32, 3, 2, 16, 1, 28, 32, 36, 0, 4, 40, 2, 48, 8);
+            WriteInts(Data + FirstBuffer, 0x00260128);
+            WriteFloats(Data + FirstBuffer + 4, 0, 0, 0, 0, half, half, 0, 65536);
+            WriteInts(Data + FirstBuffer + 36, 16, 0, 5);
+            // First block: average 100.5, detail 40.5. Second: average 200.5, implicit detail 0.5.
+            buffer.Position = Data + FirstBuffer + 48;
+            w.Write(new byte[] { 0, 100, 0, 40, 0, 2, 200, 0 });
+            if (eightFrames)
+            {
+                WriteInts(Data + FirstAnimation + 32, 8, 8, 8);
+                WriteInts(Data + FirstAnimation + 72, 1, 48, 9);
+                WriteFloats(Data + FirstBuffer + 28, -0.5f, 256);
+                WriteInts(Data + FirstBuffer + 36, 8);
+                buffer.Position = Data + FirstBuffer + 48;
+                w.Write(new byte[] { 0, 10, 4, 0, 0, 4, 0, 0, 0 });
+            }
+
+            WriteFloats(Data + SecondAnimation + 12, 1);
+            WriteInts(Data + SecondAnimation + 32, 2, 2, 0, 0, 32, 32, 32, 0, 4, 32, 1, 36, 0, 0, 36);
+            WriteFloats(Data + SecondBuffer + 4, 0, 200, 0, 0, -half, 0, half);
+        }
         return bytes;
 
         void Pose(int binding, int animation, int payload, int masks, int maskOffset, int staticOffset, int staticEnd, int size)

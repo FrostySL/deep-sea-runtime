@@ -3,7 +3,7 @@ using Godot;
 namespace DeepSea.Game;
 
 /// <summary>Samples the camera joint of a locally supplied animation rig in player-local axes.</summary>
-internal sealed class CookedCameraAnimation
+internal sealed class CookedCameraAnimation : IPlayerCameraAnimation
 {
     private sealed record Bone(Transform3D Rest, int Position, int Rotation, int Scale);
 

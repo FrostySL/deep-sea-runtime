@@ -396,7 +396,8 @@ public partial class DeepSeaApp : Node3D
                 _enemyManager.ApplyPawnPhysics(req);
         };
         var effects = _worldRuntime.EffectsDirector;
-        effects.VisualEffectStarted += effect => _player.StartCameraEffect(effect, _rigLoader, effects);
+        var motion = _worldRuntime.RootMotionLibrary;
+        effects.VisualEffectStarted += effect => _player.StartCameraEffect(effect, motion, _rigLoader, effects);
         effects.VisualEffectStopped += _player.StopCameraEffect;
 
         _worldRuntime.SequenceStarted += seq =>

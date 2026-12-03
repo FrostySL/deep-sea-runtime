@@ -418,8 +418,14 @@ public static partial class HavokRootMotionReader
                 continue;
             }
 
-            poseClips.Add(i, name, poseRig is not null && index.Classes.GetValueOrDefault(animation) == "hkWaveletSkeletalAnimation"
-                ? ReadConstantPose(bytes, index, binding, animation, poseRig) : null);
+            HavokSkeleton? constantPose = null;
+            if (poseRig is not null && index.Classes.GetValueOrDefault(animation) == "hkWaveletSkeletalAnimation")
+            {
+                constantPose = ReadConstantPose(bytes, index, binding, animation, poseRig);
+                if (ReadCameraClip(bytes, index, binding, animation, poseRig) is { } camera)
+                    library.AddCameraClip(name, camera);
+            }
+            poseClips.Add(i, name, constantPose);
 
             if (library.TryGetClip(name, out _) || !index.Contains(animation, 24) ||
                 index.Classes.GetValueOrDefault(animation) is not (
