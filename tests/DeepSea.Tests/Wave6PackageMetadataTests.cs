@@ -362,6 +362,7 @@ internal static class Wave6PackageMetadataTests
             }
 
             var level = BsmLevelLoader.LoadMap(path, decodeTextures: false);
+            CheckScriptedHandAttachments(level, check);
             if (map == "0-Lighthouse")
             {
                 check("wave6_lighthouse_has_no_interactables_or_destructibles",
@@ -377,6 +378,32 @@ internal static class Wave6PackageMetadataTests
             else
                 CheckMedical(level, defaults, check);
         }
+    }
+
+    private static void CheckScriptedHandAttachments(BsmLevelData level, Action<string, bool, string?> check)
+    {
+        var actions = level.ScriptGraph.Nodes.Where(node => node.ClassName == "ActionApplyScriptedHandAttachment");
+        var classRefs = actions.Select(node => node.Properties.GetValueOrDefault("AttachmentClass")).OfType<int>().ToArray();
+        var visuals = level.ScriptedHandAttachmentVisuals;
+        if (level.MapName != "1-Welcome")
+        {
+            check($"scripted_hand_attachments_{level.MapName}_resolve_static_meshes",
+                classRefs.Length > 0 && classRefs.All(classRef =>
+                    visuals.GetValueOrDefault(classRef) is { SkeletalMeshRef: 0 } visual &&
+                    level.StaticMeshes.ContainsKey(visual.StaticMeshRef)), null);
+            return;
+        }
+
+        var attachment = classRefs.Length == 1 ? visuals.GetValueOrDefault(classRefs[0]) : null;
+        bool expectedHypo = attachment is { StaticMeshRef: 0, MaterialOverrideRefs.Count: 1 } &&
+            level.SkeletalMeshes.TryGetValue(attachment.SkeletalMeshRef, out var mesh) &&
+            mesh.Name.Equals("PlasmidEquipMESH", StringComparison.OrdinalIgnoreCase) &&
+            level.Materials.GetValueOrDefault(attachment.MaterialOverrideRefs[0])?.FullName
+                .EndsWith(".plasmidequip_red_diffuse_shader", StringComparison.OrdinalIgnoreCase) == true &&
+            mesh.Sections.Any(section => section.MaterialIndex == 1 &&
+                level.Materials.GetValueOrDefault(section.MaterialRef)?.FullName
+                    .EndsWith(".plasmidequip_trans_shader", StringComparison.OrdinalIgnoreCase) == true);
+        check("scripted_hand_attachments_welcome_resolve_skeletal_hypo_and_native_skin", expectedHypo, null);
     }
 
     private static void CheckResolvedPickups(BsmLevelData level, ClassDefaultsReader defaults,

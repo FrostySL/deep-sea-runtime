@@ -48,6 +48,7 @@ public interface IScriptWorldHost
     void OnWorldAction(WorldActionRequest request);
     void OnUnimplementedAction(int scriptRef, int actionRef, string actionClass);
     bool IsWorldActionComplete(WorldActionRequest request) => false;
+    double? GetExpectedWorldActionDuration(WorldActionRequest request) => null;
     int GetPlayerInventoryCount(string itemClass) => 0;
     bool TryGetWorldActionValue(string actionClass, IReadOnlyDictionary<string, object?> args, out object? value)
     {
@@ -788,9 +789,13 @@ public sealed class LevelScriptRuntime
                         if (_host.IsWorldActionComplete(request)) break;
                         if (!IsCurrent(scriptRef, execution)) return;
                         bool shortWait = node.ClassName is "ActionWaitForGoal" or "ActionWaitForQuestLogToFinish";
+                        double defaultTimeout = shortWait ? 0.25 : 5;
+                        if (waitFlag is not null && _host.GetExpectedWorldActionDuration(request) is double expected &&
+                            double.IsFinite(expected) && expected > 0)
+                            defaultTimeout = Math.Max(defaultTimeout, expected + 0.1);
                         double timeout = node.ClassName == "ActionCinematicFadeView"
                             ? CutsceneDirector.GetFadeWaitDuration(request.Args)
-                            : Math.Clamp(ScriptActionArgs.Number(p, shortWait ? 0.25 : 5,
+                            : Math.Clamp(ScriptActionArgs.Number(p, defaultTimeout,
                                 "TimeoutSeconds", "TimeOut", "Timeout"), 0, shortWait ? 5 : 300);
                         if (timeout == 0) break;
                         execution.WaitingOnWorld = request;

@@ -10,6 +10,7 @@ public sealed record ActiveSequenceActor(int ActorRef, string ActorLabel, string
     public bool RunNow { get; init; }
     public float? TweenSeconds { get; init; }
     public float AnimationRate { get; init; } = 1f;
+    public float? SourceDurationSeconds { get; init; }
     public bool HoldFinalPose { get; init; }
     public bool IsFirstPersonHands { get; init; }
     public string? AttachmentAnimation { get; init; }
@@ -38,6 +39,7 @@ public sealed class CutsceneDirector
         double Duration, double HoldDuration, WorldActionRequest Request, double Elapsed = 0);
 
     private readonly LocalizationReader? _localization;
+    private readonly Func<string, float?>? _getHandClipDuration;
     private readonly Dictionary<string, string> _movies = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(int Ref, string Label, SequenceChannel Channel), Sequence> _sequences = new();
     private readonly Queue<CutsceneCue> _subtitles = new();
@@ -46,9 +48,11 @@ public sealed class CutsceneDirector
     private Fade? _fade;
     private long _nextSequenceId;
 
-    public CutsceneDirector(LocalizationReader? localization = null, string? contentDirectory = null)
+    public CutsceneDirector(LocalizationReader? localization = null, string? contentDirectory = null,
+        Func<string, float?>? getHandClipDuration = null)
     {
         _localization = localization;
+        _getHandClipDuration = getHandClipDuration;
         if (contentDirectory is not null)
             foreach (string path in DiscoverMovies(contentDirectory))
                 _movies.TryAdd(Path.GetFileNameWithoutExtension(path), path);
@@ -68,6 +72,8 @@ public sealed class CutsceneDirector
     public bool IsPlayerInputLocked => _inputContexts.Count != 0;
     public bool IsLevelSavingDisabled { get; private set; }
     public bool IsScriptedHandSequenceActive { get; private set; }
+    // Quicksaves cannot resume a running hand sequence's script wait.
+    public bool IsQuickSaveBlocked => IsLevelSavingDisabled || (IsPlayerInputLocked && IsScriptedHandSequenceActive);
     public ScriptedHandAttachment? ActiveHandAttachment { get; private set; }
     public CutsceneCue? ActiveSubtitle { get; private set; }
     public CutsceneCue? ActiveTrainingTip { get; private set; }
@@ -223,6 +229,19 @@ public sealed class CutsceneDirector
 
     public bool IsWorldActionComplete(WorldActionRequest request) =>
         request.ActionClass == "ActionCinematicFadeView" && !ReferenceEquals(_fade?.Request, request);
+
+    public double? GetExpectedHandActionDuration(WorldActionRequest request)
+    {
+        if (request.ActionClass != "ActionPlayScriptedHandAnimation") return null;
+        if (ReadDuration(request.Args, -1) is > 0 and var explicitDuration) return explicitDuration;
+        string? clip = ScriptActionArgs.Text(request.Args, "HandAnimation", "ClipName", "Animation",
+            "AnimationName", "AnimName", "SequenceName", "Sequence", "ScriptedSequence_Name", "ScriptedSequence");
+        if (clip is null || _getHandClipDuration?.Invoke(clip) is not float duration || duration <= 0 ||
+            !float.IsFinite(duration)) return null;
+        return duration / HandPlaybackRate((float)ScriptActionArgs.Number(request.Args, 1, "AnimationRate"));
+    }
+
+    public static float HandPlaybackRate(float rate) => float.IsFinite(rate) && rate > 0.05f ? rate : 1f;
 
     public void Update(float dt)
     {
@@ -414,6 +433,8 @@ public sealed class CutsceneDirector
                 RunNow = ReadFlag(args, true, "RunNow"),
                 TweenSeconds = tween >= 0 ? (float)Math.Min(tween, float.MaxValue) : null,
                 AnimationRate = rate,
+                SourceDurationSeconds = channel == SequenceChannel.HandAnimation && clip is not null
+                    ? _getHandClipDuration?.Invoke(clip) : null,
                 HoldFinalPose = hold,
                 IsFirstPersonHands = hands,
                 AttachmentAnimation = attachmentAnimation
