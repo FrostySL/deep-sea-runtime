@@ -13,6 +13,9 @@ public partial class PlayerController
         public readonly CameraAnimationBinding Binding = binding;
         public readonly IPlayerCameraAnimation Clip = clip;
         public readonly WorldEffectsDirector Effects = effects;
+        // A loop holding a fallen pose uses the native pawn origin while pawn Z motion is direct.
+        public readonly bool UsesPawnCenter = binding.Loop && binding.MovePawnUp && !binding.ApplyRotationToPlayer &&
+            clip is PackageCameraAnimation { HoldsTiltedPose: true };
         public float Time = time;
         public Transform3D Pose = clip.Sample(time);
     }
@@ -20,6 +23,7 @@ public partial class PlayerController
     private readonly List<CameraPlayback> _cameraEffects = [];
     private Basis _cameraRotation = Basis.Identity;
     private Vector3 _cameraTranslation;
+    private bool _cameraUsesPawnCenter;
     private bool _cutscenePhysicsDisabled;
     private bool _allowCutsceneMotion;
 
@@ -98,6 +102,7 @@ public partial class PlayerController
     {
         _cameraRotation = Basis.Identity;
         _cameraTranslation = Vector3.Zero;
+        _cameraUsesPawnCenter = false;
         foreach (var track in _cameraEffects)
         {
             var rotation = track.Pose.Basis;
@@ -105,6 +110,7 @@ public partial class PlayerController
                 rotation = new Basis(Vector3.Up, -rotation.GetEuler().Y) * rotation;
             _cameraRotation *= rotation;
             _cameraTranslation += track.Pose.Origin - PawnOffset(track.Binding, track.Pose.Origin);
+            _cameraUsesPawnCenter |= track.UsesPawnCenter;
         }
         ApplyLook();
     }
@@ -125,5 +131,6 @@ public partial class PlayerController
         _cameraEffects.Clear();
         _cameraRotation = Basis.Identity;
         _cameraTranslation = Vector3.Zero;
+        _cameraUsesPawnCenter = false;
     }
 }

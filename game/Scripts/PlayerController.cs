@@ -134,6 +134,8 @@ public partial class PlayerController : CharacterBody3D
     {
         Rotation = new Vector3(0f, _yaw, 0f);
         float eye = _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters;
+        if (_cameraUsesPawnCenter)
+            eye = _collider.Position.Y;
         Camera.Transform = new Transform3D(Basis.FromEuler(new(_pitch, 0f, _shakeRoll)) * _cameraRotation,
             Vector3.Up * eye + _shakeOffset + _cameraTranslation);
     }
