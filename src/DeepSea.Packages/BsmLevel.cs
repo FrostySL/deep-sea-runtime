@@ -265,6 +265,12 @@ public sealed record BsmLevelData(
     public IReadOnlyList<PlacedSkeletalInstance> PlacedSkeletalInstances { get; init; } = [];
     public IReadOnlyDictionary<int, ScriptedHandAttachmentVisual> ScriptedHandAttachmentVisuals { get; init; } =
         new Dictionary<int, ScriptedHandAttachmentVisual>();
+    public NativeFirstPersonRig? NativePlayerHands { get; init; }
+    public EffectsCatalog? PlayerHandEffectsCatalog { get; init; }
+    public IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>> PlayerHandEffectNotifies { get; init; } =
+        new Dictionary<string, IReadOnlyList<AnimationEffectNotify>>(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyDictionary<PackageObjectReference, int> PlayerHandEffectMaterials { get; init; } =
+        new Dictionary<PackageObjectReference, int>();
     /// <summary>Class-triggered visual spawns with mesh keys in this level's mesh dictionaries.</summary>
     public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
     public IReadOnlyDictionary<string, LevelActorMarker> MarkersByLabel { get; init; } =
@@ -1012,6 +1018,30 @@ public static class BsmLevelLoader
                 StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference)
             }).ToArray();
         var scriptedHandAttachmentVisuals = LoadScriptedHandAttachmentVisuals();
+        NativeFirstPersonRig? nativePlayerHands = null;
+        EffectsCatalog? handEffects = null;
+        IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>> handNotifies =
+            new Dictionary<string, IReadOnlyList<AnimationEffectNotify>>(StringComparer.OrdinalIgnoreCase);
+        var handEffectMaterials = new Dictionary<PackageObjectReference, int>();
+        if (scriptGraph.Nodes.Any(node => node.ClassName == "ActionPlayScriptedHandAnimation") &&
+            NativeFirstPersonRig.ResolvePlayerHands(pkg, defaults, out var handsClass) is { } hands)
+        {
+            nativePlayerHands = NativeFirstPersonRig.TryRead(hands, LoadSkinMaterials(handsClass), LoadMeshMaterial);
+            if (nativePlayerHands is not null && hands.Package.GetExport(hands.Index) is { } handMesh)
+            {
+                handEffects = EffectsCatalogReader.Read(pkg, defaults);
+                handNotifies = AnimationEffectNotifyReader.Read(hands.Package, hands.Package.GetFullName(handMesh.Outer), defaults);
+                var authoredClips = scriptGraph.Nodes.Where(node => node.ClassName == "ActionPlayScriptedHandAnimation")
+                    .Select(node => node.Properties.GetValueOrDefault("HandAnimation")?.ToString())
+                    .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var binding in handNotifies.Where(pair => authoredClips.Contains(pair.Key)).SelectMany(pair => pair.Value)
+                             .SelectMany(notify => handEffects.TryGetFirstPersonVisuals(notify.EventName)).Distinct())
+                {
+                    if (binding.OverlayMaterial is { } overlay) LoadHandEffectMaterial(overlay);
+                    foreach (var emitter in binding.Emitters) LoadHandEffectMaterial(emitter.Material);
+                }
+            }
+        }
 
         // 3) Resolve all BSP materials and build BSP render + collision geometry
         foreach (var surf in bspModel.Surfaces)
@@ -1092,6 +1122,10 @@ public static class BsmLevelLoader
             Destructibles = destructibles,
             PlacedSkeletalInstances = skeletalPlacements,
             ScriptedHandAttachmentVisuals = scriptedHandAttachmentVisuals,
+            NativePlayerHands = nativePlayerHands,
+            PlayerHandEffectsCatalog = handEffects,
+            PlayerHandEffectNotifies = handNotifies,
+            PlayerHandEffectMaterials = handEffectMaterials,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),
             MarkersByLabel = markers,
             Atmosphere = atmosphere
@@ -1352,6 +1386,13 @@ public static class BsmLevelLoader
                     slots[i] = Math.Max(0, LoadMeshMaterial(skin.Package, skin.Index));
             }
             return slots;
+        }
+
+        void LoadHandEffectMaterial(PackageObjectReference material)
+        {
+            if (!handEffectMaterials.ContainsKey(material) &&
+                LoadMeshMaterial(material.Package, material.Index) is int id && id != 0)
+                handEffectMaterials.Add(material, id);
         }
 
         int LoadMeshMaterial(UnrealPackage owner, int index)

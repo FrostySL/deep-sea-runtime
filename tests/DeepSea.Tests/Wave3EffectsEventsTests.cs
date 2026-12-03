@@ -373,9 +373,59 @@ internal static class Wave3EffectsEventsTests
             check($"wave3_effects_real_{map}",
                 catalog.SoundEffects.Count > 0 && catalog.VisualEffects.Count > 0 && catalog.ModEffects.Count > 0, counts);
 
+            if (map is "0-Lighthouse" or "1-Welcome" or "1-Medical")
+                CheckFirstPersonEffectBindings(package, catalog, check);
             if (map == "1-Welcome")
                 CheckWelcomeTags(package, catalog, check);
         }
+    }
+
+    private static void CheckFirstPersonEffectBindings(UnrealPackage package, EffectsCatalog catalog,
+        Action<string, bool, string?> check)
+    {
+        static bool MaterialName(PackageObjectReference? material, string name) =>
+            material is { } source && source.Package.GetFullName(source.Index).Equals(name, StringComparison.OrdinalIgnoreCase);
+        static bool Near(Vector3 actual, Vector3 expected) => Vector3.Distance(actual, expected) < 0.00001f;
+        static bool MatchNotifies(IReadOnlyList<AnimationEffectNotify>? actual, AnimationEffectNotify[] expected) =>
+            actual?.Count == expected.Length && actual.Zip(expected).All(pair =>
+                pair.First.EventName == pair.Second.EventName && pair.First.Untrigger == pair.Second.Untrigger &&
+                MathF.Abs(pair.First.TimeSeconds - pair.Second.TimeSeconds) < 0.0001f);
+
+        var arcing = catalog.TryGetFirstPersonVisuals("BoltArcing");
+        check($"first_person_beam_uses_native_socket_material_and_offset_{package.PackageName}",
+            arcing is [{ AttachmentBone: "FireballSocket", AttachToSource: true, Emitters: [var beam] } arc] &&
+            Near(arc.LocationOffsetMeters, new(0.1f, 0, 0.1f)) && beam is
+            {
+                Kind: FirstPersonEmitterKind.Beam, EndPointMode: 2, LowFrequencyPoints: 4, HighFrequencyPoints: 5,
+                BeamEndPoints: [{ ActorTag: null } endPoint]
+            } && MaterialName(beam.Material, "FX_tex.ElectroFidget_Shader") &&
+            Near(endPoint.OffsetMeters.Min, new(-0.05f, 0.4f, 0.05f)) &&
+            Near(endPoint.OffsetMeters.Max, new(0.05f, 0.4f, 0.1f)), null);
+
+        var storm = catalog.TryGetFirstPersonVisuals("BoltStorm");
+        check($"first_person_storm_uses_two_hand_bones_and_native_sprite_cycle_{package.PackageName}",
+            storm.Count == 2 && storm.Select(binding => binding.AttachmentBone).ToHashSet()
+                .SetEquals(["Bip01_L_Hand", "Bip01_R_Hand"]) &&
+            storm.All(binding => binding is { AttachToSource: true, Emitters: [var sprite, var stormBeam] } &&
+                sprite is { Kind: FirstPersonEmitterKind.Sprite, FramesAcross: 1, FramesDown: 4 } &&
+                MaterialName(sprite.Material, "FX_tex.ElectricSequence_Diffuse") &&
+                stormBeam is { Kind: FirstPersonEmitterKind.Beam, InitialDelaySeconds: { Min: 2f, Max: 2f } } &&
+                MaterialName(stormBeam.Material, "FX_tex.ElectroTouch_Sequence")), null);
+
+        check($"first_person_overlay_uses_native_material_{package.PackageName}",
+            catalog.TryGetFirstPersonVisuals("ElectricOn") is [{ Emitters.Count: 0 } overlay] &&
+            MaterialName(overlay.OverlayMaterial, "FX_tex.HandElectric_Shader") &&
+            catalog.TryGetFirstPersonVisuals("1_ElecHandsSFX").Count == 0, null);
+
+        if (package.PackageName != "1-Welcome") return;
+        var notifications = AnimationEffectNotifyReader.Read(package, "NEWPlayerHands");
+        check("first_person_hand_notifications_follow_authored_clip_time_and_directions",
+            MatchNotifies(notifications.GetValueOrDefault("CS_PlasmidInjection"),
+                [new(6.03f, "EveArmJab", false), new(7.48f, "ElectricOn", false)]) &&
+            MatchNotifies(notifications.GetValueOrDefault("ElectrokineticBolt_Flourish_Equip"),
+                [new(0.72f, "BoltArcing", false), new(3.80f, "BoltStorm", false),
+                 new(9.34f, "BoltArcing", true), new(10.30f, "BoltStorm", true), new(10.40f, "ElectricOn", true)]) &&
+            AnimationEffectNotifyReader.Read(package, "MissingFixtureRig").Count == 0, null);
     }
 
     private static void CheckWelcomeTags(UnrealPackage package, EffectsCatalog catalog, Action<string, bool, string?> check)
