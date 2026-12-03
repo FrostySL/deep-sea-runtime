@@ -8,6 +8,12 @@ public sealed record SkeletalMeshSection(
     int FirstIndex,
     int TriangleCount);
 
+/// <summary>Four rig bone indices and normalized weights per vertex, in geometry order.</summary>
+public sealed record SkeletalMeshSkinData(int[] BoneIndices, float[] Weights)
+{
+    public const int InfluencesPerVertex = 4;
+}
+
 public sealed record SkeletalMeshData(
     int ExportRef,
     string Name,
@@ -17,7 +23,10 @@ public sealed record SkeletalMeshData(
     int[] Indices,
     SkeletalMeshSection[] Sections,
     float MinY,
-    float MaxY);
+    float MaxY)
+{
+    public SkeletalMeshSkinData? Skin { get; init; }
+}
 
 /// <summary>
 /// Reads USkeletalMesh exports from UE 141/56 maps, including LOD0 material sections
@@ -25,7 +34,17 @@ public sealed record SkeletalMeshData(
 /// </summary>
 public static class SkeletalMeshReader
 {
-    public static SkeletalMeshData? TryRead(UnrealPackage pkg, int exportRef)
+    private const int VertexDataSize = 32;
+    private const int RigidVertexSize = 33;
+    private const int SoftVertexSize = 40;
+
+    public static SkeletalMeshData? TryRead(UnrealPackage pkg, int exportRef) => TryReadLod0(pkg, exportRef, null);
+
+    /// <summary>Reads geometry and skin influences validated against the resolved rig's bone count.</summary>
+    public static SkeletalMeshData? TryRead(UnrealPackage pkg, int exportRef, int skinBoneCount) =>
+        skinBoneCount > 0 ? TryReadLod0(pkg, exportRef, skinBoneCount) : null;
+
+    private static SkeletalMeshData? TryReadLod0(UnrealPackage pkg, int exportRef, int? skinBoneCount)
     {
         var exp = pkg.GetExport(exportRef);
         if (exp is null || !string.Equals(pkg.GetClassName(exp), "SkeletalMesh", StringComparison.OrdinalIgnoreCase))
@@ -96,6 +115,7 @@ public static class SkeletalMeshReader
             // BoneMap (CompactIndex count + count * uint16)
             int boneMapCount = r.ReadCompactIndex();
             if (boneMapCount < 0 || boneMapCount > 512 || r.Remaining < boneMapCount * 2 + 4) return null;
+            var boneMapReader = r;
             r.Skip(boneMapCount * 2);
 
             // Triangle IndexBuffer
@@ -108,16 +128,25 @@ public static class SkeletalMeshReader
             // Revision + SoftVertices[40B] + RigidVertices[33B]
             _ = r.ReadInt32(); // revision
             int softCount = r.ReadCompactIndex();
-            if (softCount < 0 || softCount > 65535 || r.Remaining < softCount * 40 + 1) return null;
+            if (softCount < 0 || softCount > 65535 || r.Remaining < softCount * SoftVertexSize + 1) return null;
 
             int softStart = r.Position;
-            r.Skip(softCount * 40);
+            r.Skip(softCount * SoftVertexSize);
 
             int rigidCount = r.ReadCompactIndex();
-            if (rigidCount < 0 || rigidCount > 65535 || r.Remaining < rigidCount * 33) return null;
+            if (rigidCount < 0 || rigidCount > 65535 || r.Remaining < rigidCount * RigidVertexSize) return null;
 
             int totalVerts = softCount + rigidCount;
             if (totalVerts <= 0) return null;
+
+            SkeletalMeshSkinData? skin = null;
+            if (skinBoneCount is int boneCount)
+            {
+                skin = TryReadSkin(boneMapReader, boneMapCount, boneCount,
+                    payload.AsSpan(r.Position, rigidCount * RigidVertexSize),
+                    payload.AsSpan(softStart, softCount * SoftVertexSize));
+                if (skin is null) return null;
+            }
 
             var positions = new Vector3[totalVerts];
             var unpackedNormals = new Vector3[totalVerts];
@@ -189,12 +218,62 @@ public static class SkeletalMeshReader
             }
 
             if (!float.IsFinite(minY)) { minY = 0f; maxY = 1.8f; }
-            return new SkeletalMeshData(exp.Index, exp.Name, positions, cwNormals, uvs, indices, sections.ToArray(), minY, maxY);
+            return new SkeletalMeshData(exp.Index, exp.Name, positions, cwNormals, uvs, indices, sections.ToArray(), minY, maxY)
+            {
+                Skin = skin
+            };
         }
         catch
         {
             return null;
         }
+    }
+
+    private static SkeletalMeshSkinData? TryReadSkin(UnrealReader paletteReader, int paletteCount, int rigBoneCount,
+        ReadOnlySpan<byte> rigid, ReadOnlySpan<byte> soft)
+    {
+        if (paletteCount == 0) return null;
+        Span<ushort> palette = stackalloc ushort[paletteCount];
+        for (int i = 0; i < palette.Length; i++)
+        {
+            ushort bone = paletteReader.ReadUInt16();
+            if (bone >= rigBoneCount) return null;
+            palette[i] = bone;
+        }
+
+        const int stride = SkeletalMeshSkinData.InfluencesPerVertex;
+        int rigidCount = rigid.Length / RigidVertexSize;
+        int softCount = soft.Length / SoftVertexSize;
+        var boneIndices = new int[(rigidCount + softCount) * stride];
+        var weights = new float[boneIndices.Length];
+
+        for (int i = 0; i < rigidCount; i++)
+        {
+            int slot = rigid[i * RigidVertexSize + VertexDataSize];
+            if (slot >= palette.Length) return null;
+            boneIndices[i * stride] = palette[slot];
+            weights[i * stride] = 1f;
+        }
+
+        for (int i = 0; i < softCount; i++)
+        {
+            int start = i * SoftVertexSize + VertexDataSize;
+            int destination = (rigidCount + i) * stride;
+            int sum = 0;
+            for (int influence = 0; influence < stride; influence++)
+            {
+                int slot = soft[start + influence * 2];
+                int weight = soft[start + influence * 2 + 1];
+                if (weight == 0) continue;
+                if (slot >= palette.Length) return null;
+                boneIndices[destination + influence] = palette[slot];
+                weights[destination + influence] = weight / 255f;
+                sum += weight;
+            }
+            if (sum != 255) return null;
+        }
+
+        return new SkeletalMeshSkinData(boneIndices, weights);
     }
 
     private static Vector3[] ComputeGodotCwNormals(Vector3[] positions, int[] indices, List<SkeletalMeshSection> sections)

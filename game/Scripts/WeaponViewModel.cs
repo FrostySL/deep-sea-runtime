@@ -28,6 +28,7 @@ public partial class WeaponViewModel : Node3D
     private Node3D? _nativeAttachmentMount;
     private GltfRigLoader.RigInstance? _fpRig;
     private ScriptedHandMesh? _scriptedHandMesh;
+    private NativeScriptedHands? _nativeHands;
     private GltfRigLoader? _rigLoader;
     private PlayerState? _playerState;
     private ActiveWeaponKind _activeWeapon = ActiveWeaponKind.Wrench;
@@ -257,6 +258,7 @@ public partial class WeaponViewModel : Node3D
 
     private void RebuildAttachmentVisuals(ScriptedHandAttachment? attachment)
     {
+        _nativeHands?.SetAttachment(attachment, _scriptedHandMesh);
         _cutscenePlunger = null;
         RemovePropChildren(_cutsceneAttachmentHolder);
         if (_socketAttachmentHolder is not null)
@@ -284,6 +286,20 @@ public partial class WeaponViewModel : Node3D
     {
         _scriptedHandMesh = mesh;
         RebuildAttachmentVisuals(_activeAttachment);
+    }
+
+    internal void InitializeNativeHands(BsmLevelData level, GodotMaterialFactory materials)
+    {
+        if (_nativeHands is not null)
+        {
+            RemoveChild(_nativeHands.Root);
+            _nativeHands.Root.QueueFree();
+            _nativeHands = null;
+        }
+        if (level.NativePlayerHands is not { } source) return;
+        _nativeHands = new NativeScriptedHands(source, level, materials);
+        AddChild(_nativeHands.Root);
+        _nativeHands.SetAttachment(_activeAttachment, _scriptedHandMesh);
     }
 
     private bool TryAttachNativePropToSocket(ScriptedHandAttachment attachment)
@@ -506,6 +522,7 @@ public partial class WeaponViewModel : Node3D
         _scriptedHandSequenceActive = active;
         if (!active)
         {
+            _nativeHands?.Stop(resetEffects: true);
             _proceduralCutsceneClip = null;
             _holdCutscenePose = false;
             _activeHandSequence = null;
@@ -538,6 +555,16 @@ public partial class WeaponViewModel : Node3D
         float rate = CutsceneDirector.HandPlaybackRate(animationRate);
         float? sourceDuration = sequence?.SourceDurationSeconds;
         string effectiveClip = string.IsNullOrWhiteSpace(clipName) ? "ScriptedHand" : clipName;
+        if (_nativeHands?.TryPlay(effectiveClip, rate, loop) == true)
+        {
+            _proceduralCutsceneClip = null;
+            _holdCutscenePose = holdFinalPose && !loop;
+            _activeHandSequence = sequence;
+            _oneShotAnimTimer = loop ? 0f : (sourceDuration ?? _nativeHands.DurationSeconds) / rate;
+            SyncHandVisibility();
+            return true;
+        }
+        _nativeHands?.Stop();
         var clip = _rigLoader?.Catalog.TryResolveNamedClip(effectiveClip);
         bool usedFallbackAnimatedClip = false;
         if (HasAnimatedHands && clip is null && sourceDuration is null && !string.IsNullOrWhiteSpace(clipName))
@@ -597,6 +624,7 @@ public partial class WeaponViewModel : Node3D
 
     public void StopCutsceneHandClip()
     {
+        _nativeHands?.Stop();
         _holdCutscenePose = false;
         _activeHandSequence = null;
         _proceduralCutsceneClip = null;
@@ -610,6 +638,7 @@ public partial class WeaponViewModel : Node3D
 
     public void UpdateRig(float dt, bool isMoving)
     {
+        _nativeHands?.Advance(dt);
         _bobPhase += dt * (isMoving ? 9.5f : 1.8f);
         float bobAmp = isMoving ? 0.014f : 0.003f;
         float bobX = MathF.Cos(_bobPhase * 0.5f) * bobAmp;
@@ -790,6 +819,8 @@ public partial class WeaponViewModel : Node3D
 
     private void SyncHandVisibility()
     {
+        bool useNative = _nativeHands?.IsPlaying == true && IsInScriptedHandCutscene;
+        if (_nativeHands is not null) _nativeHands.Root.Visible = useNative;
         if (IsInScriptedHandCutscene)
         {
             bool showScriptedPose = _activeHandSequence is not null || _proceduralCutsceneClip is not null ||
@@ -797,9 +828,9 @@ public partial class WeaponViewModel : Node3D
             bool useProceduralCutscene = _proceduralCutsceneClip is not null || !HasAnimatedHands;
             _rightPivot.Visible = false;
             _leftPivot.Visible = false;
-            _cutscenePivot.Visible = showScriptedPose && useProceduralCutscene;
+            _cutscenePivot.Visible = showScriptedPose && !useNative && useProceduralCutscene;
             if (_fpRigContainer is not null)
-                _fpRigContainer.Visible = showScriptedPose && !useProceduralCutscene;
+                _fpRigContainer.Visible = showScriptedPose && !useNative && !useProceduralCutscene;
             if (_socketWrenchHolder is not null) _socketWrenchHolder.Visible = false;
             if (_socketPistolHolder is not null) _socketPistolHolder.Visible = false;
             if (_socketAttachmentHolder is not null) _socketAttachmentHolder.Visible = !useProceduralCutscene && _activeAttachment is not null;

@@ -13,6 +13,7 @@ public sealed class GodotMaterialFactory
 {
     private readonly Dictionary<int, ImageTexture?> _textureCache = new();
     private readonly Dictionary<(int MaterialRef, bool ForceTwoSided), Material> _materialCache = new();
+    private readonly Dictionary<(int MaterialRef, MaterialBlendMode Blend), Material> _firstPersonEffectMaterials = new();
 
     private readonly Shader _pbrOpaque;
     private readonly Shader _pbrOpaque2S;
@@ -75,6 +76,33 @@ public sealed class GodotMaterialFactory
         };
 
         return _materialCache[key] = created;
+    }
+
+    internal Material GetFirstPersonEffect(int materialRef, BsmLevelData level, MaterialBlendMode? emitterBlend)
+    {
+        if (!level.Materials.TryGetValue(materialRef, out var source))
+            return GetOrCreate(materialRef, level, forceTwoSided: true);
+
+        var blend = emitterBlend ?? source.BlendMode;
+        var key = (materialRef, blend);
+        if (_firstPersonEffectMaterials.TryGetValue(key, out var cached)) return cached;
+
+        // Translucent first-person emitters accumulate light over the scene. The native
+        // unlit shaders can use an emission texture without a diffuse input.
+        var display = source with { BlendMode = blend, TwoSided = true };
+        if (blend == MaterialBlendMode.Translucent)
+        {
+            display = display with
+            {
+                BlendMode = MaterialBlendMode.Additive,
+                AlbedoTextureRef = source.AlbedoTextureRef != 0 ? source.AlbedoTextureRef : source.EmissionTextureRef,
+                OpacityTextureRef = source.OpacityTextureRef != 0 ? source.OpacityTextureRef : source.EmissiveMaskRef,
+                OpacityChannel = source.OpacityTextureRef != 0 ? source.OpacityChannel : source.EmissiveMaskChannel
+            };
+        }
+        var material = BuildPbrMaterial(display, level);
+        material.ResourceName = source.FullName;
+        return _firstPersonEffectMaterials[key] = material;
     }
 
     private Material BuildRefractionMaterial(ResolvedMaterial m, BsmLevelData level)

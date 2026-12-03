@@ -52,6 +52,8 @@ public sealed record EffectsCatalog(
     internal const string VoiceSpecPrefix = "vo_S_";
 
     public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
+    public IReadOnlyDictionary<string, IReadOnlyList<FirstPersonVisualEffectBinding>> FirstPersonVisualEffects { get; init; } =
+        new Dictionary<string, IReadOnlyList<FirstPersonVisualEffectBinding>>(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<SoundEffectBinding> TryGetSounds(string tagOrEvent)
     {
@@ -65,6 +67,9 @@ public sealed record EffectsCatalog(
 
     public IReadOnlyList<VisualEffectBinding> TryGetVisuals(string tagOrEvent) =>
         Find(VisualEffects, tagOrEvent, binding => binding.SpecName);
+
+    public IReadOnlyList<FirstPersonVisualEffectBinding> TryGetFirstPersonVisuals(string eventName) =>
+        Find(FirstPersonVisualEffects, eventName, binding => binding.SpecName);
 
     public IReadOnlyList<ModEffectBinding> TryGetMods(string tagOrEvent) =>
         Find(ModEffects, tagOrEvent, binding => binding.SpecName);
@@ -112,6 +117,8 @@ public static partial class EffectsCatalogReader
         var visualSpecs = new Dictionary<string, VisualSpecification>(StringComparer.OrdinalIgnoreCase);
         var aliveSpawns = new List<AliveVisualSpawnBinding>();
         var effectClasses = new Dictionary<int, EffectClassMetadata>();
+        var handVisuals = new Dictionary<string, HashSet<FirstPersonVisualEffectBinding>>(StringComparer.OrdinalIgnoreCase);
+        var handEffectClasses = new Dictionary<int, FirstPersonEffectClass?>();
         var cameraSettings = new Dictionary<int, CameraAnimationBinding?>();
         var modSpecs = new Dictionary<string, ModEffectBinding>(StringComparer.OrdinalIgnoreCase);
         var boundSoundSpecs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -164,6 +171,8 @@ public static partial class EffectsCatalogReader
                 if (tag is null) continue;
 
                 string? aliveSource = specClass == VisualSpecClass ? ReadAliveSource(package, properties) : null;
+                bool handSource = specClass == VisualSpecClass &&
+                    defaults.IsDerivedFrom(package, properties.GetObjectRef("SourceClass"), "Hands");
                 foreach (string name in ReadSpecificationNames(package, properties, specClass))
                 {
                     switch (specClass)
@@ -186,6 +195,17 @@ public static partial class EffectsCatalogReader
                                     Add(visuals, tag, new VisualEffectBinding(tag, specification.Name, effect.Name,
                                         kind, specification.AttachmentBone, specification.AttachToSource) { CameraAnimation = camera });
                                     AddVisualFeedback(mods, tag, specification.Name, effect.Name);
+                                    if (handSource)
+                                    {
+                                        if (!handEffectClasses.TryGetValue(effect.Reference, out var handEffect))
+                                            handEffectClasses[effect.Reference] = handEffect =
+                                                ReadFirstPersonEffectClass(package, defaults, effect.Reference);
+                                        if (handEffect is not null)
+                                            Add(handVisuals, tag, new FirstPersonVisualEffectBinding(tag, specification.Name,
+                                                effect.Name, specification.AttachmentBone, specification.AttachToSource,
+                                                specification.LocationOffsetMeters, specification.RotationOffset,
+                                                handEffect.OverlayMaterial, handEffect.Emitters));
+                                    }
                                 }
                                 if (aliveSource is not null)
                                     AddAliveSpawns(package, defaults, aliveSource, specification, effectClasses, aliveSpawns);
@@ -223,7 +243,8 @@ public static partial class EffectsCatalogReader
 
         return new EffectsCatalog(Freeze(sounds), Freeze(visuals), Freeze(mods))
         {
-            AliveVisualSpawnBindings = aliveSpawns.AsReadOnly()
+            AliveVisualSpawnBindings = aliveSpawns.AsReadOnly(),
+            FirstPersonVisualEffects = Freeze(handVisuals)
         };
     }
 

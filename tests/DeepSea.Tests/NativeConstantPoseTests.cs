@@ -9,10 +9,12 @@ internal static class NativeConstantPoseTests
     private const int Data = 320, FirstAnimation = 320, SecondAnimation = 416;
     private const int FirstBinding = 64, SecondBinding = 88;
     private const int FirstBuffer = 528, SecondBuffer = 592, TrackMap = 512;
+    private const int LocalRest = 640, LocalBuffer = 784;
 
     public static void Run(Action<string, bool, string?> check)
     {
         CheckCameraClip(check);
+        CheckLocalClips(check);
         byte[] bytes = Packfile();
         var library = RootMotionLibrary.ReadFromHkxBytes(bytes, "Fixture");
         var expected = new Vector3(0.3f, 1, 1.2f);
@@ -83,23 +85,78 @@ internal static class NativeConstantPoseTests
         }
     }
 
-    private static byte[] Packfile(bool camera = false, bool eightFrames = false)
+    private static void CheckLocalClips(Action<string, bool, string?> check)
+    {
+        byte[] bytes = Packfile(local: true);
+        var rig = HavokRootMotionReader.ReadLocalRigFromHkxBytes(bytes);
+        check("native_local_rig_preserves_parent_order_socket_names_and_converted_reference_scale",
+            rig is not null && rig.Bones.Count == 3 && rig.FindBone("SOCKET") == 2 && rig.FindBone("Missing") == -1 &&
+            rig.Bones.Select(bone => bone.ParentIndex).SequenceEqual(new[] { -1, 0, 1 }) &&
+            Near(rig.Bones[1].ReferencePose.PositionMeters, new(0, 0, 0.6f)) &&
+            rig.Bones[1].ReferencePose.Scale == new Vector3(1, 3, 2), null);
+        var pose = new HavokLocalPose[3];
+        bool decoded = rig is not null && rig.TryReadClip("zulu", out var clip) && CheckMotion(clip);
+        check("native_local_wavelet_reads_animated_parent_and_reordered_static_children",
+            decoded, null);
+        check("native_local_wavelet_rejects_bad_selected_clip_and_keeps_other_clip_available",
+            rig is not null && !rig.TryReadClip("Unknown", out _) && RejectsClip(FirstAnimation + 80, 9) &&
+            RejectsClip(LocalBuffer + 72, 1) && RejectsClip(FirstAnimation + 44, int.MaxValue) &&
+            RejectsClip(LocalBuffer, 0x05200019) && RejectsClip(FirstBinding + 12, 1) &&
+            HavokRootMotionReader.ReadLocalRigFromHkxBytes(Patch(144, 0x00000000)) is null &&
+            HavokRootMotionReader.ReadLocalRigFromHkxBytes(Patch(LocalRest + 32, 0)) is null &&
+            HavokRootMotionReader.ReadLocalRigFromHkxBytes(Patch(TrackMap, 0x00020002)) is { } duplicate &&
+            !duplicate.TryReadClip("Zulu", out _), null);
+
+        bool CheckMotion(HavokLocalClip clip)
+        {
+            if (clip.DurationSeconds != 2 || clip.FrameCount != 3 || clip.BoneCount != 3) return false;
+            clip.Sample(-1, pose);
+            bool first = Near(pose[0].PositionMeters, 0.8f * Vector3.UnitX);
+            clip.Sample(0.5f, pose);
+            bool mixed = Near(pose[0].PositionMeters, Vector3.UnitX) &&
+                Near(Vector3.Transform(Vector3.UnitX, pose[0].Rotation), Vector3.UnitX);
+            clip.Sample(3, pose);
+            var socket = pose[0].PositionMeters + Vector3.Transform(pose[1].PositionMeters + pose[2].PositionMeters, pose[0].Rotation);
+            return first && mixed && Near(socket, new(2, 0.5f, 0.5f)) && pose.All(bone => bone.Scale == Vector3.One);
+        }
+
+        static bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 1e-5f;
+
+        byte[] Patch(int offset, int value)
+        {
+            var copy = (byte[])bytes.Clone();
+            BitConverter.TryWriteBytes(copy.AsSpan(Data + offset), value);
+            return copy;
+        }
+
+        bool RejectsClip(int offset, int value) => HavokRootMotionReader.ReadLocalRigFromHkxBytes(Patch(offset, value)) is { } loaded &&
+            !loaded.TryReadClip("Zulu", out _) && loaded.TryReadClip("Alpha", out _);
+    }
+
+    private static byte[] Packfile(bool camera = false, bool eightFrames = false, bool local = false)
     {
         const int classes = 160, entries = 32;
-        const int skeleton = 112, parents = 144, bonePointers = 152, boneNames = 160, bindTransforms = 192;
-        const int firstName = 296, secondName = 304, rootName = 172, tipName = 180, localStart = 640;
-        (int Field, int Target)[] pointers =
+        const int skeleton = 112, parents = 144, bonePointers = 152;
+        const int firstName = 296, secondName = 304;
+        int boneNames = local ? 164 : 160, bindTransforms = local ? LocalRest : 192;
+        int rootName = local ? 184 : 172, tipName = local ? 192 : 180, localStart = local ? 896 : 640;
+        List<(int Field, int Target)> pointers =
         [
             (16, entries), (entries, firstName), (entries + 8, FirstBinding),
             (entries + 12, secondName), (entries + 20, SecondBinding),
             (skeleton + 4, parents), (skeleton + 12, bonePointers), (skeleton + 20, bindTransforms),
             (bonePointers, boneNames), (bonePointers + 4, boneNames + 4), (boneNames, rootName), (boneNames + 4, tipName),
-            (FirstBinding, FirstAnimation), (FirstBinding + 4, TrackMap), (FirstAnimation + 84, FirstBuffer),
+            (FirstBinding, FirstAnimation), (FirstBinding + 4, TrackMap), (FirstAnimation + 84, local ? LocalBuffer : FirstBuffer),
             (SecondBinding, SecondAnimation), (SecondBinding + 4, TrackMap), (SecondAnimation + 84, SecondBuffer)
         ];
         (int Object, int Class)[] types = [(0, 5), (skeleton, 37), (FirstBinding, 69), (SecondBinding, 69),
             (SecondAnimation, 101), (FirstAnimation, 101)];
-        int virtualStart = localStart + pointers.Length * 8, end = virtualStart + types.Length * 12;
+        if (local)
+        {
+            pointers.Add((bonePointers + 8, boneNames + 8));
+            pointers.Add((boneNames + 8, 200));
+        }
+        int virtualStart = localStart + pointers.Count * 8, end = virtualStart + types.Length * 12;
         byte[] bytes = new byte[Data + end];
         using var buffer = new MemoryStream(bytes);
         using var w = new BinaryWriter(buffer);
@@ -113,7 +170,7 @@ internal static class NativeConstantPoseTests
         WriteText(classes + 37, "hkSkeleton");
         WriteText(classes + 69, "hkAnimationBinding");
         WriteText(classes + 101, "hkWaveletSkeletalAnimation");
-        for (int i = 0; i < pointers.Length; i++)
+        for (int i = 0; i < pointers.Count; i++)
             WriteInts(Data + localStart + i * 8, pointers[i].Field, pointers[i].Target);
         for (int i = 0; i < types.Length; i++)
             WriteInts(Data + virtualStart + i * 12, types[i].Object, 0, types[i].Class);
@@ -156,6 +213,31 @@ internal static class NativeConstantPoseTests
             WriteFloats(Data + SecondAnimation + 12, 1);
             WriteInts(Data + SecondAnimation + 32, 2, 2, 0, 0, 32, 32, 32, 0, 4, 32, 1, 36, 0, 0, 36);
             WriteFloats(Data + SecondBuffer + 4, 0, 200, 0, 0, -half, 0, half);
+        }
+        if (local)
+        {
+            WriteInts(Data + skeleton + 8, 3, 0, 3, 0, 3);
+            WriteInts(Data + parents, 0x0000ffff, 1); // The socket is parented to Tip.
+            WriteText(Data + 200, "Socket");
+            WriteFloats(Data + LocalRest + 48 + 32, 1, 2, 3);
+            WriteFloats(Data + LocalRest + 96, 0, 0, 30, 0, 0, 0, 0, 1, 1, 1, 1, 0);
+            WriteInts(Data + TrackMap, 0x00000002, 1); // Socket, Root, Tip.
+            WriteInts(Data + FirstBinding + 8, 3);
+            WriteInts(Data + FirstAnimation + 16, 3);
+            WriteFloats(Data + FirstAnimation + 12, 2);
+            WriteInts(Data + FirstAnimation + 32, 3, 2, 8, 2, 52, 60, 68, 0, 8, 72, 2, 80, 12, 0, 92);
+            WriteInts(Data + LocalBuffer, 0x05200029, 0x29); // Root has dynamic X translation and Z quaternion components.
+            WriteFloats(Data + LocalBuffer + 8, 0, 0, 50, 0, 0, 0, 0, 1, 50, 0, 0);
+            WriteFloats(Data + LocalBuffer + 52, -0.5f, -0.005f, 256, 2.56f);
+            WriteInts(Data + LocalBuffer + 68, 0x0808, 0, 6);
+            buffer.Position = Data + LocalBuffer + 80;
+            w.Write(new byte[] { 0, 100, 40, 0, 0, 40, 0, 200, 0, 0, 100, 0 });
+
+            WriteInts(Data + SecondBinding + 8, 3);
+            WriteInts(Data + SecondAnimation + 16, 3);
+            WriteFloats(Data + SecondAnimation + 12, 1);
+            WriteInts(Data + SecondAnimation + 32, 2, 2, 0, 0, 8, 8, 8, 0, 8, 8, 1, 12, 0, 0, 12);
+            WriteInts(Data + SecondBuffer, 0x002a002a, 0x002a, 0);
         }
         return bytes;
 
