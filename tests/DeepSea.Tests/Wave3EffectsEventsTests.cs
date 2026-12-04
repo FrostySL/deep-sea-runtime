@@ -32,6 +32,8 @@ internal static class Wave3EffectsEventsTests
         CheckSpeech(catalog, Assert);
         CheckCameraAndSnapshots(catalog, Assert);
         CheckPlayerCameraEffect(catalog, Assert);
+        CheckDepthOfField(Assert);
+        CheckHandSoundNotify(Assert);
         CheckCameraLoops(Assert);
         CheckCutscenes(Assert);
     }
@@ -299,6 +301,61 @@ internal static class Wave3EffectsEventsTests
             restored.Update(0.125f) == original.Update(0.125f));
     }
 
+    private static void CheckHandSoundNotify(Action<string, bool> check)
+    {
+        const string tag = "FixtureJab";
+        var local = new SoundEffectBinding(tag, "LocalJab", ["FixtureJabSound"], 0.8f, 0f, 0f, true, true)
+            { IsLocal = true, IsLocalHandSound = true };
+        var world = local with { SpecName = "NpcJab", IsLocal = false, IsLocalHandSound = false };
+        var catalog = new EffectsCatalog(new Dictionary<string, IReadOnlyList<SoundEffectBinding>> { [tag] = [world, local] },
+            new Dictionary<string, IReadOnlyList<VisualEffectBinding>>(), new Dictionary<string, IReadOnlyList<ModEffectBinding>>());
+        var director = new WorldEffectsDirector(catalog);
+        var started = new List<SoundEffectRequest>();
+        var stopped = new List<SoundEffectRequest>();
+        director.SoundEffectRequested += started.Add;
+        director.SoundEffectStopRequested += stopped.Add;
+
+        director.HandleHandSoundNotify(new(6.03f, tag, false));
+        director.HandleHandSoundNotify(new(6.5f, tag, true));
+        check("native_hand_notify_plays_and_stops_only_the_local_hands_sound",
+            started is [{ SpecName: "LocalJab", ActorLabel: "PlayerHands", IsLocal: true }] &&
+            stopped.SequenceEqual(started));
+    }
+
+    private static void CheckDepthOfField(Action<string, bool> check)
+    {
+        const string tag = "FixtureFocus";
+        var binding = new VisualEffectBinding(tag, "FixtureFocusSpec", "FixtureDepth", VisualEffectKind.Generic, null, false)
+        {
+            DepthOfField = new(0f, 3f, 20f, 0.02f, 6f, 2f, 2f)
+        };
+        var catalog = new EffectsCatalog(new Dictionary<string, IReadOnlyList<SoundEffectBinding>>(),
+            new Dictionary<string, IReadOnlyList<VisualEffectBinding>> { [tag] = [binding] },
+            new Dictionary<string, IReadOnlyList<ModEffectBinding>>());
+        var play = Request("ActionPlayEffect", [], ("EffectTag", tag), ("ActorLabel", "Player"));
+        var stop = Request("ActionStopEffect", [], ("EffectTag", tag), ("ActorLabel", tag));
+        var director = new WorldEffectsDirector(catalog);
+        director.HandleWorldAction(play);
+        var intro = director.Update(1f);
+        director.HandleWorldAction(stop);
+        var release = director.Update(1f);
+        var restored = new WorldEffectsDirector(catalog);
+        restored.RestoreSnapshot(director.CaptureSnapshot());
+
+        check("authored_depth_of_field_fades_from_current_gain_and_survives_restore",
+            intro is { ScreenBlurIntensity: 0f, DepthOfField: { FocusDepthMeters: 3f, Radius: 0.01f } } &&
+            release.DepthOfField is { Radius: 0.005f } &&
+            restored.Update(0f) == release && restored.Update(1f).DepthOfField is null);
+
+        director.StopAll();
+        director.HandleWorldAction(play);
+        var peak = director.Update(4f);
+        var timedFade = director.Update(1f);
+        check("authored_depth_of_field_times_out_after_its_own_fade",
+            peak.DepthOfField is { Radius: 0.02f } && timedFade.DepthOfField is { Radius: 0.01f } &&
+            director.Update(1f).DepthOfField is null);
+    }
+
     private static void CheckPlayerCameraEffect(EffectsCatalog catalog, Action<string, bool> check)
     {
         var binding = new CameraAnimationBinding("FixtureSweep", Loop: false, ApplyRotationToPlayer: false);
@@ -405,7 +462,13 @@ internal static class Wave3EffectsEventsTests
                 catalog.SoundEffects.Count > 0 && catalog.VisualEffects.Count > 0 && catalog.ModEffects.Count > 0, counts);
 
             if (map is "0-Lighthouse" or "1-Welcome" or "1-Medical")
+            {
                 CheckFirstPersonEffectBindings(package, catalog, check);
+                var depth = catalog.TryGetVisuals("GatherDOF").Select(effect => effect.DepthOfField).FirstOrDefault(effect => effect is not null);
+                check($"authored_focus_profile_{map}", depth is { NearDepthMeters: 0f, FocusDepthMeters: 3f,
+                    FarDepthMeters: 20f, Radius: 0.02f, DurationSeconds: 12f, FadeInSeconds: 2f, FadeOutSeconds: 2f },
+                    depth?.ToString());
+            }
             if (map == "1-Welcome")
                 CheckWelcomeTags(package, catalog, check);
         }
@@ -449,6 +512,10 @@ internal static class Wave3EffectsEventsTests
             catalog.TryGetFirstPersonVisuals("1_ElecHandsSFX").Count == 0, null);
 
         if (package.PackageName != "1-Welcome") return;
+        var jab = catalog.TryGetSounds("EveArmJab");
+        check("native_needle_contact_distinguishes_the_local_jab_from_the_gatherer_sound",
+            jab.Count == 2 && jab.Count(sound => sound is { IsLocalHandSound: true, IsLocal: true,
+                SpecName: "player_eve_arm_jab", SoundNames.Count: 1 }) == 1, null);
         var notifications = AnimationEffectNotifyReader.Read(package, "NEWPlayerHands");
         check("first_person_hand_notifications_follow_authored_clip_time_and_directions",
             MatchNotifies(notifications.GetValueOrDefault("CS_PlasmidInjection"),

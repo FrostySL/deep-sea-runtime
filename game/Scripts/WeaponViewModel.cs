@@ -288,7 +288,8 @@ public partial class WeaponViewModel : Node3D
         RebuildAttachmentVisuals(_activeAttachment);
     }
 
-    internal void InitializeNativeHands(BsmLevelData level, GodotMaterialFactory materials)
+    internal void InitializeNativeHands(BsmLevelData level, GodotMaterialFactory materials,
+        Action<AnimationEffectNotify>? notifySound = null)
     {
         if (_nativeHands is not null)
         {
@@ -297,7 +298,7 @@ public partial class WeaponViewModel : Node3D
             _nativeHands = null;
         }
         if (level.NativePlayerHands is not { } source) return;
-        _nativeHands = new NativeScriptedHands(source, level, materials);
+        _nativeHands = new NativeScriptedHands(source, level, materials, notifySound: notifySound);
         AddChild(_nativeHands.Root);
         _nativeHands.SetAttachment(_activeAttachment, _scriptedHandMesh);
     }

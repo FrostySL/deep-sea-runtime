@@ -67,6 +67,7 @@ public partial class DeepSeaApp : Node3D
     private CanvasLayer _uiLayer = null!;
     private ColorRect _damageFlash = null!;
     private ColorRect _blurOverlay = null!;
+    private readonly DepthOfFieldPresentation _depthOfField = new();
     private ColorRect _cutsceneFade = null!;
     private ColorRect _letterboxTop = null!;
     private ColorRect _letterboxBottom = null!;
@@ -434,7 +435,7 @@ public partial class DeepSeaApp : Node3D
 
         _player.ViewModel.InitializeAnimatedHands(_rigLoader, data, _builtLevel.MaterialFactory);
         _player.ViewModel.SetScriptedHandMesh(new ScriptedHandMesh(data, _builtLevel));
-        _player.ViewModel.InitializeNativeHands(data, _builtLevel.MaterialFactory);
+        _player.ViewModel.InitializeNativeHands(data, _builtLevel.MaterialFactory, effects.HandleHandSoundNotify);
         _player.ViewModel.ApplyOriginalWeaponMeshes(_builtLevel.WrenchMesh, _builtLevel.PistolMesh);
         _player.ViewModel.RefreshVisibility();
 
@@ -1237,6 +1238,7 @@ public partial class DeepSeaApp : Node3D
         if (_worldRuntime is not null)
         {
             var fb = _worldRuntime.LatestCameraFeedback;
+            _depthOfField.Apply(_player.Camera, fb.DepthOfField);
             _player.ApplyCameraFeedback(new Vector3(fb.ShakeOffsetMeters.X, fb.ShakeOffsetMeters.Y, fb.ShakeOffsetMeters.Z), fb.ShakeRollRadians);
             _blurOverlay.Color = new Color(0.10f, 0.28f, 0.34f, Math.Clamp(fb.ScreenBlurIntensity * 0.42f, 0f, 0.42f));
             _player.Camera.Fov = 62f + fb.ScreenBlurIntensity * 6.0f;

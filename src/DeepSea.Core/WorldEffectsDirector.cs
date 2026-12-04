@@ -12,6 +12,8 @@ public sealed record ActiveVisualEffect(
     public string? EffectClassName { get; init; }
     public CameraAnimationBinding? CameraAnimation { get; init; }
     public FacingEmissionEffectBinding? FacingEmission { get; init; }
+    public DepthOfFieldEffectBinding? DepthOfField { get; init; }
+    public float? DepthOfFieldReleaseTime { get; init; }
 
     /// <summary>The lifetime of a one-shot effect. A null lifetime requires an explicit stop.</summary>
     public float? DurationSeconds { get; init; }
@@ -27,8 +29,13 @@ public sealed record SoundEffectRequest(
     public EffectScalarRange DelaySeconds { get; init; }
 }
 
+public sealed record DepthOfFieldFrame(float NearDepthMeters, float FocusDepthMeters, float FarDepthMeters, float Radius);
+
 public sealed record CameraFeedbackState(
-    Vector3 ShakeOffsetMeters, float ShakeRollRadians, float ScreenBlurIntensity, bool IsShaking);
+    Vector3 ShakeOffsetMeters, float ShakeRollRadians, float ScreenBlurIntensity, bool IsShaking)
+{
+    public DepthOfFieldFrame? DepthOfField { get; init; }
+}
 
 /// <summary>Translation and yaw of the camera clip channels applied to the pawn.</summary>
 public readonly record struct CameraRootPose(Vector3 Position, float Yaw)
@@ -104,6 +111,25 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             default:
                 return false;
         }
+    }
+
+    public void HandleHandSoundNotify(AnimationEffectNotify notify)
+    {
+        const string actor = "PlayerHands";
+        if (notify.Untrigger)
+        {
+            foreach (var request in _sounds.Values.Where(sound =>
+                SameName(sound.ActorLabel, actor) && SameName(sound.Tag, notify.EventName)).ToArray())
+            {
+                _sounds.Remove(request.RequestId);
+                SoundEffectStopRequested?.Invoke(request);
+            }
+            return;
+        }
+
+        foreach (var sound in catalog?.TryGetSounds(notify.EventName) ?? [])
+            if (sound.IsLocalHandSound)
+                RequestSound(notify.EventName, 0, actor, sound, voice: false);
     }
 
     private bool PlayEffects(WorldActionRequest request, string tag)
@@ -183,7 +209,9 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
     private void StartVisual(IReadOnlyDictionary<string, object?> args, string tag, int actorRef,
         string label, VisualEffectBinding binding, IReadOnlyList<ModEffectBinding> mods)
     {
-        var cameraAnimation = SameName(label, "Player") ? binding.CameraAnimation : null;
+        bool playerEffect = SameName(label, "Player");
+        var cameraAnimation = playerEffect ? binding.CameraAnimation : null;
+        var depthOfField = playerEffect ? binding.DepthOfField : null;
         double duration = ScriptActionArgs.Number(args, 0, "DurationSeconds", "Duration", "EffectDuration");
         bool? looping = ScriptActionArgs.Boolean(args.GetValueOrDefault("Loop"))
             ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("bLoop"))
@@ -191,6 +219,8 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         float? lifetime = null;
         if (duration is > 0 and <= float.MaxValue)
             lifetime = (float)duration;
+        else if (depthOfField is not null)
+            lifetime = looping != true ? depthOfField.DurationSeconds : null;
         else if (looping != true && cameraAnimation is null)
         {
             // Rumble and screen classes are catalogued as visuals as well as camera feedback.
@@ -206,6 +236,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             EffectClassName = binding.EffectClassName,
             CameraAnimation = cameraAnimation,
             FacingEmission = binding.FacingEmission,
+            DepthOfField = depthOfField,
             DurationSeconds = lifetime
         };
         _visuals.Add(effect.InstanceId, effect);
@@ -263,18 +294,27 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             return references.Contains(actorRef) || (actorRef == 0 && label.Length != 0 && SameName(label, actorLabel));
         }
 
+        // Some temporary screen-effect stops address the effect tag as the source label.
+        bool targetsScreenEffect = references.Count == 0 && tag is not null && SameName(tag, label);
         var stoppedVisuals = speechOnly ? [] : _visuals.Values.Where(effect =>
-            Matches(effect.Tag, effect.SpecName, effect.ActorRef, effect.ActorLabel)).ToArray();
+            Matches(effect.Tag, effect.SpecName, effect.ActorRef, effect.ActorLabel) ||
+            (targetsScreenEffect && effect.DepthOfField is not null &&
+             (SameName(tag, effect.Tag) || SameName(tag, effect.SpecName)))).ToArray();
         var stoppedSounds = _sounds.Values.Where(sound => (!speechOnly || sound.IsVoiceOrSpeech) &&
             Matches(sound.Tag, sound.SpecName, sound.ActorRef, sound.ActorLabel)).ToArray();
         if (!speechOnly)
             _cameraEffects.RemoveAll(effect => Matches(effect.Tag, effect.SpecName, effect.ActorRef, effect.ActorLabel));
 
+        var endedVisuals = new List<ActiveVisualEffect>(stoppedVisuals.Length);
         foreach (var effect in stoppedVisuals)
+        {
+            if (BeginDepthOfFieldRelease(effect)) continue;
             _visuals.Remove(effect.InstanceId);
+            endedVisuals.Add(effect);
+        }
         foreach (var sound in stoppedSounds)
             _sounds.Remove(sound.RequestId);
-        foreach (var effect in stoppedVisuals)
+        foreach (var effect in endedVisuals)
             VisualEffectStopped?.Invoke(effect);
         foreach (var sound in stoppedSounds)
             SoundEffectStopRequested?.Invoke(sound);
@@ -283,6 +323,21 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             foreach (int actorRef in references.DefaultIfEmpty(0))
                 SoundEffectStopRequested?.Invoke(new(0, tag ?? "", "", [], actorRef, label,
                     0f, 0f, 0f, Looping: false, IsVoiceOrSpeech: true));
+    }
+
+    private bool BeginDepthOfFieldRelease(ActiveVisualEffect effect)
+    {
+        if (effect.DepthOfField is not { FadeOutSeconds: > 0f } depth) return false;
+        float end = effect.ElapsedSeconds + depth.FadeOutSeconds;
+        if (effect.DepthOfFieldReleaseTime is not null ||
+            effect.DurationSeconds is float scheduledEnd && scheduledEnd <= end) return true;
+
+        _visuals[effect.InstanceId] = effect with
+        {
+            DepthOfFieldReleaseTime = effect.ElapsedSeconds,
+            DurationSeconds = end
+        };
+        return true;
     }
 
     public CameraFeedbackState Update(float dt, Predicate<WorldActionRequest>? isWaiting = null)
@@ -345,7 +400,26 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             (float)Math.Sin(phase * 13.7 + 1.6),
             (float)Math.Sin(phase * 9.3 + 0.4)) * (0.04f * shake);
         float roll = (float)Math.Sin(phase * 10.3 + 0.6) * (0.035f * shake);
-        return new(offset, roll, blur, IsShaking: shake > 0f);
+        return new(offset, roll, blur, IsShaking: shake > 0f) { DepthOfField = GetDepthOfField() };
+    }
+
+    private DepthOfFieldFrame? GetDepthOfField()
+    {
+        DepthOfFieldFrame? frame = null;
+        foreach (var effect in _visuals.Values)
+        {
+            if (effect.DepthOfField is not { } depth) continue;
+            float release = effect.DepthOfFieldReleaseTime ??
+                (effect.DurationSeconds is float end ? Math.Max(0f, end - depth.FadeOutSeconds) : float.PositiveInfinity);
+            float fadeIn = depth.FadeInSeconds > 0f
+                ? Math.Clamp(Math.Min(effect.ElapsedSeconds, release) / depth.FadeInSeconds, 0f, 1f) : 1f;
+            float fadeOut = depth.FadeOutSeconds > 0f
+                ? Math.Clamp(1f - (effect.ElapsedSeconds - release) / depth.FadeOutSeconds, 0f, 1f) : 1f;
+            float radius = depth.Radius * fadeIn * fadeOut;
+            if (radius > (frame?.Radius ?? 0f))
+                frame = new(depth.NearDepthMeters, depth.FocusDepthMeters, depth.FarDepthMeters, radius);
+        }
+        return frame;
     }
 
     public void StopAll()
@@ -395,7 +469,16 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             if (catalog?.TryGetVisuals(visual.Tag).FirstOrDefault(binding =>
                     SameName(binding.SpecName, visual.SpecName) && SameName(binding.EffectClassName, visual.EffectClassName))
                 is { } authored)
-                restored = visual with { FacingEmission = visual.FacingEmission ?? authored.FacingEmission };
+            {
+                var depth = SameName(visual.ActorLabel, "Player") ? authored.DepthOfField : null;
+                restored = visual with
+                {
+                    FacingEmission = visual.FacingEmission ?? authored.FacingEmission,
+                    DepthOfField = visual.DepthOfField ?? depth,
+                    DurationSeconds = visual.DurationSeconds ?? (visual.DepthOfField is null ? depth?.DurationSeconds : null)
+                };
+                if (restored.DurationSeconds is float authoredEnd && visual.ElapsedSeconds >= authoredEnd) continue;
+            }
             if (!_visuals.TryAdd(restored.InstanceId, restored)) continue;
             _lastVisualId = Math.Max(_lastVisualId, restored.InstanceId);
             VisualEffectStarted?.Invoke(restored);

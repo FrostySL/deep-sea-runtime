@@ -46,6 +46,7 @@ public sealed class ClassDefaultsReader
         "NotHackedSearchingSpotlightColor", "HackedSearchingSpotlightBrightness", "NotHackedSearchingSpotlightBrightness",
         "LightCone", "LightRadius", "LightBrightness", "LightColor", "ShadowProjectionMask", "LifeSpan",
         "StartValue", "DurationValue", "EndValue", "ParameterName", "IntroDuration", "OutroDuration",
+        "Duration", "FadeInTime", "FadeOutTime", "MaxBlurNearDepth", "FocalDepth", "MaxBlurFarDepth", "BlurMultiplier",
         "Settings", "AnimationName", "AnimationBehavior", "CategoryName", "RotationMotionType",
         "XAxisMotionType", "YAxisMotionType", "ZAxisMotionType"
     };
