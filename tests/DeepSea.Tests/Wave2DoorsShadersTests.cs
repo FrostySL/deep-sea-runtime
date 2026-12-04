@@ -155,8 +155,36 @@ internal static class Wave2DoorsShadersTests
         Console.WriteLine($"  DATA  wave2_door_leaf_textures: {leafTextureDetail}");
         check("wave2_welcome_door_leaf_textures",
             leaves.Length == 4 && leafAlbedos.Length > 0 && decodedLeafAlbedos == leafAlbedos.Length &&
-            (!hasRemasteredCatalog || remasteredLeafAlbedos > 0),
+            (!hasRemasteredCatalog || level.Stats.RemasteredTextureCount > 0),
             leafTextureDetail);
+
+        if (hasRemasteredCatalog)
+        {
+            // Re-UV-packed Remastered assets must stay on Original 2007 textures; UV-compatible HiRes assets stay Remastered.
+            DecodedTexture? FindTex(string suffix) => level.Textures.Values.FirstOrDefault(t =>
+                t.FullName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+            var bulkheadDiff = FindTex(".BulkheadDoor_Diff");
+            var bouncerDiff = FindTex(".BOUNCER_DIFF");
+            var bouncerMask = FindTex(".BOUNCER_MASK");
+            var gathDiff = FindTex(".Gath_DIFF");
+            var gathEmissive = FindTex(".Gath_emissive");
+            var doorframeDiff = FindTex(".Medical_Doorframe_Diffuse");
+            var brokenStairs = FindTex(".Broken_Stairs_Diffuse");
+            var vendSign = FindTex(".vendsign_diffuse");
+
+            check("wave2_welcome_remastered_rejects_repacked_uv_atlases",
+                bulkheadDiff is { Origin: not TextureDataOrigin.RemasteredBulk } &&
+                bouncerDiff is { Origin: not TextureDataOrigin.RemasteredBulk } &&
+                bouncerMask is { Origin: not TextureDataOrigin.RemasteredBulk } &&
+                gathDiff is { Origin: not TextureDataOrigin.RemasteredBulk } &&
+                gathEmissive is { Origin: not TextureDataOrigin.RemasteredBulk } &&
+                doorframeDiff is { Origin: not TextureDataOrigin.RemasteredBulk },
+                $"bulkhead={bulkheadDiff?.Origin} bouncer={bouncerDiff?.Origin}/{bouncerMask?.Origin} gath={gathDiff?.Origin}/{gathEmissive?.Origin} frame={doorframeDiff?.Origin}");
+            check("wave2_welcome_remastered_keeps_compatible_hires_atlases",
+                brokenStairs is { Origin: TextureDataOrigin.RemasteredBulk } &&
+                vendSign is { Origin: TextureDataOrigin.RemasteredBulk },
+                $"stairs={brokenStairs?.Origin} vendsign={vendSign?.Origin}");
+        }
 
         foreach (string shader in new[] { "LadySmithRimShader", "BouncerRimShader" })
         {

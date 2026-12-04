@@ -1172,10 +1172,12 @@ public static class BsmLevelLoader
                 if (mat.RimTextureRef > 0) texRefs.Add(mat.RimTextureRef);
             }
 
+            var rejectedRemasteredRefs = new HashSet<int>();
             foreach (int tref in texRefs)
             {
                 var source = textureOwners.GetValueOrDefault(tref, new(pkg, tref));
-                var decoded = TextureReader.TryDecode(source.Package, source.Index, originalBulk, remasteredBulk);
+                var decoded = TextureReader.TryDecode(source.Package, source.Index, originalBulk, remasteredBulk, out bool remRejected);
+                if (remRejected) rejectedRemasteredRefs.Add(tref);
                 if (decoded is null) continue;
                 textures[tref] = source.Package == pkg ? decoded : decoded with { ExportRef = tref };
                 switch (decoded.Origin)
@@ -1183,6 +1185,60 @@ public static class BsmLevelLoader
                     case TextureDataOrigin.RemasteredBulk: remCount++; break;
                     case TextureDataOrigin.OriginalBulk: origBulkCount++; break;
                     case TextureDataOrigin.Inline: inlineCount++; break;
+                }
+            }
+
+            // Keep material texture sets coherent: when a material's primary albedo or normal map
+            // was re-UV-packed in Remastered, demote its sibling maps (normal/mask/emissive/spec)
+            // back to Original 2007 so every channel shares the same UV atlas.
+            if (remasteredBulk is not null && rejectedRemasteredRefs.Count > 0)
+            {
+                var coherentAlbedos = new HashSet<int>();
+                foreach (var mat in materials.Values)
+                {
+                    if (mat.AlbedoTextureRef > 0 &&
+                        !rejectedRemasteredRefs.Contains(mat.AlbedoTextureRef) &&
+                        !rejectedRemasteredRefs.Contains(mat.NormalTextureRef) &&
+                        textures.TryGetValue(mat.AlbedoTextureRef, out var alb) &&
+                        alb.Origin == TextureDataOrigin.RemasteredBulk)
+                    {
+                        coherentAlbedos.Add(mat.AlbedoTextureRef);
+                    }
+                }
+
+                var demoteRefs = new HashSet<int>();
+                foreach (var mat in materials.Values)
+                {
+                    if (!rejectedRemasteredRefs.Contains(mat.AlbedoTextureRef) &&
+                        !rejectedRemasteredRefs.Contains(mat.NormalTextureRef))
+                        continue;
+
+                    int[] slots =
+                    [
+                        mat.AlbedoTextureRef, mat.NormalTextureRef, mat.SpecularTextureRef,
+                        mat.SpecularMaskRef, mat.GlossMaskRef, mat.EmissionTextureRef,
+                        mat.EmissiveMaskRef, mat.OpacityTextureRef, mat.RimTextureRef
+                    ];
+                    foreach (int slot in slots)
+                    {
+                        if (slot > 0 && !coherentAlbedos.Contains(slot) &&
+                            textures.TryGetValue(slot, out var existing) &&
+                            existing.Origin == TextureDataOrigin.RemasteredBulk)
+                        {
+                            demoteRefs.Add(slot);
+                        }
+                    }
+                }
+
+                foreach (int tref in demoteRefs)
+                {
+                    var source = textureOwners.GetValueOrDefault(tref, new(pkg, tref));
+                    var origDecoded = TextureReader.TryDecode(source.Package, source.Index, originalBulk, null);
+                    if (origDecoded is null) continue;
+                    textures[tref] = source.Package == pkg ? origDecoded : origDecoded with { ExportRef = tref };
+                    remCount--;
+                    if (origDecoded.Origin == TextureDataOrigin.OriginalBulk) origBulkCount++;
+                    else if (origDecoded.Origin == TextureDataOrigin.Inline) inlineCount++;
                 }
             }
         }
