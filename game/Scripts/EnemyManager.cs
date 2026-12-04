@@ -50,6 +50,8 @@ public sealed class EnemyManager
         public bool RagdollPending { get; set; }
         public Vector3 SearchPosition => Corpse?.SearchPosition ?? Root.GlobalPosition;
         public SecurityCameraBot? CameraBot { get; set; }
+        public SecurityBotAttack? BotAttack { get; set; }
+        public SecurityBotMuzzlePlayback? BotMuzzle { get; set; }
         public int? SecurityCameraRef { get; set; }
         public string? SecurityTargetId { get; set; }
         public long? DynamicSpawnId { get; set; }
@@ -226,6 +228,7 @@ public sealed class EnemyManager
         AnimationPlayer? animPlayer = null;
         Skeleton3D? animationSkeleton = null;
         OmniLight3D? visorLight = null;
+        SecurityBotMuzzlePlayback? botMuzzle = null;
         GltfRigLoader.RigInstance? visualRig = null;
         MeshInstance3D? nativeMesh = null;
         var idleClip = cameraBot is null ? _rigLoader.Catalog.TryResolveEnemyVariantClip(archetype, EnemyAnimIntent.Idle, variantSeed) : null;
@@ -288,7 +291,12 @@ public sealed class EnemyManager
             pivot.AddChild(mi);
             nativeMesh = mi;
             if (cameraBot is not null && SecurityBotSkeletons?.TryGetSkeleton(cameraBot.MeshName, out var skeleton) == true)
+            {
                 AddSecurityBotLamps(mi, cameraBot, skeleton);
+                if (cameraBot.Muzzle is { } muzzle && skeleton.TryGetBone(muzzle.WeaponMount.Bone, out var mount) &&
+                    sharedSkelMeshes.TryGetValue(muzzle.WeaponMeshRef, out var weapon))
+                    botMuzzle = new(mi, mount, muzzle, weapon, matFactory, level, variantSeed);
+            }
             height = Math.Clamp((skelData.MaxY - skelData.MinY) * scale, 1.0f, 2.4f);
         }
         else
@@ -339,8 +347,10 @@ public sealed class EnemyManager
             Rig = visualRig,
             AnimationSkeleton = animationSkeleton,
             NativeMesh = nativeMesh,
-            NativeMeshRef = skeletalMeshRef
+            NativeMeshRef = skeletalMeshRef,
+            BotMuzzle = botMuzzle
         };
+        if (cameraBot?.Gun is { } gun) vis.BotAttack = new(gun, variantSeed);
         unit.MovementGoalReached += (_, goalName) => MovementGoalReached?.Invoke(vis.Label, goalName);
         _enemies.Add(vis);
         _allHitRids.Add(hitBody.GetRid());
@@ -355,7 +365,9 @@ public sealed class EnemyManager
         string id = $"{label}_dyn{req.SpawnId}";
         if (_byId.ContainsKey(id)) return;
 
-        int seed = 500 + (++_dynamicSpawnCounter);
+        int dynamicSeed = 500 + (++_dynamicSpawnCounter);
+        // Camera bots are reconstructed on quickload, with the original spawn identifier.
+        int seed = req.SecurityCameraRef.HasValue ? unchecked((int)req.SpawnId) : dynamicSeed;
         var posNum = new System.Numerics.Vector3(position.X, position.Y, position.Z);
         var bot = req.SecurityCameraRef is int camera ? _level.SecurityCameraBots.GetValueOrDefault(camera) : null;
         if (bot is not null && req.SecurityBotPose is { } pose)
@@ -373,6 +385,7 @@ public sealed class EnemyManager
         enemy.SecurityTargetId = req.SecurityTargetId;
         enemy.DynamicSpawnId = req.SpawnId;
         enemy.RagdollBinding = _level.SpawnedAiRagdolls.GetValueOrDefault(req.AiTypeName);
+        if (req.SecurityBotPose?.Attack is { } attack) enemy.BotAttack?.Restore(attack);
     }
 
     public IEnumerable<Node3D> SecurityCameraTargets() => _enemies
@@ -383,7 +396,7 @@ public sealed class EnemyManager
     {
         if (!_byId.TryGetValue($"{spawn.SpawnedAiLabel}_dyn{spawn.SpawnId}", out var bot)) return spawn;
         var p = bot.Unit.Position;
-        return spawn with { SecurityBotPose = new(p.X, p.Y, p.Z, bot.Unit.YawRadians) };
+        return spawn with { SecurityBotPose = new(p.X, p.Y, p.Z, bot.Unit.YawRadians) { Attack = bot.BotAttack?.Capture() } };
     }
 
     public void ClearCameraBots()
@@ -444,10 +457,15 @@ public sealed class EnemyManager
             var step = drone.Unit.Step(dt, default, false, null);
             drone.Root.Position = ToGodot(step.NewPosition);
             drone.Root.Rotation = new(0, step.NewYawRadians, 0);
+            AdvanceCameraBotGun(drone, dt);
             return;
         }
         if (drone.SecurityTargetId is not { } id || !_byId.TryGetValue(id, out var target) ||
-            !target.Root.Visible || target.Unit.IsDead) return;
+            !target.Root.Visible || target.Unit.IsDead)
+        {
+            AdvanceCameraBotGun(drone, dt);
+            return;
+        }
         var center = _enemiesRoot.ToLocal(target.HitCollider.GlobalPosition);
         var next = ToGodot(SecurityBotFlight.Follow(drone.Unit.Position, new(center.X, center.Y, center.Z),
             bot.AttackRange, bot.AttackHeight, bot.AirSpeed * dt));
@@ -463,6 +481,28 @@ public sealed class EnemyManager
         drone.Root.Rotation = new(0, yaw, 0);
         var local = drone.Root.Position;
         drone.Unit.Teleport(new(local.X, local.Y, local.Z), yaw);
+        if (drone.BotAttack is not { } attack) return;
+
+        var targetPoint = target.HitCollider.GlobalPosition;
+        var muzzle = drone.BotMuzzle?.MuzzlePosition ?? drone.Root.GlobalPosition;
+        var aimOffset = drone.Root.GlobalBasis.Inverse() * (targetPoint - muzzle);
+        bool clear = false;
+        if (attack.CanAim(new(aimOffset.X, aimOffset.Y, aimOffset.Z)))
+        {
+            using var shot = PhysicsRayQueryParameters3D.Create(muzzle, targetPoint, ScriptedPropSurfaces.GameRayMask);
+            shot.Exclude = _allHitRids;
+            clear = space.IntersectRay(shot).Count == 0;
+            if (clear) drone.BotMuzzle?.Aim(targetPoint);
+        }
+        float range = Math.Min(bot.Gun?.TraceDistanceMeters ?? 0f, targetPoint.DistanceTo(muzzle));
+        AdvanceCameraBotGun(drone, dt, clear, range);
+    }
+
+    private void AdvanceCameraBotGun(EnemyVisual drone, float dt, bool hasShot = false, float traceDistance = 0f)
+    {
+        if (drone.BotAttack is not { } attack) return;
+        if (attack.Step(dt, hasShot)) drone.BotMuzzle?.Fire(traceDistance);
+        drone.BotMuzzle?.Advance(dt);
     }
 
     private IEnumerable<EnemyVisual> MatchEnemies(IReadOnlyList<int> actorRefs, string? label)
@@ -748,6 +788,7 @@ public sealed class EnemyManager
 
             if (!e.Root.Visible)
             {
+                AdvanceCameraBotGun(e, dt);
                 if (e.ActiveSequence is { } hiddenSeq && !hiddenSeq.Loop &&
                     e.AnimPlayer?.IsPlaying() != true &&
                     (e.ActiveRootMotion is null || e.ActiveRootMotion.IsFinished))
@@ -762,6 +803,7 @@ public sealed class EnemyManager
             var u = e.Unit;
             if (u.IsDead)
             {
+                AdvanceCameraBotGun(e, dt);
                 if (e.RagdollPending)
                     TryStartCorpse(e);
                 if (e.Corpse is { } corpse)
