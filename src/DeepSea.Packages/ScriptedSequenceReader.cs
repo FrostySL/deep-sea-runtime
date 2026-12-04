@@ -11,6 +11,28 @@ public sealed record LevelActorMarker(
 
 public static class ScriptedSequenceReader
 {
+    public static string? ReadStartingAnimation(UnrealPackage ownerPackage, PropertyBag properties)
+    {
+        if (properties.GetBool("bPlayOnStartup") ||
+            !properties.TryGet("StartingPose", out var pose) ||
+            pose is not { Kind: PropertyKind.Struct, StructName: "PoseData" })
+            return null;
+
+        try
+        {
+            var reader = new UnrealReader(pose.RawBytes);
+            var fields = PropertyReader.ReadTaggedProperties(ownerPackage, ref reader);
+            return reader.Remaining == 0 && ReadCleanName(fields, "PoseName") is null &&
+                fields.GetInt("PoseRagdollState") == 0
+                ? ReadCleanName(fields, "AnimationName")
+                : null;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
     public static IReadOnlyList<ScriptedSequenceStep> ReadSteps(UnrealPackage ownerPackage, PropertyBag properties)
     {
         if (properties.TryGet("ScriptedSequence", out var sequence) && sequence.Kind == PropertyKind.Array)
