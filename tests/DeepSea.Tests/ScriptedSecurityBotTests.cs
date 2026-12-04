@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Text.Json;
 using DeepSea.Core;
+using DeepSea.Packages;
 
 namespace DeepSea.Tests;
 
@@ -62,6 +63,29 @@ internal static class ScriptedSecurityBotTests
         var chase = SecurityBotFlight.Follow(approach, new(0, 1, -3), 2, 3, 30);
         check("security_bot_flight_follows_moving_target_with_authored_speed_height_and_standoff",
             approach == new Vector3(0, 3, 6) && chase == new Vector3(0, 4, -1), null);
+
+        var gun = new SecurityBotGun(2f, 2f, 4f, 2, 16f, 15f, -30f, 30f, 20f, []);
+        var attack = new SecurityBotAttack(gun, seed: 1);
+        check("security_bot_gun_uses_attack_range_and_weapon_angles",
+            attack.CanAim(new(0f, 0f, -15.5f)) && !attack.CanAim(new(0f, 0f, -17f)) &&
+            !attack.CanAim(new(0f, 6f, -8f)) && !attack.CanAim(new(5f, 0f, -8f)), null);
+        bool held = !attack.Step(0.25f, hasShot: false) && !attack.IsFiring;
+        bool first = attack.Step(0.25f, hasShot: true) && attack.IsFiring;
+        bool second = attack.Step(0.25f, hasShot: true) && attack.IsFiring;
+        bool released = !attack.Step(0.25f, hasShot: false) && !attack.IsFiring;
+        bool cooling = !attack.Step(1.25f, hasShot: true) && !attack.IsFiring;
+        bool next = attack.Step(0.25f, hasShot: true) && attack.IsFiring;
+        check("security_bot_gun_bursts_only_with_valid_live_aim_and_releases_on_loss",
+            held && first && second && released && cooling && next, null);
+
+        attack.Step(0.1f, hasShot: true);
+        var savedAttack = new SecurityBotPose(1, 2, 3, 0) { Attack = attack.Capture() };
+        var reloadedAttack = JsonSerializer.Deserialize<SecurityBotPose>(JsonSerializer.Serialize(savedAttack))!;
+        var resumed = new SecurityBotAttack(gun, seed: 1);
+        resumed.Restore(reloadedAttack.Attack!);
+        check("security_bot_gun_restores_active_burst_without_repeating_the_first_shot",
+            resumed.IsFiring && Math.Abs(resumed.BurstAgeSeconds - 0.1f) < 0.0001f &&
+            !resumed.Step(0.1f, hasShot: true) && resumed.Step(0.06f, hasShot: true), null);
     }
 
     private static WorldActionRequest Assign(string marker) => new(0, 1, 2,
