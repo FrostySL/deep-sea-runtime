@@ -186,7 +186,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private string _activeSoundZone = "";
     private float _bobTime;
-    private float _activeRadioLogRemaining;
+    private double _activeRadioLogRemaining;
+    private double? _activeRadioLogDuration;
+    private RadioLogPlaybackRequest? _dispatchingRadioLog;
+    private RadioLogAndViewTriggerSnapshot? _pendingStoryRestore;
     private Vector3 _lastPlayerPos;
     private bool _playerOnFloor = true;
 
@@ -1160,10 +1163,28 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         Vector3? LocateSource() => ResolveEffectLocation(req.ActorRef, req.ActorLabel,
             _audio.GetViewport().GetCamera3D(), resolveMarkerByRef: true).Position;
-        bool started = _audio.TryPlayWorldSound(req, LocateSource, start, out var playback);
-        if (started && !req.Looping && start is not null)
-            start.AddLayer(() => EffectsDirector.CompleteSoundEffect(req.RequestId));
-        else if (!started || !req.Looping)
+        var radio = _activeRadioLogDuration is null ? _dispatchingRadioLog : null;
+        void CompleteSound()
+        {
+            EffectsDirector.CompleteSoundEffect(req.RequestId);
+            if (radio is not null && ReferenceEquals(StoryDirector.ActiveRadioLog, radio) &&
+                _activeRadioLogDuration is not null && _activeRadioLogRemaining <= 0)
+                _activeRadioLogRemaining = 5.5;
+        }
+        bool started = _audio.TryPlayWorldSound(req, LocateSource, start, CompleteSound, out var playback,
+            radio is null ? null : duration =>
+            {
+                if (!ReferenceEquals(StoryDirector.ActiveRadioLog, radio) || !double.IsFinite(duration) || duration <= 0)
+                    return;
+                _activeRadioLogDuration = duration;
+                _activeRadioLogRemaining = 0;
+            },
+            radio is null ? null : duration =>
+            {
+                if (ReferenceEquals(StoryDirector.ActiveRadioLog, radio))
+                    _activeRadioLogRemaining = double.IsFinite(duration) && duration > 0 ? duration : 5.5;
+            });
+        if (!started)
             EffectsDirector.CompleteSoundEffect(req.RequestId);
         return playback;
     }
@@ -1753,18 +1774,24 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _lastPlayerPos = playerPos;
         _playerOnFloor = playerOnFloor;
         _bobTime += dt;
+        if (_pendingStoryRestore is { } storySnapshot)
+        {
+            _pendingStoryRestore = null;
+            StoryDirector.RestoreSnapshot(storySnapshot);
+        }
         ScriptRuntime.Advance(dt);
         CutsceneDirector.Update(dt);
         LatestCameraFeedback = EffectsDirector.Update(dt, _isWaitingForAction);
         EffectsRenderer.Update(dt);
 
-        // Advance active RadioLog timer so ActionWaitForQuestLogToFinish completes cleanly across live and simulated playback.
+        // The log clock starts with the selected stream, or with its metadata in a silent run.
         if (_activeRadioLogRemaining > 0f)
         {
             _activeRadioLogRemaining -= dt;
             if (_activeRadioLogRemaining <= 0f)
             {
                 ActiveRadioLogSummary = null;
+                _activeRadioLogDuration = null;
                 StoryDirector.CompleteActiveRadioLog();
             }
         }
@@ -2698,11 +2725,20 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnRadioLogStarted(RadioLogPlaybackRequest req)
     {
-        _activeRadioLogRemaining = 5.5f;
-        EffectsDirector.HandleWorldAction(new WorldActionRequest(
-            ScriptRuntime.TimeSeconds, 0, 0, "ActionPlayEffect",
-            new Dictionary<string, object?> { ["EffectTag"] = req.EffectTag, ["ActorLabel"] = "Player" },
-            Array.Empty<int>()));
+        _activeRadioLogDuration = null;
+        _activeRadioLogRemaining = 5.5;
+        _dispatchingRadioLog = req;
+        try
+        {
+            EffectsDirector.HandleWorldAction(new WorldActionRequest(
+                ScriptRuntime.TimeSeconds, 0, 0, "ActionPlayEffect",
+                new Dictionary<string, object?> { ["EffectTag"] = req.EffectTag, ["ActorLabel"] = "Player" },
+                Array.Empty<int>()));
+        }
+        finally
+        {
+            _dispatchingRadioLog = null;
+        }
 
         string? body = Localization.TryGetDiaryText(req.ClassName);
         string title = !string.IsNullOrWhiteSpace(req.FriendlyTitle) ? req.FriendlyTitle : Localization.ResolveDisplayName(req.ClassName);
@@ -2711,7 +2747,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         string subtitle = !string.IsNullOrWhiteSpace(body) ? $"{speaker}: \"{body}\"" : $"{speaker}: {title}";
         CutsceneDirector.HandleWorldAction(new WorldActionRequest(
             ScriptRuntime.TimeSeconds, 0, 0, "ActionAISpeech",
-            new Dictionary<string, object?> { ["Subtitle"] = subtitle, ["Duration"] = 6.0f },
+            new Dictionary<string, object?> { ["Subtitle"] = subtitle, ["Duration"] = _activeRadioLogDuration ?? 6.0 },
             Array.Empty<int>()));
     }
 
@@ -2798,7 +2834,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     }
 
     public double? GetExpectedWorldActionDuration(WorldActionRequest request) =>
-        CutsceneDirector.GetExpectedHandActionDuration(request);
+        request.ActionClass == "ActionWaitForQuestLogToFinish" && !StoryDirector.IsWorldActionComplete(request)
+            ? _activeRadioLogDuration
+            : CutsceneDirector.GetExpectedHandActionDuration(request);
 
     public bool IsWorldActionComplete(WorldActionRequest request)
     {
@@ -2995,7 +3033,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (save.StorySnapshot is not null)
         {
             ActiveRadioLogSummary = null;
-            StoryDirector.RestoreSnapshot(save.StorySnapshot);
+            // The app binds the map's sound sources after restoring the other world state.
+            _pendingStoryRestore = save.StorySnapshot;
         }
     }
 

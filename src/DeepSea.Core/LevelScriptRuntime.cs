@@ -40,7 +40,10 @@ public sealed record ScriptRuntimeSnapshot(
     Dictionary<int, bool> EnabledScripts,
     HashSet<int> ReactedActors,
     HashSet<string>? Facts = null,
-    Dictionary<string, ScriptFactHistory>? FactHistory = null);
+    Dictionary<string, ScriptFactHistory>? FactHistory = null)
+{
+    public IReadOnlyList<QuestLogWaitExecutionSnapshot>? QuestLogWaitExecutions { get; init; }
+}
 
 public interface IScriptWorldHost
 {
@@ -60,7 +63,7 @@ public interface IScriptWorldHost
 /// <summary>
 /// Executes data-driven script graphs and dispatches host-specific actions.
 /// </summary>
-public sealed class LevelScriptRuntime
+public sealed partial class LevelScriptRuntime
 {
     private readonly Dictionary<int, ScriptDefinition> _scripts = new();
     private readonly Dictionary<string, int> _scriptsByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -104,6 +107,23 @@ public sealed class LevelScriptRuntime
         public int? WaitingOnScript { get; set; }
         public WorldActionRequest? WaitingOnWorld { get; set; }
         public double WaitDeadline { get; set; }
+        public bool RefreshQuestLogDeadline { get; set; }
+
+        public QuestLogWaitFrameSnapshot[] CaptureFrames() => _frames.Reverse().Select(frame =>
+            new QuestLogWaitFrameSnapshot(frame.BranchRef, frame.Actions.ToArray(), frame.NextIndex,
+                frame.Loop is null ? null : new(frame.Loop.StartTime, frame.Loop.Counter,
+                    frame.Loop.Last, frame.Loop.CounterName))).ToArray();
+
+        public void RestoreFrames(IEnumerable<QuestLogWaitFrameSnapshot> frames)
+        {
+            _frames.Clear();
+            foreach (var frame in frames)
+            {
+                var loop = frame.Loop;
+                _frames.Push(new StepFrame(frame.BranchRef, frame.Actions, loop is null ? null :
+                    new(loop.StartTime, loop.Counter, loop.Last, loop.CounterName)) { NextIndex = frame.NextIndex });
+            }
+        }
 
         public StepResult TakeStep(double time, Dictionary<string, object> globals, out int actionRef)
         {
@@ -531,7 +551,10 @@ public sealed class LevelScriptRuntime
         new Dictionary<int, bool>(_enabled),
         new HashSet<int>(_reactedActors),
         new HashSet<string>(_facts.Keys, StringComparer.OrdinalIgnoreCase),
-        new Dictionary<string, ScriptFactHistory>(_facts, StringComparer.OrdinalIgnoreCase));
+        new Dictionary<string, ScriptFactHistory>(_facts, StringComparer.OrdinalIgnoreCase))
+    {
+        QuestLogWaitExecutions = CaptureQuestLogWaitExecutions()
+    };
 
     public void RestoreSnapshot(ScriptRuntimeSnapshot snapshot)
     {
@@ -553,6 +576,7 @@ public sealed class LevelScriptRuntime
         _active.Clear();
         _queued.Clear();
         _timers.Clear();
+        RestoreQuestLogWaitExecutions(snapshot.QuestLogWaitExecutions);
     }
 
     private bool Admit(int scriptRef, MessageContext? message = null, bool explicitCall = false)
@@ -661,6 +685,12 @@ public sealed class LevelScriptRuntime
         var token = execution.Token;
         if (execution.WaitingOnWorld is { } pending)
         {
+            if (execution.RefreshQuestLogDeadline)
+            {
+                execution.RefreshQuestLogDeadline = false;
+                if (_host.GetExpectedWorldActionDuration(pending) is double expected && double.IsFinite(expected) && expected > 0)
+                    execution.WaitDeadline = TimeSeconds + Math.Min(expected + 1, 300);
+            }
             bool done = TimeSeconds >= execution.WaitDeadline || _host.IsWorldActionComplete(pending);
             if (!IsCurrent(scriptRef, execution)) return;
             if (!done)
@@ -788,11 +818,12 @@ public sealed class LevelScriptRuntime
                             break;
                         if (_host.IsWorldActionComplete(request)) break;
                         if (!IsCurrent(scriptRef, execution)) return;
-                        bool shortWait = node.ClassName is "ActionWaitForGoal" or "ActionWaitForQuestLogToFinish";
-                        double defaultTimeout = shortWait ? 0.25 : 5;
-                        if (waitFlag is not null && _host.GetExpectedWorldActionDuration(request) is double expected &&
+                        bool questLog = node.ClassName == "ActionWaitForQuestLogToFinish";
+                        bool shortWait = node.ClassName == "ActionWaitForGoal";
+                        double defaultTimeout = shortWait || questLog ? 0.25 : 5;
+                        if ((waitFlag is not null || questLog) && _host.GetExpectedWorldActionDuration(request) is double expected &&
                             double.IsFinite(expected) && expected > 0)
-                            defaultTimeout = Math.Max(defaultTimeout, expected + 0.1);
+                            defaultTimeout = Math.Max(defaultTimeout, expected + (questLog ? 1 : 0.1));
                         double timeout = node.ClassName == "ActionCinematicFadeView"
                             ? CutsceneDirector.GetFadeWaitDuration(request.Args)
                             : Math.Clamp(ScriptActionArgs.Number(p, defaultTimeout,

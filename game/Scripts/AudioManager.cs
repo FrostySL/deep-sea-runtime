@@ -19,7 +19,12 @@ public partial class AudioManager : Node
     private WorldSoundChannel _voiceChannel = null!;
     private AudioStreamPlayer _sfxPlayer = null!;
     private readonly WorldSoundChannel[] _worldSfxPlayers = new WorldSoundChannel[4];
+    private readonly Dictionary<long, (WorldSoundChannel Channel, Action Complete)> _sceneSounds = [];
     private int _worldSfxCursor;
+    private string _voiceName = "";
+    private string _sceneVoiceName = "";
+    private long _sceneVoiceId;
+    private long _radioSoundId;
 
     private readonly Dictionary<string, AudioStreamWav> _decodedCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, AudioStream> _embeddedStreamCache = new(StringComparer.OrdinalIgnoreCase);
@@ -37,19 +42,21 @@ public partial class AudioManager : Node
     private string _currentAmbientKey = "";
     private string _currentMusicKey = "";
     private bool _muted;
+    private bool _recordingMovie;
     private readonly List<Task> _pendingDecodes = new();
     private bool _exiting;
 
     public string CurrentMusicName { get; private set; } = "None";
     public string CurrentAmbientName { get; private set; } = "None";
-    public string CurrentVoiceName { get; private set; } = "";
+    public string CurrentVoiceName => _sceneVoiceId != 0 ? _sceneVoiceName : _voiceName;
     public bool IsMuted => _muted;
 
     public override void _Ready()
     {
+        _recordingMovie = !string.IsNullOrEmpty(Engine.GetWriteMoviePath());
         _musicPlayer = new AudioStreamPlayer { Name = "MusicPlayer", VolumeDb = -10.5f };
         _ambientPlayer = new AudioStreamPlayer { Name = "AmbientPlayer", VolumeDb = -11.5f };
-        _voiceChannel = new WorldSoundChannel(this, "VoicePlayer", () => CurrentVoiceName = "");
+        _voiceChannel = new WorldSoundChannel(this, "VoicePlayer", () => _voiceName = "");
         _sfxPlayer = new AudioStreamPlayer { Name = "SfxPlayer", VolumeDb = -5.0f };
         AddChild(_musicPlayer);
         AddChild(_ambientPlayer);
@@ -73,19 +80,22 @@ public partial class AudioManager : Node
     {
         _voiceChannel.UpdatePosition();
         foreach (var channel in _worldSfxPlayers) channel.UpdatePosition();
+        foreach (var sound in _sceneSounds.Values) sound.Channel.UpdatePosition();
     }
 
     public override void _Process(double delta)
     {
-        _voiceChannel.UpdateScenePlayback(delta);
-        foreach (var channel in _worldSfxPlayers) channel.UpdateScenePlayback(delta);
+        _voiceChannel.UpdateScenePlayback(delta, !_recordingMovie);
+        foreach (var channel in _worldSfxPlayers) channel.UpdateScenePlayback(delta, !_recordingMovie);
+        foreach (var sound in _sceneSounds.Values) sound.Channel.UpdateScenePlayback(delta, !_recordingMovie);
     }
 
     private void StopWorldChannels()
     {
         _voiceChannel.Stop();
-        CurrentVoiceName = "";
+        _voiceName = "";
         foreach (var channel in _worldSfxPlayers) channel.Stop();
+        foreach (long id in _sceneSounds.Keys.ToArray()) ReleaseSceneSound(id);
     }
 
     private void StopPlayers()
@@ -169,11 +179,16 @@ public partial class AudioManager : Node
     }
 
     public bool TryPlayWorldSound(SoundEffectRequest request, Func<Vector3?> locateSource, EffectPlaybackStart? start,
-        out Task playback)
+        Action complete, out Task playback, Action<double>? radioDuration = null, Action<double>? radioStarted = null)
     {
         playback = Task.CompletedTask;
-        if (_muted || _exiting) return false;
-        if (AudioServer.GetDriverName() == "Dummy") start = null;
+        bool radio = radioDuration is not null && request.IsVoiceOrSpeech && request.IsLocal && !request.Looping;
+        if ((_muted && !radio) || _exiting) return false;
+        bool silentDriver = AudioServer.GetDriverName() == "Dummy" && !_recordingMovie;
+        if (silentDriver) start = null;
+        // A local, finite scene layer owns its channel through the authored sequence.
+        bool sceneSound = radio || (start is not null && request.IsLocal && !request.Looping);
+        bool simulateRadio = radio && (_muted || silentDriver);
         var candidates = new List<string>(request.CandidateSoundNames.Count + 2);
         candidates.AddRange(request.CandidateSoundNames);
         if (!string.IsNullOrWhiteSpace(request.SpecName)) candidates.Add(request.SpecName);
@@ -183,6 +198,51 @@ public partial class AudioManager : Node
             ? Mathf.LinearToDb(Math.Clamp(request.Volume, 0.05f, 1.0f)) - (request.IsVoiceOrSpeech ? 1.5f : 3.5f)
             : -4.0f;
 
+        Action<AudioStream> Prepare(string displayName, out Action? decodeFailed)
+        {
+            decodeFailed = null;
+            if (!sceneSound)
+            {
+                var pooled = request.IsVoiceOrSpeech ? _voiceChannel : NextWorldSfxPlayer();
+                return pooled.Prepare(volumeDb, request, locateSource, start,
+                    request.IsVoiceOrSpeech ? _ => _voiceName = displayName : null);
+            }
+
+            if (radio)
+            {
+                ReleaseSceneSound(_radioSoundId);
+                _radioSoundId = request.RequestId;
+            }
+            var channel = CreateSceneSound(request, complete);
+            decodeFailed = () => ReleaseSceneSound(request.RequestId, channel);
+            double min = Math.Max(0, Math.Min(request.DelaySeconds.Min, request.DelaySeconds.Max));
+            double max = Math.Max(min, Math.Max(request.DelaySeconds.Min, request.DelaySeconds.Max));
+            double delay = min == max ? min : min + Random.Shared.NextDouble() * (max - min);
+            return channel.Prepare(volumeDb, request, locateSource, start, request.IsVoiceOrSpeech ? stream =>
+            {
+                _sceneVoiceId = request.RequestId;
+                _sceneVoiceName = displayName;
+                if (radio) radioStarted?.Invoke(stream.GetLength());
+            } : null, delay);
+        }
+
+        void CompleteWhenSubmitted()
+        {
+            if (request.Looping || sceneSound) return;
+            if (start is not null) start.AddLayer(complete);
+            else complete();
+        }
+
+        bool ResolveRadioDuration(double seconds)
+        {
+            if (!radio) return false;
+            radioDuration?.Invoke(seconds);
+            if (!simulateRadio) return false;
+            radioStarted?.Invoke(seconds);
+            complete();
+            return true;
+        }
+
         // 1) Try native UE 141/56 embedded MP3/WAV from *_int.bsm & *.bsm first (instant, zero transcoding for MP3!)
         if (_embeddedSounds is not null)
         {
@@ -191,10 +251,9 @@ public partial class AudioManager : Node
                 if (string.IsNullOrWhiteSpace(key)) continue;
                 if (TryResolveEmbeddedStream(key, request.Looping, out var stream, out string displayName))
                 {
-                    var channel = request.IsVoiceOrSpeech ? _voiceChannel : NextWorldSfxPlayer();
-                    var play = channel.Prepare(volumeDb, request, locateSource, start,
-                        request.IsVoiceOrSpeech ? () => CurrentVoiceName = displayName : null);
-                    play(stream);
+                    if (ResolveRadioDuration(stream.GetLength())) return true;
+                    Prepare(displayName, out _)(stream);
+                    CompleteWhenSubmitted();
                     return true;
                 }
             }
@@ -209,11 +268,13 @@ public partial class AudioManager : Node
                 if (string.IsNullOrWhiteSpace(key)) continue;
                 var match = _catalog.FindMatch(key, bankHint);
                 if (match is null) continue;
-                var channel = request.IsVoiceOrSpeech ? _voiceChannel : NextWorldSfxPlayer();
-                var play = channel.Prepare(volumeDb, request, locateSource, start, request.IsVoiceOrSpeech
-                    ? () => CurrentVoiceName = FsbAudioCatalog.NormalizeSampleKey(match.SampleName) : null);
-                var submitted = DecodeAndPlayAsync(match, play, loop: request.Looping, maxSeconds: 60);
+                if (ResolveRadioDuration(match.SampleRate > 0 ? (double)match.SampleCount / match.SampleRate : 0))
+                    return true;
+                var play = Prepare(FsbAudioCatalog.NormalizeSampleKey(match.SampleName), out var decodeFailed);
+                var submitted = DecodeAndPlayAsync(match, play, loop: request.Looping,
+                    maxSeconds: sceneSound ? 0 : 60, decodeFailed: decodeFailed);
                 if (start is not null) playback = submitted;
+                CompleteWhenSubmitted();
                 return true;
             }
         }
@@ -223,14 +284,42 @@ public partial class AudioManager : Node
 
     public void StopWorldSound(SoundEffectRequest request)
     {
+        if (ReleaseSceneSound(request.RequestId)) return;
         if (request.IsVoiceOrSpeech)
         {
-            if (_voiceChannel.Stop(request.RequestId)) CurrentVoiceName = "";
+            if (_voiceChannel.Stop(request.RequestId)) _voiceName = "";
             return;
         }
         if (request.RequestId > 0)
             foreach (var channel in _worldSfxPlayers)
                 channel.Stop(request.RequestId);
+    }
+
+    private WorldSoundChannel CreateSceneSound(SoundEffectRequest request, Action complete)
+    {
+        long id = request.RequestId;
+        string prefix = request.IsVoiceOrSpeech ? "SceneVoicePlayer" : "SceneWorldSfxPlayer";
+        WorldSoundChannel? channel = null;
+        channel = new WorldSoundChannel(this, $"{prefix}{id}", () => ReleaseSceneSound(id, channel));
+        _sceneSounds.Add(id, (channel, complete));
+        return channel;
+    }
+
+    private bool ReleaseSceneSound(long id, WorldSoundChannel? expected = null)
+    {
+        if (!_sceneSounds.TryGetValue(id, out var sound) ||
+            (expected is not null && !ReferenceEquals(sound.Channel, expected)))
+            return false;
+        _sceneSounds.Remove(id);
+        sound.Channel.Release();
+        sound.Complete();
+        if (_radioSoundId == id) _radioSoundId = 0;
+        if (_sceneVoiceId == id)
+        {
+            _sceneVoiceId = 0;
+            _sceneVoiceName = "";
+        }
+        return true;
     }
 
     private WorldSoundChannel NextWorldSfxPlayer()
@@ -538,7 +627,7 @@ public partial class AudioManager : Node
 
     private void PlayVoiceSample(FsbSampleInfo sample)
     {
-        CurrentVoiceName = FsbAudioCatalog.NormalizeSampleKey(sample.SampleName);
+        _voiceName = FsbAudioCatalog.NormalizeSampleKey(sample.SampleName);
         DecodeAndPlayAsync(sample, _voiceChannel.Prepare(-3f), loop: false, maxSeconds: 60);
     }
 
@@ -551,24 +640,28 @@ public partial class AudioManager : Node
         }, loop, maxSeconds);
     }
 
-    private Task DecodeAndPlayAsync(FsbSampleInfo sample, Action<AudioStream> play, bool loop, int maxSeconds)
+    private Task DecodeAndPlayAsync(FsbSampleInfo sample, Action<AudioStream> play, bool loop, int maxSeconds,
+        Action? decodeFailed = null)
     {
         if (_exiting) return Task.CompletedTask;
         string cacheKey = $"{sample.BankName}:{sample.SampleName}:{maxSeconds}:{loop}";
         if (_decodedCache.TryGetValue(cacheKey, out var cached))
         {
             if (!_muted) play(cached);
+            else decodeFailed?.Invoke();
             return Task.CompletedTask;
         }
 
         _pendingDecodes.RemoveAll(task => task.IsCompleted);
-        var playback = DecodeStreamAsync(sample, play, cacheKey, loop, maxSeconds);
+        var playback = DecodeStreamAsync(sample, play, cacheKey, loop, maxSeconds, decodeFailed);
         _pendingDecodes.Add(playback);
         return playback;
     }
 
-    private async Task DecodeStreamAsync(FsbSampleInfo sample, Action<AudioStream> play, string cacheKey, bool loop, int maxSeconds)
+    private async Task DecodeStreamAsync(FsbSampleInfo sample, Action<AudioStream> play, string cacheKey, bool loop,
+        int maxSeconds, Action? decodeFailed)
     {
+        bool prepared = false;
         try
         {
             // Only PCM decoding runs on the worker. The continuation uses Godot's main-thread context.
@@ -585,11 +678,19 @@ public partial class AudioManager : Node
             };
             if (_decodedCache.Count > 24) _decodedCache.Clear();
             _decodedCache[cacheKey] = wav;
-            if (!_muted) play(wav);
+            if (!_muted)
+            {
+                play(wav);
+                prepared = true;
+            }
         }
         catch (Exception ex)
         {
             GD.PushError($"Audio playback failed for {sample.SampleName}: {ex.Message}");
+        }
+        finally
+        {
+            if (!prepared) decodeFailed?.Invoke();
         }
     }
 

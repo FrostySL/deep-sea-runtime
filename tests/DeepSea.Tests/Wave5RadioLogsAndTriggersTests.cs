@@ -13,9 +13,49 @@ internal static class Wave5RadioLogsAndTriggersTests
     public static void RunUnit(Action<string, bool, string?> check)
     {
         CheckScriptDispatch(check);
+        CheckQuestLogWaitRestore(check);
         CheckViewTriggers(check);
         CheckSnapshot(check);
         CheckDynamicViewTriggerSnapshot(check);
+    }
+
+    private static void CheckQuestLogWaitRestore(Action<string, bool, string?> check)
+    {
+        ScriptDefinition[] scripts =
+        [
+            new(1, "Parent", true, "MessageLevelStarted", "Fixture", null, [10, 11]),
+            new(2, "Radio", false, null, null, null, [20, 21, 22])
+        ];
+        ScriptActionNode[] nodes =
+        [
+            Node(10, "ActionBlockingExecuteScript", ("targetScript", 2)),
+            Node(11, "ActionOpenDoor", ("DoorLabel", "ParentExit")),
+            Node(20, "ActionGiveItemsToPlayer", ("ItemClass_Name", Radio.FullName)),
+            Node(21, "ActionWaitForQuestLogToFinish", ("QuestLog_Name", Radio.FullName)),
+            Node(22, "ActionOpenDoor", ("DoorLabel", "RadioExit"))
+        ];
+        var story = new RadioLogAndViewTriggerDirector([Radio], []);
+        var host = new StoryHost(story, radioDuration: 13.8);
+        var runtime = new LevelScriptRuntime(scripts, nodes, host, "Fixture");
+        runtime.PublishMessage("MessageLevelStarted", "Fixture");
+        runtime.Advance(6);
+        var snapshot = JsonSerializer.Deserialize<ScriptRuntimeSnapshot>(
+            JsonSerializer.Serialize(runtime.CaptureSnapshot()))!;
+        bool retained = host.Unhandled.Count == 0 && snapshot.QuestLogWaitExecutions?.Count == 2;
+
+        var restoredStory = new RadioLogAndViewTriggerDirector([Radio], []);
+        var restoredHost = new StoryHost(restoredStory, radioDuration: 13.8);
+        var restored = new LevelScriptRuntime(scripts, nodes, restoredHost, "Fixture");
+        restored.RestoreSnapshot(snapshot);
+        restoredStory.RestoreSnapshot(story.CaptureSnapshot());
+        restored.Advance(10);
+        bool waitedAcrossRestore = restoredHost.Unhandled.Count == 0;
+        restoredStory.CompleteActiveRadioLog();
+        restored.Advance(0.2);
+        check("radio_wait_tracks_media_duration_and_resumes_child_and_parent_after_loading",
+            retained && waitedAcrossRestore &&
+            restoredHost.Unhandled.Select(request => request.Args.GetValueOrDefault("DoorLabel"))
+                .SequenceEqual(["RadioExit", "ParentExit"]), null);
     }
 
     private static void CheckScriptDispatch(Action<string, bool, string?> check)
@@ -378,7 +418,7 @@ internal static class Wave5RadioLogsAndTriggersTests
             new Dictionary<string, IReadOnlyList<int>>());
 
     private sealed class StoryHost(RadioLogAndViewTriggerDirector director,
-        Func<WorldActionRequest, bool>? handleEffect = null) : IScriptWorldHost
+        Func<WorldActionRequest, bool>? handleEffect = null, double? radioDuration = null) : IScriptWorldHost
     {
         public List<WorldActionRequest> Unhandled { get; } = [];
         public int WaitRequests { get; private set; }
@@ -393,6 +433,8 @@ internal static class Wave5RadioLogsAndTriggersTests
         }
 
         public bool IsWorldActionComplete(WorldActionRequest request) => director.IsWorldActionComplete(request);
+        public double? GetExpectedWorldActionDuration(WorldActionRequest request) =>
+            request.ActionClass == "ActionWaitForQuestLogToFinish" ? radioDuration : null;
 
         public void OnUnimplementedAction(int scriptRef, int actionRef, string actionClass) =>
             throw new InvalidOperationException($"Unexpected action {actionClass} in script {scriptRef} at export {actionRef}.");
