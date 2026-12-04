@@ -44,7 +44,7 @@ internal sealed class WorldSoundChannel
 
     public Action<AudioStream> Prepare(float volumeDb, SoundEffectRequest? request = null,
         Func<Vector3?>? locateSource = null, EffectPlaybackStart? start = null, Action<AudioStream>? onStarted = null,
-        double delaySeconds = 0)
+        double delaySeconds = 0, float fromPosition = 0f)
     {
         if (start is not null && request is not null)
         {
@@ -60,7 +60,7 @@ internal sealed class WorldSoundChannel
                 {
                     if (_generation != reservation) return;
                     _cancelStart = null;
-                    Prepare(volumeDb, request, locateSource, onStarted: onStarted)(stream);
+                    Prepare(volumeDb, request, locateSource, onStarted: onStarted, fromPosition: fromPosition)(stream);
                     if (!request.Looping)
                     {
                         _clock = start;
@@ -92,12 +92,12 @@ internal sealed class WorldSoundChannel
             if (_positioned)
             {
                 _spatial.Stream = stream;
-                _spatial.Play();
+                _spatial.Play(fromPosition);
             }
             else
             {
                 _flat.Stream = stream;
-                _flat.Play();
+                _flat.Play(fromPosition);
             }
             onStarted?.Invoke(stream);
         };

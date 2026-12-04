@@ -52,6 +52,7 @@ public sealed class EnemyManager
         public SecurityCameraBot? CameraBot { get; set; }
         public SecurityBotAttack? BotAttack { get; set; }
         public SecurityBotMuzzlePlayback? BotMuzzle { get; set; }
+        public SecurityBotGunAudio? BotGunAudio { get; set; }
         public int? SecurityCameraRef { get; set; }
         public string? SecurityTargetId { get; set; }
         public long? DynamicSpawnId { get; set; }
@@ -503,6 +504,9 @@ public sealed class EnemyManager
         if (drone.BotAttack is not { } attack) return;
         if (attack.Step(dt, hasShot)) drone.BotMuzzle?.Fire(traceDistance);
         drone.BotMuzzle?.Advance(dt);
+        if (attack.IsFiring && drone.BotGunAudio is null && drone.CameraBot?.Gun is { } gun)
+            drone.BotGunAudio = new(drone.BotMuzzle?.Source ?? drone.Root, _audio, gun, new Random(drone.VariantSeed));
+        drone.BotGunAudio?.Advance(attack.IsFiring, attack.BurstAgeSeconds);
     }
 
     private IEnumerable<EnemyVisual> MatchEnemies(IReadOnlyList<int> actorRefs, string? label)

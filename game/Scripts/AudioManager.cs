@@ -329,6 +329,9 @@ public partial class AudioManager : Node
         return channel;
     }
 
+    internal bool TryGetEmbeddedOneShot(string key, out AudioStream stream) =>
+        TryResolveEmbeddedStream(key, looping: false, out stream, out _);
+
     private bool TryResolveEmbeddedStream(string key, bool looping, out AudioStream stream, out string displayName)
     {
         string cacheKey = $"{key}|{(looping ? 1 : 0)}";
