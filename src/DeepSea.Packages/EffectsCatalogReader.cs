@@ -13,6 +13,7 @@ public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyLi
 {
     public bool IsLocal { get; init; }
     public EffectScalarRange DelaySeconds { get; init; }
+    public bool IsLocalHandSound { get; init; }
 }
 
 public sealed record VisualEffectBinding(string Tag, string SpecName, string? EffectClassName,
@@ -20,6 +21,7 @@ public sealed record VisualEffectBinding(string Tag, string SpecName, string? Ef
 {
     public CameraAnimationBinding? CameraAnimation { get; init; }
     public FacingEmissionEffectBinding? FacingEmission { get; init; }
+    public DepthOfFieldEffectBinding? DepthOfField { get; init; }
 }
 
 public sealed record CameraAnimationBinding(string ClipName, bool Loop, bool ApplyRotationToPlayer)
@@ -122,6 +124,7 @@ public static partial class EffectsCatalogReader
         var handVisuals = new Dictionary<string, HashSet<FirstPersonVisualEffectBinding>>(StringComparer.OrdinalIgnoreCase);
         var handEffectClasses = new Dictionary<int, FirstPersonEffectClass?>();
         var cameraSettings = new Dictionary<int, CameraAnimationBinding?>();
+        var depthOfFieldSettings = new Dictionary<int, DepthOfFieldEffectBinding?>();
         var modSpecs = new Dictionary<string, ModEffectBinding>(StringComparer.OrdinalIgnoreCase);
         var boundSoundSpecs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var responses = new List<(ExportEntry Export, string SpecClass)>();
@@ -173,14 +176,14 @@ public static partial class EffectsCatalogReader
                 if (tag is null) continue;
 
                 string? aliveSource = specClass == VisualSpecClass ? ReadAliveSource(package, properties) : null;
-                bool handSource = specClass == VisualSpecClass &&
+                bool handSource = specClass != ModSpecClass &&
                     defaults.IsDerivedFrom(package, properties.GetObjectRef("SourceClass"), "Hands");
                 foreach (string name in ReadSpecificationNames(package, properties, specClass))
                 {
                     switch (specClass)
                     {
                         case SoundSpecClass when soundSpecs.TryGetValue(name, out var sound):
-                            Add(sounds, tag, sound with { Tag = tag });
+                            Add(sounds, tag, sound with { Tag = tag, IsLocalHandSound = handSource && sound.IsLocal });
                             boundSoundSpecs.Add(name);
                             break;
                         case VisualSpecClass:
@@ -194,11 +197,15 @@ public static partial class EffectsCatalogReader
                                     if (kind == VisualEffectKind.Generic) kind = ClassifyVisualEffect(tag);
                                     if (!cameraSettings.TryGetValue(effect.Reference, out var camera))
                                         cameraSettings[effect.Reference] = camera = ReadCameraAnimation(package, defaults, effect.Reference);
+                                    if (!depthOfFieldSettings.TryGetValue(effect.Reference, out var depthOfField))
+                                        depthOfFieldSettings[effect.Reference] = depthOfField =
+                                            ReadDepthOfField(package, defaults, effect.Reference);
                                     Add(visuals, tag, new VisualEffectBinding(tag, specification.Name, effect.Name,
                                         kind, specification.AttachmentBone, specification.AttachToSource)
                                     {
                                         CameraAnimation = camera,
-                                        FacingEmission = ReadFacingEmission(package, defaults, specification, effect.Reference)
+                                        FacingEmission = ReadFacingEmission(package, defaults, specification, effect.Reference),
+                                        DepthOfField = depthOfField
                                     });
                                     AddVisualFeedback(mods, tag, specification.Name, effect.Name);
                                     if (handSource)

@@ -25,7 +25,8 @@ internal sealed class NativeScriptedHands
     public bool IsPlaying => _clip is not null;
     public float DurationSeconds => _clip?.DurationSeconds ?? 0f;
 
-    public NativeScriptedHands(NativeFirstPersonRig source, BsmLevelData level, GodotMaterialFactory materials)
+    public NativeScriptedHands(NativeFirstPersonRig source, BsmLevelData level, GodotMaterialFactory materials,
+        Action<AnimationEffectNotify>? notifySound = null)
     {
         _rig = source.Rig;
         _pose = new HavokLocalPose[_rig.Bones.Count];
@@ -56,7 +57,7 @@ internal sealed class NativeScriptedHands
             ExtraCullMargin = 2f
         };
         _skeleton.AddChild(Mesh);
-        _effects = new NativeHandEffects(level, materials, this);
+        _effects = new NativeHandEffects(level, materials, this, notifySound);
         foreach (var (name, socket) in source.Sockets)
         {
             int bone = _rig.FindBone(socket.Bone);

@@ -4,7 +4,8 @@ using Godot;
 namespace DeepSea.Game;
 
 internal sealed class NativeHandEffects(
-    BsmLevelData level, GodotMaterialFactory materials, NativeScriptedHands hands)
+    BsmLevelData level, GodotMaterialFactory materials, NativeScriptedHands hands,
+    Action<AnimationEffectNotify>? notifySound)
 {
     private sealed record ActiveEffect(List<FirstPersonEmitterPlayback> Emitters, Material? Overlay);
     private readonly Dictionary<string, ActiveEffect> _active = new(StringComparer.OrdinalIgnoreCase);
@@ -46,6 +47,7 @@ internal sealed class NativeHandEffects(
             var cue = _notifies[_nextNotify++];
             if (cue.Untrigger) Stop(cue.EventName);
             else Start(cue.EventName);
+            notifySound?.Invoke(cue);
         }
     }
 
