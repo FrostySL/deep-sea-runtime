@@ -8,6 +8,10 @@ public readonly record struct EffectScalarRange(float Min, float Max);
 
 public readonly record struct EffectVectorRange(Vector3 Min, Vector3 Max);
 
+public readonly record struct FirstPersonParticleColorKey(float Time, UnrealColor Color);
+
+public readonly record struct FirstPersonParticleSizeKey(float Time, float Scale);
+
 public sealed record FirstPersonBeamEndpoint(
     string? ActorTag, EffectVectorRange OffsetMeters, float Weight, bool OverrideEndPointTypeWithActor);
 
@@ -15,11 +19,15 @@ public sealed record FirstPersonEmitter(
     FirstPersonEmitterKind Kind, PackageObjectReference Material, int FramesAcross, int FramesDown)
 {
     public EffectVectorRange StartLocationMeters { get; init; }
+    public Vector3 StartLocationOffsetMeters { get; init; }
     public EffectVectorRange StartSizeMeters { get; init; }
     public EffectVectorRange StartVelocityMetersPerSecond { get; init; }
     public EffectScalarRange LifetimeSeconds { get; init; }
     public EffectScalarRange InitialDelaySeconds { get; init; }
     public float ParticlesPerSecond { get; init; }
+    public float InitialParticlesPerSecond { get; init; }
+    public bool AutomaticInitialSpawning { get; init; } = true;
+    public bool RespawnDeadParticles { get; init; } = true;
     public int MaxParticles { get; init; }
     public int CoordinateSystem { get; init; }
     public bool UniformSize { get; init; }
@@ -31,17 +39,23 @@ public sealed record FirstPersonEmitter(
     public int HighFrequencyPoints { get; init; }
     public EffectVectorRange LowFrequencyNoiseMeters { get; init; }
     public EffectVectorRange HighFrequencyNoiseMeters { get; init; }
+    public IReadOnlyList<FirstPersonParticleColorKey> ColorScale { get; init; } = [];
+    public IReadOnlyList<FirstPersonParticleSizeKey> SizeScale { get; init; } = [];
 }
 
 public sealed record FirstPersonVisualEffectBinding(
     string Tag, string SpecName, string EffectClassName, string? AttachmentBone, bool AttachToSource,
     Vector3 LocationOffsetMeters, UnrealRotator RotationOffset, PackageObjectReference? OverlayMaterial,
-    IReadOnlyList<FirstPersonEmitter> Emitters);
+    IReadOnlyList<FirstPersonEmitter> Emitters)
+{
+    public EffectScalarRange? AutoResetDelaySeconds { get; init; }
+}
 
 public static partial class EffectsCatalogReader
 {
     private sealed record FirstPersonEffectClass(
-        PackageObjectReference? OverlayMaterial, IReadOnlyList<FirstPersonEmitter> Emitters);
+        PackageObjectReference? OverlayMaterial, IReadOnlyList<FirstPersonEmitter> Emitters,
+        EffectScalarRange? AutoResetDelaySeconds);
 
     private static FirstPersonEffectClass? ReadFirstPersonEffectClass(
         UnrealPackage map, ClassDefaultsReader defaults, int reference)
@@ -51,6 +65,8 @@ public static partial class EffectsCatalogReader
         IReadOnlyList<FirstPersonEmitter>? emitters = null;
         PackageObjectReference? overlayMaterial = null;
         bool hasOverlayProperty = false;
+        bool? autoReset = null;
+        EffectScalarRange? resetDelay = null;
         while (defaults.ResolveExport(current, map) is { } source && visited.Add(source) &&
             source.Package.GetExport(source.Index) is { ClassIndex: 0 } export)
         {
@@ -65,10 +81,14 @@ public static partial class EffectsCatalogReader
             }
             if (emitters is null && properties.TryGet("Emitters", out var array) && array.Kind == PropertyKind.Array)
                 emitters = ReadFirstPersonEmitters(map, defaults, source.Package, array.RawBytes);
-            if (hasOverlayProperty && emitters is not null) break;
+            if (autoReset is null && properties.TryGet("AutoReset", out var reset))
+                autoReset = reset.Value is true;
+            if (resetDelay is null && ReadStruct(source.Package, properties, "TimeTillResetRange") is { } range)
+                resetDelay = new(Number(range, "Min"), Number(range, "Max"));
         }
 
-        return overlayMaterial is not null || emitters is { Count: > 0 } ? new(overlayMaterial, emitters ?? []) : null;
+        return overlayMaterial is not null || emitters is { Count: > 0 }
+            ? new(overlayMaterial, emitters ?? [], autoReset == true ? resetDelay : null) : null;
     }
 
     private static IReadOnlyList<FirstPersonEmitter> ReadFirstPersonEmitters(
@@ -115,14 +135,25 @@ public static partial class EffectsCatalogReader
             Math.Max(1, properties.GetInt("TextureVSubdivisions", 1)))
         {
             StartLocationMeters = ReadEffectVectorRange(owner, properties, "StartLocationRange"),
+            StartLocationOffsetMeters = UnrealCoords.ToGodotPoint(properties.GetVector3("StartLocationOffset") ?? Vector3.Zero),
             StartSizeMeters = ReadEffectVectorRange(owner, properties, "StartSizeRange"),
             StartVelocityMetersPerSecond = ReadEffectVectorRange(owner, properties, "StartVelocityRange"),
             LifetimeSeconds = ReadEffectRange(owner, properties, "LifetimeRange"),
             InitialDelaySeconds = ReadEffectRange(owner, properties, "InitialDelayRange"),
             ParticlesPerSecond = Number(properties, "ParticlesPerSecond"),
+            InitialParticlesPerSecond = Number(properties, "InitialParticlesPerSecond"),
+            AutomaticInitialSpawning = properties.GetBool("AutomaticInitialSpawning", true),
+            RespawnDeadParticles = properties.GetBool("RespawnDeadParticles", true),
             MaxParticles = properties.GetInt("MaxParticles"),
             CoordinateSystem = properties.GetInt("CoordinateSystem"),
             UniformSize = properties.GetBool("UniformSize"),
+            ColorScale = properties.GetBool("UseColorScale") ? Array.AsReadOnly(ReadTaggedArray(owner, properties, "ColorScale")
+                .Select(key => new FirstPersonParticleColorKey(Number(key, "RelativeTime"), key.GetColor("Color") ?? default))
+                .Where(key => float.IsFinite(key.Time)).OrderBy(key => key.Time).ToArray()) : [],
+            SizeScale = properties.GetBool("UseSizeScale") && !properties.GetBool("UseRegularSizeScale", true)
+                ? Array.AsReadOnly(ReadTaggedArray(owner, properties, "SizeScale")
+                    .Select(key => new FirstPersonParticleSizeKey(Number(key, "RelativeTime"), Number(key, "RelativeSize")))
+                    .Where(key => float.IsFinite(key.Time) && float.IsFinite(key.Scale)).OrderBy(key => key.Time).ToArray()) : [],
             // Both native beam and sprite emitters inherit FB_Translucent from ParticleEmitter.
             Blend = properties.GetInt("Blending", 2) switch
             {

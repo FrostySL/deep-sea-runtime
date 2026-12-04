@@ -270,6 +270,10 @@ public sealed record BsmLevelData(
     public IReadOnlyDictionary<int, ScriptedHandAttachmentVisual> ScriptedHandAttachmentVisuals { get; init; } =
         new Dictionary<int, ScriptedHandAttachmentVisual>();
     public NativeFirstPersonRig? NativePlayerHands { get; init; }
+    public string? EquippedElectroBoltIdleClip { get; init; }
+    public EquippedElectroBoltCastBinding? EquippedElectroBoltCast { get; init; }
+    public FirstPersonVisualEffectBinding? EquippedElectroBoltDischarge { get; init; }
+    public ElectroBoltImpactBinding? ElectroBoltSurfaceImpact { get; init; }
     public EffectsCatalog? PlayerHandEffectsCatalog { get; init; }
     public IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>> PlayerHandEffectNotifies { get; init; } =
         new Dictionary<string, IReadOnlyList<AnimationEffectNotify>>(StringComparer.OrdinalIgnoreCase);
@@ -1058,22 +1062,45 @@ public static class BsmLevelLoader
             return geometry?.LocalOriginMeters is { } origin && origin != Vector3.Zero ? origin : null;
         }
         var scriptedHandAttachmentVisuals = LoadScriptedHandAttachmentVisuals();
+        const string dischargeSpec = "ElectricBoltUsed";
+        const string idleClip = "ElectrokineticBolt_Fidget";
+        const string castClip = "ElectrokineticBolt_Fire";
+        bool hasDischargeSpec = pkg.Exports.Any(export =>
+            export.Name.Equals(dischargeSpec, StringComparison.OrdinalIgnoreCase) &&
+            pkg.GetClassName(export).Equals("VisualEffectSpecification", StringComparison.OrdinalIgnoreCase));
+        string? equippedIdle = null;
+        EquippedElectroBoltCastBinding? equippedCast = null;
         NativeFirstPersonRig? nativePlayerHands = null;
         EffectsCatalog? handEffects = null;
         IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>> handNotifies =
             new Dictionary<string, IReadOnlyList<AnimationEffectNotify>>(StringComparer.OrdinalIgnoreCase);
         var handEffectMaterials = new Dictionary<PackageObjectReference, int>();
-        if (scriptGraph.Nodes.Any(node => node.ClassName == "ActionPlayScriptedHandAnimation") &&
+        if ((hasDischargeSpec || scriptGraph.Nodes.Any(node => node.ClassName == "ActionPlayScriptedHandAnimation")) &&
             NativeFirstPersonRig.ResolvePlayerHands(pkg, defaults, out var handsClass) is { } hands)
         {
             nativePlayerHands = NativeFirstPersonRig.TryRead(hands, LoadSkinMaterials(handsClass), LoadMeshMaterial);
             if (nativePlayerHands is not null && hands.Package.GetExport(hands.Index) is { } handMesh)
             {
                 handEffects = EffectsCatalogReader.Read(pkg, defaults);
-                handNotifies = AnimationEffectNotifyReader.Read(hands.Package, hands.Package.GetFullName(handMesh.Outer), defaults);
+                string skeleton = hands.Package.GetFullName(handMesh.Outer);
+                handNotifies = AnimationEffectNotifyReader.Read(hands.Package, skeleton, defaults);
+                if (hasDischargeSpec && nativePlayerHands.Rig.TryReadClip(castClip, out var fire) &&
+                    AnimationEffectNotifyReader.ReadAbilityRelease(hands.Package, skeleton, castClip, defaults) is > 0f and var release &&
+                    release < fire.DurationSeconds)
+                    equippedCast = new(castClip, release);
                 var authoredClips = scriptGraph.Nodes.Where(node => node.ClassName == "ActionPlayScriptedHandAnimation")
                     .Select(node => node.Properties.GetValueOrDefault("HandAnimation")?.ToString())
                     .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (hasDischargeSpec && handNotifies.TryGetValue(idleClip, out var idleNotifies) &&
+                    idleNotifies.Where(notify => !notify.Untrigger)
+                        .SelectMany(notify => handEffects.TryGetFirstPersonVisuals(notify.EventName))
+                        .Any(binding => binding.AutoResetDelaySeconds is not null &&
+                                        binding.Emitters.Any(emitter => emitter.Kind == FirstPersonEmitterKind.Beam)) &&
+                    nativePlayerHands.Rig.TryReadClip(idleClip, out _))
+                {
+                    authoredClips.Add(idleClip);
+                    equippedIdle = idleClip;
+                }
                 foreach (var binding in handNotifies.Where(pair => authoredClips.Contains(pair.Key)).SelectMany(pair => pair.Value)
                              .SelectMany(notify => handEffects.TryGetFirstPersonVisuals(notify.EventName)).Distinct())
                 {
@@ -1082,6 +1109,18 @@ public static class BsmLevelLoader
                 }
             }
         }
+
+        if (handEffects is null && hasDischargeSpec)
+            handEffects = EffectsCatalogReader.Read(pkg, defaults);
+        var equippedDischarge = handEffects?.TryGetFirstPersonVisuals("ElectricBoltAbility")
+            .FirstOrDefault(binding => binding.SpecName.Equals(dischargeSpec, StringComparison.OrdinalIgnoreCase));
+        if (equippedDischarge is not null)
+            foreach (var emitter in equippedDischarge.Emitters)
+                LoadHandEffectMaterial(emitter.Material);
+        var electroBoltImpact = hasDischargeSpec ? EffectsCatalogReader.ReadElectroBoltSurfaceImpact(pkg, defaults) : null;
+        if (electroBoltImpact is not null)
+            foreach (var emitter in electroBoltImpact.FlashEmitters)
+                LoadHandEffectMaterial(emitter.Material);
 
         // 3) Resolve all BSP materials and build BSP render + collision geometry
         foreach (var surf in bspModel.Surfaces)
@@ -1164,6 +1203,10 @@ public static class BsmLevelLoader
             PlacedSkeletalInstances = skeletalPlacements,
             ScriptedHandAttachmentVisuals = scriptedHandAttachmentVisuals,
             NativePlayerHands = nativePlayerHands,
+            EquippedElectroBoltIdleClip = equippedIdle,
+            EquippedElectroBoltCast = equippedCast,
+            EquippedElectroBoltDischarge = equippedDischarge,
+            ElectroBoltSurfaceImpact = electroBoltImpact,
             PlayerHandEffectsCatalog = handEffects,
             PlayerHandEffectNotifies = handNotifies,
             PlayerHandEffectMaterials = handEffectMaterials,
