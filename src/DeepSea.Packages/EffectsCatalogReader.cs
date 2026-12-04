@@ -43,6 +43,7 @@ public sealed record AliveVisualSpawnBinding(string SourceClassName, string Spec
 {
     public PackageObjectReference? SkeletalMeshReference { get; init; }
     public PackageObjectReference? StaticMeshReference { get; init; }
+    public string? StartingPoseAnimation { get; init; }
 }
 
 public sealed record ModEffectBinding(string Tag, string SpecName, bool IsCameraShake, float ShakeIntensity,
@@ -107,7 +108,7 @@ public static partial class EffectsCatalogReader
         string? AttachmentBone, bool AttachToSource, Vector3 LocationOffsetMeters, UnrealRotator RotationOffset);
 
     private readonly record struct EffectClassMetadata(string? Label,
-        PackageObjectReference? SkeletalMesh, PackageObjectReference? StaticMesh);
+        PackageObjectReference? SkeletalMesh, PackageObjectReference? StaticMesh, string? StartingPoseAnimation);
 
     public static EffectsCatalog Read(UnrealPackage package) => Read(package, new ClassDefaultsReader());
 
@@ -357,7 +358,9 @@ public static partial class EffectsCatalogReader
                     var classDefaults = defaults.ResolveClass(resolved.Package, resolved.Index);
                     metadata = new(BsmLevelLoader.ResolveClassLabel(defaults, resolved),
                         defaults.ResolveExport(classDefaults.SkeletalMesh, package),
-                        defaults.ResolveExport(classDefaults.StaticMesh, package));
+                        defaults.ResolveExport(classDefaults.StaticMesh, package),
+                        ScriptedSequenceReader.ReadStartingAnimation(
+                            classDefaults.GetPropertyOwner("StartingPose") ?? resolved.Package, classDefaults.Properties));
                 }
                 effectClasses[effect.Reference] = metadata;
             }
@@ -367,7 +370,8 @@ public static partial class EffectsCatalogReader
                 metadata.StaticMesh?.Index ?? 0)
             {
                 SkeletalMeshReference = metadata.SkeletalMesh,
-                StaticMeshReference = metadata.StaticMesh
+                StaticMeshReference = metadata.StaticMesh,
+                StartingPoseAnimation = metadata.StartingPoseAnimation
             });
         }
     }

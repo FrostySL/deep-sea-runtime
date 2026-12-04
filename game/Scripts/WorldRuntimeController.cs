@@ -655,6 +655,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             string? glbRel = _rigLoader.Catalog.TryResolveGlbPathForMesh(meshHint)
                           ?? _rigLoader.Catalog.TryResolveGlbPathForMesh(binding.EffectClassName);
+            // A parked spawned rig drives its own skinned mesh and any children attached to its bones.
+            string? attachedRigPose = binding.StartingPoseAnimation is { } authoredPose &&
+                bindingsBySource.TryGetValue(binding.EffectClassName, out var children) &&
+                children.Any(child => child.AttachToSource && !string.IsNullOrWhiteSpace(child.AttachmentBone))
+                ? authoredPose : null;
 
             if (!string.IsNullOrWhiteSpace(glbRel))
             {
@@ -663,17 +668,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 if (childRig is null) continue;
 
                 childRig.Root.Name = $"AliveRig_{label}";
-                string? defaultClip = _rigLoader.Catalog.TryResolveActorClip(meshHint, null)?.Name
+                string? defaultClip = attachedRigPose ?? _rigLoader.Catalog.TryResolveActorClip(meshHint, null)?.Name
                                    ?? (childRig.ClipNames.Count > 0 ? childRig.ClipNames[0] : null);
                 if (childRig.Player is not null && !string.IsNullOrEmpty(defaultClip) &&
-                    GltfRigLoader.ResolveAnimName(childRig.Player, defaultClip) is { } resolved)
+                    GltfRigLoader.ResolveAnimName(childRig.Player, defaultClip,
+                        allowPartial: attachedRigPose is null) is { } resolved)
                 {
-                    var anim = childRig.Player.GetAnimation(resolved);
-                    if (anim is not null) anim.LoopMode = Animation.LoopModeEnum.None;
-                    childRig.Player.Play(resolved, customBlend: 0f);
-                    childRig.Player.Seek(0.0, update: true);
-                    childRig.Player.Pause();
-                    childRig.Player.Active = false;
+                    ParkSetpiecePose(childRig.Player, resolved);
                 }
 
                 AttachAliveChildNode(parent, binding, childRig.Root, $"Alive_{label}");
@@ -684,7 +685,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
                 var childState = new SetpieceRigState(
                     dynRef, label, binding.EffectClassName, meshHint, childRig.Root, childRig, childRig.Player,
-                    Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: false);
+                    Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: false)
+                {
+                    StartingPoseAnimation = attachedRigPose
+                };
                 RegisterSetpieceState(childState, label, binding.SpawnedLabel, binding.EffectClassName);
                 AliveSpawnCount++;
 
@@ -710,7 +714,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 continue;
 
             var holder = new Node3D { Name = $"AliveProp_{label}" };
-            if (fallbackMesh is not null)
+            NativeSetpieceAnimation? childAnimation = null;
+            if (!isCollisionOnly && attachedRigPose is { } parkedClip &&
+                binding.SkeletalMeshReference is { } source && _level.SkeletalMeshes.TryGetValue(binding.SkeletalMeshRef, out var levelMesh))
+                childAnimation = NativeSetpieceAnimation.TryCreate(source, parkedClip, _level, _matFactory, levelMesh);
+            if (childAnimation is not null)
+                holder.AddChild(childAnimation.Root);
+            else if (fallbackMesh is not null)
                 holder.AddChild(new MeshInstance3D { Name = "Mesh", Mesh = fallbackMesh });
             CollisionShape3D? createdCollider = null;
             if (colShape is not null)
@@ -723,6 +733,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
 
             AttachAliveChildNode(parent, binding, holder, $"Alive_{label}");
+            if (childAnimation is not null && attachedRigPose is not null)
+                ParkSetpiecePose(childAnimation.Player, attachedRigPose);
             int propRef = RegisterDynamicNode(label, holder);
             if (!string.Equals(binding.EffectClassName, label, StringComparison.OrdinalIgnoreCase))
                 RegisterDynamicAlias(binding.EffectClassName, holder, propRef);
@@ -731,9 +743,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (childNativeSkeleton is null)
                 RootMotionLibrary.TryGetSkeleton(binding.EffectClassName, out childNativeSkeleton);
             var fallbackChildState = new SetpieceRigState(
-                propRef, label, binding.EffectClassName, meshHint, holder, null, null,
+                propRef, label, binding.EffectClassName, meshHint, holder, null, childAnimation?.Player,
                 Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: false,
-                nativeSkeleton: childNativeSkeleton);
+                nativeSkeleton: childNativeSkeleton)
+            {
+                NativeAnimation = childAnimation,
+                UseExactClipNames = childAnimation is not null,
+                StartingPoseAnimation = childAnimation is not null ? attachedRigPose : null,
+                NativeClipSource = childAnimation is not null ? binding.SkeletalMeshReference : null
+            };
             if (createdCollider is not null)
                 fallbackChildState.Colliders.Add(createdCollider);
             RegisterSetpieceState(fallbackChildState, label, binding.SpawnedLabel, binding.EffectClassName);
@@ -745,6 +763,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private static void AttachAliveChildNode(SetpieceRigState parent, AliveVisualSpawnBinding binding, Node3D childNode, string holderName)
     {
+        if (binding.AttachToSource && parent.NativeAnimation is { } native && binding.AttachmentBone is { } bone &&
+            native.TryAttachToBone(bone, childNode, ComposeNativeBoneTransform(null, null, binding.LocationOffsetMeters, binding.RotationOffset)))
+            return;
         if (binding.AttachToSource && parent.Rig is not null && !string.IsNullOrWhiteSpace(binding.AttachmentBone))
         {
             if (GltfRigLoader.AttachNodeToSocket(
@@ -847,9 +868,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     sp.ScriptedStepIndex = -1;
                     sp.ActiveSequence = seq;
 
-                    bool isDoorOpening = seq.ClipName.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
-                                         seq.ClipName.Contains("Open", StringComparison.OrdinalIgnoreCase);
-                    if (isDoorOpening)
+                    if (IsOpeningClip(seq.ClipName))
                     {
                         foreach (var col in sp.Colliders)
                             if (GodotObject.IsInstanceValid(col))
@@ -903,9 +922,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 sp.HeldPose = null;
 
                 // Release attached door collision (e.g. Wel_BathDoorCollision on Wel_BatDoor) once an opening clip plays.
-                if (sp.Colliders.Count > 0 &&
-                    (resolved.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
-                     resolved.Contains("Open", StringComparison.OrdinalIgnoreCase)))
+                if (sp.Colliders.Count > 0 && IsOpeningClip(resolved))
                 {
                     foreach (var col in sp.Colliders)
                         if (GodotObject.IsInstanceValid(col))
@@ -923,7 +940,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 else
                 {
                     sp.ActiveRootMotion = null;
-                    if (sp.NativeClipSource is not null)
+                    if (sp.NativeClipSource is not null || sp.IsChildAttachment && sp.StartingPoseAnimation is not null)
                         sp.HeldPose = new SetpiecePoseSnapshot(sp.ActorExportRef, resolved, 0);
                 }
             }
@@ -941,6 +958,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         player.Pause();
         player.Active = false;
     }
+
+    private static bool IsOpeningClip(string name) =>
+        name.Contains("Door", StringComparison.OrdinalIgnoreCase) || name.Contains("Open", StringComparison.OrdinalIgnoreCase);
 
     private void TryEnableNativeSetpieceClip(SetpieceRigState setpiece, string requestedClip)
     {
@@ -2923,7 +2943,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         foreach (var setpiece in _setpieces)
         {
-            if (setpiece.NativeClipSource is null || setpiece.StartingPoseAnimation is not { } startingPose) continue;
+            if ((setpiece.NativeClipSource is null && !setpiece.IsChildAttachment) ||
+                setpiece.StartingPoseAnimation is not { } startingPose) continue;
 
             var pose = poses?.FirstOrDefault(candidate => candidate.ActorRef == setpiece.ActorExportRef &&
                 !string.IsNullOrWhiteSpace(candidate.ClipName) && double.IsFinite(candidate.PositionSeconds));
@@ -2940,6 +2961,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             ParkSetpiecePose(player, clip, pose?.PositionSeconds ?? 0);
             setpiece.HeldPose = pose;
+            if (setpiece.IsChildAttachment)
+                foreach (var collider in setpiece.Colliders)
+                    if (GodotObject.IsInstanceValid(collider))
+                        collider.Disabled = pose is not null && IsOpeningClip(clip);
         }
     }
 
