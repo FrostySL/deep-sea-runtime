@@ -110,7 +110,7 @@ These bindings are temporary inspection and testing helpers for engine developme
 
 | Input | Action |
 | --- | --- |
-| `Esc`, `F2` | `Esc` toggles mouse capture or closes the map selector. `F2` opens the map selector. |
+| `Esc`, `F2` | `Esc` pauses play. Choose **Resume** or press `Esc` again to continue, or choose **Quit to Desktop** to exit. If the map selector or F10 dialog is open, `Esc` closes it first. `F2` opens the map selector. |
 | `M`, `J` | Toggle mute or skip the current music track. |
 | `F3`, `F4` | Toggle the diagnostic HUD or cycle lighting presets. |
 | `F5`, `F6` | Return to the map spawn or jump to the next available landmark. |

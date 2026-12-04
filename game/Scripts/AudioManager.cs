@@ -25,6 +25,7 @@ public partial class AudioManager : Node
     private string _sceneVoiceName = "";
     private long _sceneVoiceId;
     private long _radioSoundId;
+    private TaskCompletionSource? _resumePlayback;
 
     private readonly Dictionary<string, AudioStreamWav> _decodedCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, AudioStream> _embeddedStreamCache = new(StringComparer.OrdinalIgnoreCase);
@@ -76,6 +77,18 @@ public partial class AudioManager : Node
         return Task.WhenAll(_pendingDecodes);
     }
 
+    public override void _Notification(int what)
+    {
+        if (what == NotificationUnpaused)
+            WakePendingPlayback();
+    }
+
+    private void WakePendingPlayback()
+    {
+        _resumePlayback?.TrySetResult();
+        _resumePlayback = null;
+    }
+
     public override void _PhysicsProcess(double delta)
     {
         _voiceChannel.UpdatePosition();
@@ -102,6 +115,7 @@ public partial class AudioManager : Node
     {
         if (_exiting) return;
         _exiting = true;
+        WakePendingPlayback();
         StopWorldChannels();
         foreach (var child in GetChildren())
         {
@@ -669,6 +683,12 @@ public partial class AudioManager : Node
         {
             // Only PCM decoding runs on the worker. The continuation uses Godot's main-thread context.
             var decoded = await Task.Run(() => FsbAudioCatalog.Decode(sample, maxSeconds));
+            // A worker can finish after the scene has paused, before the next audio request is submitted.
+            while (!_exiting && GetTree().Paused)
+            {
+                _resumePlayback ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                await _resumePlayback.Task;
+            }
             if (_exiting || decoded is null || decoded.Pcm16Bytes.Length == 0) return;
             var wav = new AudioStreamWav
             {
