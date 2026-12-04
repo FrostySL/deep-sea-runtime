@@ -260,6 +260,8 @@ public sealed record BsmLevelData(
 {
     public IReadOnlyList<ActorPlacementMetadata> PlacementMetadata { get; init; } = [];
     public IReadOnlyDictionary<int, SecurityCameraBot> SecurityCameraBots { get; init; } = new Dictionary<int, SecurityCameraBot>();
+    public IReadOnlyDictionary<string, AiRagdollBinding> SpawnedAiRagdolls { get; init; } =
+        new Dictionary<string, AiRagdollBinding>(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyDictionary<int, PropImpulseBox> PropForces { get; init; } = new Dictionary<int, PropImpulseBox>();
     public IReadOnlyDictionary<int, PropBodyMaterial> PhysicalProps { get; init; } = new Dictionary<int, PropBodyMaterial>();
     public IReadOnlyList<LevelDestructible> Destructibles { get; init; } = [];
@@ -986,6 +988,9 @@ public static class BsmLevelLoader
         }
 
         var archetypes = ReadArchetypes().ToLookup(archetype => archetype.Pawn);
+        var spawnedAiRagdolls = AiRagdollBinding.Read(pkg, scriptGraph, defaults,
+            pawn => archetypes[pawn].Select(archetype => new PackageObjectReference(pkg, archetype.Properties.GetObjectRef("Mesh"))),
+            source => skeletalMeshes.GetValueOrDefault(LoadSkeletalMesh(source)));
         for (int i = 0; i < enemySpawns.Count; i++)
         {
             var spawn = enemySpawns[i];
@@ -1149,6 +1154,7 @@ public static class BsmLevelLoader
         {
             PlacementMetadata = placement,
             SecurityCameraBots = cameraBots,
+            SpawnedAiRagdolls = spawnedAiRagdolls,
             PropForces = propForces,
             PhysicalProps = physicalProps,
             Destructibles = destructibles,

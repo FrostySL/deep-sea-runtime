@@ -39,6 +39,7 @@ public sealed class ClassDefaultsReader
         "Attachments", "AnimatedMeshAttachments", "MeshName", "AttachSocket", "TargetAttachmentBone",
         "OpenAnimationName", "CloseAnimationName", "BlockedAnimationName", "BrokenAnimationName",
         "InitialAITypes", "GlobalAITypes", "RepopulationAITypes", "OverriddenAIArchetypeNames",
+        "bShouldGoRagdollOnDeath", "DeadRagdollMotorsEaseOutTime",
         "CameraType", "SecurityBotClass", "AirSpeed", "DesiredRangeWhileAttacking", "DesiredHeightWhileAttacking",
         "FOV", "SightDistance", "DefaultPitchDegrees", "StartHackedByPlayer", "bVisionEnabled",
         "AIBaseInspectionTimerAmount", "LensDamageMultiplierBone", "HackedSearchingSpotlightColor",
