@@ -87,6 +87,24 @@ Quicksaves go to `user://saves/` in Godot's per-user data directory. To see the 
 ./scripts/test.ps1 -Mode WithGameData -Configuration Release
 ```
 
+### Build the portable Windows x64 preview
+
+Start from a clean Git checkout on Windows x64 with PowerShell 7.2 or later, the .NET 10 SDK and Python 3.10 or later. From the repository root, run the command below. It downloads the pinned Godot .NET tools and export templates as needed. Packaging works without either game installation.
+
+```powershell
+pwsh -File scripts/package-windows.ps1
+```
+
+To select a specific Python installation for the archive audit, pass its absolute path with `-PythonExecutable`. The output is `artifacts/preview/DeepSeaRuntime-windows-x64.zip` and its `.zip.sha256` file. To verify the ZIP after copying it, run these commands from the folder containing both files.
+
+```powershell
+$zip = 'DeepSeaRuntime-windows-x64.zip'
+$expected = ((Get-Content -Raw "$zip.sha256").Trim() -split '\s+')[0]
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'ZIP checksum mismatch' }
+```
+
+Local candidates identify the source by the full local commit ID. For a distributable candidate, run **Windows x64 preview** in GitHub Actions on the branch or tag containing the reviewed source. The workflow builds that exact commit, includes its repository link in the player README and attaches the ZIP and checksum to the run. [Windows preview workflow](.github/workflows/windows-preview.yml)
+
 ## Controls
 
 ### Gameplay controls (prototype / placeholder)
