@@ -24,7 +24,7 @@ public sealed record BugReportCaptureContext(
     bool SilentAudio, bool IsHudHidden, string OriginalRoot, string? RemasteredRoot,
     string? BugReportBaseDirOverride, IReadOnlyDictionary<ulong, RaycastColliderMetadata> StaticColliderMetadata,
     Func<ulong, RaycastColliderMetadata?> DynamicColliderResolver, BugReportWorldSnapshotData WorldData,
-    Func<PlayerSaveState?> SaveStateProvider);
+    Func<PlayerSaveState?> SaveStateProvider, bool NativeAnimationsActive = true);
 
 public sealed record BugReportWriteResult(
     bool Success, string OutputDirectory, string DisplayTargetFolder, string MarkdownPath,
@@ -130,7 +130,10 @@ public static class BugReportCollector
             RenderingServer.GetVideoAdapterName(), frameSize.X, frameSize.Y,
             ctx.SteadyFps, ctx.EngineFps, ctx.RemasteredOverlayEnabled ? "Remastered HiRes Overlay" : "Original (2007)",
             ctx.RemasteredOverlayEnabled, ctx.LevelData.Stats.TextureCount, ctx.LevelData.Stats.RemasteredTextureCount,
-            ctx.LightingPresetLabel, ctx.AnimClipCount, ctx.AnimClipCount > 0 ? "Local Clip Cache" : "Procedural Fallback",
+            ctx.LightingPresetLabel, ctx.AnimClipCount,
+            ctx.NativeAnimationsActive
+                ? (ctx.AnimClipCount > 0 ? "Native Installed Packages + Local Clip Cache" : "Native Installed Packages")
+                : (ctx.AnimClipCount > 0 ? "Local Clip Cache" : "Procedural Fallback"),
             ctx.SilentAudio);
 
         PlayerController player = ctx.Player;

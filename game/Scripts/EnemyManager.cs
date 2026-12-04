@@ -22,11 +22,12 @@ public sealed class EnemyManager
         public Node3D Root { get; }
         public Node3D ModelPivot { get; }
         public AnimationPlayer? AnimPlayer { get; set; }
+        public NativeRigPlayer? NativeRig { get; set; }
         public Skeleton3D? AnimationSkeleton { get; set; }
         public GltfRigLoader.RigInstance? Rig { get; init; }
         public MeshInstance3D? NativeMesh { get; init; }
         public int NativeMeshRef { get; init; }
-        public bool HasSkeletalAnimations => AnimPlayer is not null;
+        public bool HasSkeletalAnimations => NativeRig is not null || AnimPlayer is not null;
         public int VariantSeed { get; }
         public StaticBody3D HitBody { get; }
         public CollisionShape3D HitCollider { get; }
@@ -163,7 +164,8 @@ public sealed class EnemyManager
             CreateEnemyVisual(
                 id, sp.ActorExportRef, sp.ActorName, sp.Label, sp.ClassName, sp.AttachTag,
                 sp.IsScriptedActor, sp.InitiallyHidden, archetype,
-                sp.Position, sp.YawRadians, sp.MeshPackageName, sp.SkeletalMeshRef, sp.Attachments,
+                sp.Position, sp.YawRadians, sp.MeshPackageName, sp.SkeletalMeshRef, sp.MeshReference,
+                sp.MaterialOverrideRefs, sp.Attachments,
                 spawnSeed, level, sharedStaticMeshes, sharedSkelMeshes, matFactory);
         }
     }
@@ -182,6 +184,8 @@ public sealed class EnemyManager
         float yawRadians,
         string? meshPackageName,
         int skeletalMeshRef,
+        PackageObjectReference? meshReference,
+        IReadOnlyList<int> materialOverrideRefs,
         IReadOnlyList<ActorAttachment> attachments,
         int spawnSeed,
         BsmLevelData level,
@@ -227,13 +231,64 @@ public sealed class EnemyManager
 
         int variantSeed = ResolveVariantSeed(archetype, meshPackageName, spawnSeed);
         AnimationPlayer? animPlayer = null;
+        NativeRigPlayer? nativeRig = null;
         Skeleton3D? animationSkeleton = null;
         OmniLight3D? visorLight = null;
         SecurityBotMuzzlePlayback? botMuzzle = null;
         GltfRigLoader.RigInstance? visualRig = null;
         MeshInstance3D? nativeMesh = null;
-        var idleClip = cameraBot is null ? _rigLoader.Catalog.TryResolveEnemyVariantClip(archetype, EnemyAnimIntent.Idle, variantSeed) : null;
-        if (idleClip is not null && _rigLoader.InstantiateForClip(idleClip, level, matFactory) is { } rig)
+
+        PackageObjectReference? resolvedMeshSource = meshReference;
+        if (resolvedMeshSource is null && skeletalMeshRef > 0 && level.Package.GetExport(skeletalMeshRef) is not null)
+            resolvedMeshSource = new PackageObjectReference(level.Package, skeletalMeshRef);
+        SkeletalMeshData? levelSkelMesh = skeletalMeshRef > 0 ? level.SkeletalMeshes.GetValueOrDefault(skeletalMeshRef) : null;
+
+        if (cameraBot is null && resolvedMeshSource is { } nativeSource &&
+            NativeRigPlayer.TryCreate(nativeSource, level, matFactory, levelSkelMesh, materialOverrideRefs,
+                allowMeshless: false, castShadows: true, resolveRagdollPair: true, name: $"NativeEnemy_{label}") is { } createdNative)
+        {
+            createdNative.Root.Position = new Vector3(0f, -createdNative.MinY, 0f);
+            createdNative.Root.Rotation = new Vector3(0f, MathF.PI * 0.5f, 0f);
+            pivot.AddChild(createdNative.Root);
+            nativeRig = createdNative;
+            animationSkeleton = createdNative.Skeleton;
+            var nativeIdle = NativeAnimationResolver.ResolveEnemyClip(
+                createdNative.Rig.Clips, archetype, EnemyAnimIntent.Idle, pawnClassName);
+            createdNative.Play(nativeIdle?.Name, loop: true, blendSeconds: 0f);
+            height = Math.Clamp(createdNative.MaxY - createdNative.MinY, 1.0f, 2.4f);
+
+            foreach (var att in attachments)
+            {
+                ArrayMesh? attMesh = att.StaticMeshRef > 0 && sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
+                    ? sm
+                    : (att.SkeletalMeshRef > 0 && sharedSkelMeshes.TryGetValue(att.SkeletalMeshRef, out var sk) ? sk : null);
+                if (attMesh is null) continue;
+                if (createdNative.AttachMeshToSocket(att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset) is not null)
+                    MountedAttachmentCount++;
+            }
+
+            if (archetype == EnemyArchetype.BigDaddy)
+            {
+                visorLight = new OmniLight3D
+                {
+                    Name = "BouncerVisorGlow",
+                    LightColor = new Color(1.0f, 0.72f, 0.20f),
+                    LightEnergy = 1.8f,
+                    OmniRange = 2.6f,
+                    OmniAttenuation = 1.4f
+                };
+                if (createdNative.FindSocket("eyes") is { } eyesNode)
+                    eyesNode.AddChild(visorLight);
+                else
+                {
+                    visorLight.Position = new Vector3(0f, height * 0.78f, -0.35f);
+                    pivot.AddChild(visorLight);
+                }
+            }
+        }
+        else if (cameraBot is null &&
+            _rigLoader.Catalog.TryResolveEnemyVariantClip(archetype, EnemyAnimIntent.Idle, variantSeed) is { } idleClip &&
+            _rigLoader.InstantiateForClip(idleClip, level, matFactory) is { } rig)
         {
             // Keep authentic 1:1 native BioShock meter scale (GltfRigLoader already normalizes cm -> m:
             // Splicers 1.68-1.73m, Big Daddy Bouncer 1.86m, Gatherer 1.01m) so enemies match setpieces & doors!
@@ -346,6 +401,7 @@ public sealed class EnemyManager
             root, pivot, animPlayer, variantSeed, hitBody, hitCol, shockLight, visorLight, hpLabel)
         {
             Rig = visualRig,
+            NativeRig = nativeRig,
             AnimationSkeleton = animationSkeleton,
             NativeMesh = nativeMesh,
             NativeMeshRef = skeletalMeshRef,
@@ -376,10 +432,18 @@ public sealed class EnemyManager
             posNum = new(pose.X, pose.Y, pose.Z);
             yawRadians = pose.Yaw;
         }
+        var visualBinding = bot is null ? _level.SpawnedAiVisuals.GetValueOrDefault(req.AiTypeName) : null;
+        int meshRef = bot?.MeshRef ?? visualBinding?.SkeletalMeshRef ?? 0;
+        PackageObjectReference? meshReference = bot is not null
+            ? new PackageObjectReference(_level.Package, bot.MeshRef)
+            : visualBinding?.MeshReference;
+        string meshPackageName = visualBinding?.MeshPackageName ?? req.AiTypeName;
+        var attachments = visualBinding?.Attachments ?? Array.Empty<ActorAttachment>();
+        var materialOverrides = visualBinding?.MaterialOverrideRefs ?? Array.Empty<int>();
         var enemy = CreateEnemyVisual(
             id, -(int)(1000 + req.SpawnId), label, label, req.AiTypeName, attachTag: null,
             isScriptedActor: req.SecurityCameraRef.HasValue, initiallyHidden: false, req.Archetype,
-            posNum, yawRadians, req.AiTypeName, bot?.MeshRef ?? 0, Array.Empty<ActorAttachment>(),
+            posNum, yawRadians, meshPackageName, meshRef, meshReference, materialOverrides, attachments,
             seed, _level, _sharedStaticMeshes, _sharedSkelMeshes, _matFactory, bot);
         enemy.CameraBot = bot;
         enemy.SecurityCameraRef = req.SecurityCameraRef;
@@ -663,6 +727,32 @@ public sealed class EnemyManager
                  e.ActorName.Equals(seq.ActorLabel, StringComparison.OrdinalIgnoreCase))));
         if (target is null) return;
 
+        if (target.NativeRig is { } nativeRig)
+        {
+            string? nativeClip = nativeRig.ResolveClipName(seq.ClipName, allowPartial: false)
+                              ?? nativeRig.ResolveClipName(seq.ClipName, allowPartial: true);
+            string nativeClipName = nativeClip ?? seq.ClipName;
+            var nativeTrack = _tryGetRootMotionTrack?.Invoke(seq.ClipName) ?? _tryGetRootMotionTrack?.Invoke(nativeClipName);
+            var nativeMotion = target.Unit.StartSequenceMotion(seq, nativeTrack, target.PawnPhysics);
+            nativeRig.Active = true;
+            bool playingNative = nativeClip is not null && nativeRig.Play(nativeClip, loop: seq.Loop,
+                blendSeconds: seq.TweenSeconds ?? 0.12f, forceRestart: true, speedScale: seq.AnimationRate, allowPartial: false);
+            if (!playingNative && nativeMotion is null) return;
+            if (!playingNative) nativeRig.Stop();
+
+            if (!target.HiddenByScript)
+            {
+                target.Root.Visible = true;
+                target.HitCollider.Disabled = false;
+            }
+            target.Unit.ScriptedLock = true;
+            target.HoldCutscenePose = false;
+            target.CutsceneOverrideClip = nativeClipName;
+            target.ActiveSequence = seq;
+            target.ActiveRootMotion = nativeMotion;
+            return;
+        }
+
         var resolved = _rigLoader.Catalog.TryResolveNamedClip(seq.ClipName);
         string clipToPlay = resolved?.Name ?? seq.ClipName;
 
@@ -749,6 +839,8 @@ public sealed class EnemyManager
     private Node3D? MountFacingLight(ActiveVisualEffect effect, EnemyVisual target, Node3D light)
     {
         if (effect.AttachmentBone is not { Length: > 0 } socketName) return null;
+        if (target.NativeRig is { } nativeRig)
+            return nativeRig.AttachNodeToSocket(socketName, light, System.Numerics.Vector3.Zero, default, "FacingLightMount");
         if (target.Rig is { } rig)
         {
             GltfRigLoader.AttachNodeToSocket(rig, socketName, light, System.Numerics.Vector3.Zero, default,
@@ -793,14 +885,22 @@ public sealed class EnemyManager
             if (!e.Root.Visible)
             {
                 AdvanceCameraBotGun(e, dt);
-                if (e.ActiveSequence is { } hiddenSeq && !hiddenSeq.Loop &&
-                    e.AnimPlayer?.IsPlaying() != true &&
-                    (e.ActiveRootMotion is null || e.ActiveRootMotion.IsFinished))
+                if (e.ActiveSequence is { } hiddenSeq)
                 {
-                    e.ActiveSequence = null;
-                    e.CutsceneOverrideClip = null;
-                    if (!hiddenSeq.HoldFinalPose) e.ActiveRootMotion = null;
-                    SequenceCompleted?.Invoke(hiddenSeq);
+                    if (e.NativeRig is { } hiddenNative)
+                    {
+                        hiddenNative.Active = true;
+                        hiddenNative.Advance(dt);
+                    }
+                    bool hiddenPlaying = e.NativeRig?.IsPlaying == true || e.AnimPlayer?.IsPlaying() == true;
+                    if (!hiddenSeq.Loop && !hiddenPlaying &&
+                        (e.ActiveRootMotion is null || e.ActiveRootMotion.IsFinished))
+                    {
+                        e.ActiveSequence = null;
+                        e.CutsceneOverrideClip = null;
+                        if (!hiddenSeq.HoldFinalPose) e.ActiveRootMotion = null;
+                        SequenceCompleted?.Invoke(hiddenSeq);
+                    }
                 }
                 continue;
             }
@@ -820,10 +920,21 @@ public sealed class EnemyManager
                     if (!e.DeathClipPlayed)
                     {
                         e.DeathClipPlayed = true;
-                        var deathClip = _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, EnemyAnimIntent.Death, e.VariantSeed);
-                        if (!GltfRigLoader.PlayClip(e.AnimPlayer, deathClip?.Name, loop: false, blendSeconds: 0.12f, forceRestart: true))
+                        bool playedDeath = false;
+                        if (e.NativeRig is { } nr)
+                        {
+                            var death = NativeAnimationResolver.ResolveEnemyClip(nr.Rig.Clips, u.Archetype, EnemyAnimIntent.Death, e.PawnClassName);
+                            playedDeath = nr.Play(death?.Name, loop: false, blendSeconds: 0.12f, forceRestart: true);
+                        }
+                        else
+                        {
+                            var deathClip = _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, EnemyAnimIntent.Death, e.VariantSeed);
+                            playedDeath = GltfRigLoader.PlayClip(e.AnimPlayer, deathClip?.Name, loop: false, blendSeconds: 0.12f, forceRestart: true);
+                        }
+                        if (!playedDeath)
                             e.ModelPivot.RotationDegrees = e.ModelPivot.RotationDegrees.MoveToward(new Vector3(88f, 0f, 0f), dt * 240f);
                     }
+                    e.NativeRig?.Advance(dt);
                 }
                 else
                 {
@@ -848,9 +959,15 @@ public sealed class EnemyManager
 
             if (e.ActiveSequence is { } activeSeq)
             {
+                if (e.NativeRig is { } seqNative)
+                {
+                    seqNative.Active = true;
+                    seqNative.Advance(dt);
+                }
                 if (e.AnimPlayer is not null && !e.AnimPlayer.Active)
                     e.AnimPlayer.Active = true;
-                if (!activeSeq.Loop && e.AnimPlayer?.IsPlaying() != true &&
+                bool activePlaying = e.NativeRig?.IsPlaying == true || e.AnimPlayer?.IsPlaying() == true;
+                if (!activeSeq.Loop && !activePlaying &&
                     (e.ActiveRootMotion is null || e.ActiveRootMotion.IsFinished))
                 {
                     bool holdPose = activeSeq.HoldFinalPose || e.PhysicsDisabled;
@@ -865,6 +982,8 @@ public sealed class EnemyManager
             float dist = playerPos.DistanceTo(e.Root.Position);
             e.HpLabel.Visible = !u.ScriptedLock && e.CutsceneOverrideClip is null && !e.HoldCutscenePose && dist < 18f;
             bool shouldSkinAnimate = e.CutsceneOverrideClip is not null || (!e.HoldCutscenePose && dist < 28f);
+            if (e.NativeRig is not null)
+                e.NativeRig.Active = shouldSkinAnimate;
             if (e.AnimPlayer is not null && e.AnimPlayer.Active != shouldSkinAnimate)
                 e.AnimPlayer.Active = shouldSkinAnimate;
             if (e.CutsceneOverrideClip is null && !e.HoldCutscenePose && !u.HasScriptedMoveGoal && dist > 42f) continue;
@@ -948,9 +1067,19 @@ public sealed class EnemyManager
                     : moved ? EnemyAnimIntent.Walk
                     : EnemyAnimIntent.Idle;
                 bool loop = intent is EnemyAnimIntent.Idle or EnemyAnimIntent.Walk or EnemyAnimIntent.Chase or EnemyAnimIntent.Shocked;
-                var clip = _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, intent, e.VariantSeed)
-                        ?? _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, EnemyAnimIntent.Idle, e.VariantSeed);
-                GltfRigLoader.PlayClip(e.AnimPlayer, clip?.Name, loop: loop, blendSeconds: 0.14f);
+                if (e.NativeRig is { } nr)
+                {
+                    var clip = NativeAnimationResolver.ResolveEnemyClip(nr.Rig.Clips, u.Archetype, intent, e.PawnClassName)
+                            ?? NativeAnimationResolver.ResolveEnemyClip(nr.Rig.Clips, u.Archetype, EnemyAnimIntent.Idle, e.PawnClassName);
+                    nr.Play(clip?.Name, loop: loop, blendSeconds: 0.14f);
+                    nr.Advance(dt);
+                }
+                else
+                {
+                    var clip = _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, intent, e.VariantSeed)
+                            ?? _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, EnemyAnimIntent.Idle, e.VariantSeed);
+                    GltfRigLoader.PlayClip(e.AnimPlayer, clip?.Name, loop: loop, blendSeconds: 0.14f);
+                }
             }
             else if (!e.HasSkeletalAnimations)
             {
@@ -1017,6 +1146,7 @@ public sealed class EnemyManager
 
         enemy.DeathClipPlayed = true;
         enemy.ActiveRootMotion = null;
+        if (enemy.NativeRig is { } nativeAnim) { nativeAnim.Pause(); nativeAnim.Active = false; }
         if (enemy.AnimPlayer is { } animation) animation.Active = false;
     }
 

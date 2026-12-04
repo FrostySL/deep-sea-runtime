@@ -100,8 +100,8 @@ public partial class PlayerLauncher : CenterContainer
         column.AddChild(new HSeparator());
         var help = new Label
         {
-            Text = "Press F10 in game to report a problem. When diagnostics show AnimClips=0, " +
-                "hands and some enemies use procedural motion because no local animation clips are available.",
+            Text = "Press F10 in game to report a problem. Skeletal animations decode directly from " +
+                "your BioShock (2007) installation without an external cache.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         };
         column.AddChild(help);

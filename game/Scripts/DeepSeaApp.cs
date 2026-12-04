@@ -1105,7 +1105,8 @@ public partial class DeepSeaApp : Node3D
             _rigLoader.Catalog.Count, AudioServer.GetDriverName().Equals("Dummy", StringComparison.OrdinalIgnoreCase),
             !_gameplayHudVisible, _originalRoot, _remasteredRoot, _bugReportDirOverride, builtLevel.ColliderMetadata,
             id => world.TryResolveDynamicCollider(id) ?? enemies?.TryResolveEnemyCollider(id), worldData,
-            () => world.CaptureSave(_currentMap, position, _player.Yaw, _player.Pitch, enemies?.GetDefeatedIds()));
+            () => world.CaptureSave(_currentMap, position, _player.Yaw, _player.Pitch, enemies?.GetDefeatedIds()),
+            NativeAnimationsActive: _player.ViewModel.HasAnimatedHands || (enemies?.AnimatedCount ?? 0) > 0 || world.AnimatedDoorCount > 0);
     }
 
     private void OpenBugReportPopup()
