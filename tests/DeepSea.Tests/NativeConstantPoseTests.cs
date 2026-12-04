@@ -6,7 +6,7 @@ namespace DeepSea.Tests;
 
 internal static class NativeConstantPoseTests
 {
-    private const int Data = 320, FirstAnimation = 320, SecondAnimation = 416;
+    private const int Data = 512, FirstAnimation = 320, SecondAnimation = 416;
     private const int FirstBinding = 64, SecondBinding = 88;
     private const int FirstBuffer = 528, SecondBuffer = 592, TrackMap = 512;
     private const int LocalRest = 640, LocalBuffer = 784;
@@ -15,6 +15,7 @@ internal static class NativeConstantPoseTests
     {
         CheckCameraClip(check);
         CheckLocalClips(check);
+        CheckRagdoll(check);
         byte[] bytes = Packfile();
         var library = RootMotionLibrary.ReadFromHkxBytes(bytes, "Fixture");
         var expected = new Vector3(0.3f, 1, 1.2f);
@@ -133,13 +134,39 @@ internal static class NativeConstantPoseTests
             !loaded.TryReadClip("Zulu", out _) && loaded.TryReadClip("Alpha", out _);
     }
 
-    private static byte[] Packfile(bool camera = false, bool eightFrames = false, bool local = false)
+    private static void CheckRagdoll(Action<string, bool, string?> check)
+    {
+        var package = Wave5HavokRootMotionTests.LoadSyntheticWrapper(Packfile(ragdoll: true));
+        var rig = HavokRootMotionReader.ReadRagdollWrapper(package, 1);
+        var tipRest = new Vector3(0, 0, 0.6f);
+        check("native_ragdoll_decodes_body_scale_mass_contact_properties_and_parent_joint",
+            rig is { Bodies.Count: 2, Joints.Count: 1, AnimationRig.Bones.Count: 2 } &&
+            rig.Bodies[1] is { Name: "Tip", ParentIndex: 0, MassKg: 8f, Friction: 0.6f, Restitution: 0.1f,
+                LinearDamping: 0.25f, AngularDamping: 0.75f } &&
+            Vector3.Distance(rig.Bodies[1].RestFrame.PositionMeters, tipRest) < 1e-5f &&
+            Vector3.Distance(rig.Bodies[1].BoneRestFrame.PositionMeters, tipRest) < 1e-5f &&
+            Vector3.Distance(rig.Bodies[1].CapsuleEndMeters, new(0, 0.2f, 0)) < 1e-5f &&
+            MathF.Abs(rig.Bodies[1].RadiusMeters - 0.1f) < 1e-5f &&
+            rig.Joints[0] is { BodyA: 0, BodyB: 1 } &&
+            Vector3.Distance(rig.Joints[0].FrameA.PositionMeters, tipRest) < 1e-5f, null);
+
+        var duplicate = Wave5HavokRootMotionTests.LoadSyntheticWrapper(Packfile(ragdoll: true, duplicateRagdollBody: true));
+        check("native_ragdoll_rejects_duplicate_body_fixup_in_valid_wrapper",
+            RootMotionLibrary.ReadFromPackage(duplicate).TryGetSkeleton("UAPW_Fixture", out _) &&
+            HavokRootMotionReader.ReadRagdollWrapper(duplicate, 1) is null, null);
+    }
+
+    private static byte[] Packfile(bool camera = false, bool eightFrames = false, bool local = false,
+        bool ragdoll = false, bool duplicateRagdollBody = false)
     {
         const int classes = 160, entries = 32;
         const int skeleton = 112, parents = 144, bonePointers = 152;
         const int firstName = 296, secondName = 304;
         int boneNames = local ? 164 : 160, bindTransforms = local ? LocalRest : 192;
         int rootName = local ? 184 : 172, tipName = local ? 192 : 180, localStart = local ? 896 : 640;
+        const int instance = 640, bodies = 680, constraints = 688, ragdollSkeleton = 704;
+        const int forward = 736, reverse = 800, mappings = 864, rootBody = 992, tipBody = 1376;
+        const int capsule = 1760, joint = 1808, jointData = 1840;
         List<(int Field, int Target)> pointers =
         [
             (16, entries), (entries, firstName), (entries + 8, FirstBinding),
@@ -149,14 +176,29 @@ internal static class NativeConstantPoseTests
             (FirstBinding, FirstAnimation), (FirstBinding + 4, TrackMap), (FirstAnimation + 84, local ? LocalBuffer : FirstBuffer),
             (SecondBinding, SecondAnimation), (SecondBinding + 4, TrackMap), (SecondAnimation + 84, SecondBuffer)
         ];
-        (int Object, int Class)[] types = [(0, 5), (skeleton, 37), (FirstBinding, 69), (SecondBinding, 69),
+        List<(int Object, int Class)> types = [(0, 5), (skeleton, 37), (FirstBinding, 69), (SecondBinding, 69),
             (SecondAnimation, 101), (FirstAnimation, 101)];
         if (local)
         {
             pointers.Add((bonePointers + 8, boneNames + 8));
             pointers.Add((boneNames + 8, 200));
         }
-        int virtualStart = localStart + pointers.Count * 8, end = virtualStart + types.Length * 12;
+        if (ragdoll)
+        {
+            localStart = 2160;
+            pointers.AddRange([
+                (instance + 8, bodies), (instance + 20, constraints), (instance + 32, ragdollSkeleton),
+                (bodies, rootBody), (bodies + 4, duplicateRagdollBody ? rootBody : tipBody), (constraints, joint),
+                (ragdollSkeleton + 4, parents), (ragdollSkeleton + 12, bonePointers), (ragdollSkeleton + 20, bindTransforms),
+                (forward + 8, skeleton), (forward + 12, ragdollSkeleton), (forward + 16, mappings),
+                (reverse + 8, ragdollSkeleton), (reverse + 12, skeleton), (reverse + 16, mappings),
+                (rootBody + 28, capsule), (tipBody + 28, capsule),
+                (joint + 12, jointData), (joint + 20, rootBody), (joint + 24, tipBody)]);
+            types.AddRange([
+                (instance, 136), (ragdollSkeleton, 37), (forward, 168), (reverse, 168),
+                (rootBody, 200), (tipBody, 200), (capsule, 232), (joint, 264), (jointData, 296)]);
+        }
+        int virtualStart = localStart + pointers.Count * 8, end = virtualStart + types.Count * 12;
         byte[] bytes = new byte[Data + end];
         using var buffer = new MemoryStream(bytes);
         using var w = new BinaryWriter(buffer);
@@ -170,9 +212,18 @@ internal static class NativeConstantPoseTests
         WriteText(classes + 37, "hkSkeleton");
         WriteText(classes + 69, "hkAnimationBinding");
         WriteText(classes + 101, "hkWaveletSkeletalAnimation");
+        if (ragdoll)
+        {
+            WriteText(classes + 136, "hkRagdollInstance");
+            WriteText(classes + 168, "hkSkeletonMapper");
+            WriteText(classes + 200, "hkRigidBody");
+            WriteText(classes + 232, "hkCapsuleShape");
+            WriteText(classes + 264, "hkConstraintInstance");
+            WriteText(classes + 296, "hkRagdollConstraintData");
+        }
         for (int i = 0; i < pointers.Count; i++)
             WriteInts(Data + localStart + i * 8, pointers[i].Field, pointers[i].Target);
-        for (int i = 0; i < types.Length; i++)
+        for (int i = 0; i < types.Count; i++)
             WriteInts(Data + virtualStart + i * 12, types[i].Object, 0, types[i].Class);
         WriteInts(Data + 20, 2);
         WriteInts(Data + skeleton + 8, 2, 0, 2, 0, 2);
@@ -239,7 +290,30 @@ internal static class NativeConstantPoseTests
             WriteInts(Data + SecondAnimation + 32, 2, 2, 0, 0, 8, 8, 8, 0, 8, 8, 1, 12, 0, 0, 12);
             WriteInts(Data + SecondBuffer, 0x002a002a, 0x002a, 0);
         }
+        if (ragdoll)
+        {
+            WriteInts(Data + instance + 12, 2, 2);
+            WriteInts(Data + instance + 24, 1, 1);
+            WriteInts(Data + ragdollSkeleton + 8, 2, 0, 2, 0, 2);
+            WriteInts(Data + forward + 20, 2, 2);
+            WriteInts(Data + reverse + 20, 2, 2);
+            WriteInts(Data + mappings + 64, 0x00010001);
+            WriteFloats(Data + mappings + 16, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0);
+            WriteFloats(Data + mappings + 80, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0);
+            WriteFloats(Data + capsule + 12, 0.2f, 0, 0, -0.4f, 0.2f, 0, 0, 0.4f, 0.2f);
+            WriteFloats(Data + tipBody + 96, 0.6f, 0.1f);
+            WriteFloats(Data + tipBody + 348, 0.25f, 0.75f);
+            WriteFloats(Data + rootBody + 380, 0.25f);
+            WriteFloats(Data + tipBody + 380, 0.125f);
+            Frame(rootBody + 176, 0);
+            Frame(tipBody + 176, 1.2f);
+            Frame(jointData + 32, 1.2f);
+            Frame(jointData + 96, 0);
+        }
         return bytes;
+
+        void Frame(int offset, float y) =>
+            WriteFloats(Data + offset, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, y, 0, 0);
 
         void Pose(int binding, int animation, int payload, int masks, int maskOffset, int staticOffset, int staticEnd, int size)
         {

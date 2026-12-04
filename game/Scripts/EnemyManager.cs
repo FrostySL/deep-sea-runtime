@@ -22,6 +22,10 @@ public sealed class EnemyManager
         public Node3D Root { get; }
         public Node3D ModelPivot { get; }
         public AnimationPlayer? AnimPlayer { get; set; }
+        public Skeleton3D? AnimationSkeleton { get; set; }
+        public GltfRigLoader.RigInstance? Rig { get; init; }
+        public MeshInstance3D? NativeMesh { get; init; }
+        public int NativeMeshRef { get; init; }
         public bool HasSkeletalAnimations => AnimPlayer is not null;
         public int VariantSeed { get; }
         public StaticBody3D HitBody { get; }
@@ -40,6 +44,11 @@ public sealed class EnemyManager
         public PawnPhysicsChangeRequest? PawnPhysics { get; set; }
         public bool PhysicsDisabled => PawnPhysics?.PhysicsDisabled == true;
         public bool DeathClipPlayed { get; set; }
+        public AiRagdollBinding? RagdollBinding { get; set; }
+        public EnemyRagdoll? Corpse { get; set; }
+        public Vector3 LivingVelocity { get; set; }
+        public bool RagdollPending { get; set; }
+        public Vector3 SearchPosition => Corpse?.SearchPosition ?? Root.GlobalPosition;
         public SecurityCameraBot? CameraBot { get; set; }
         public int? SecurityCameraRef { get; set; }
         public string? SecurityTargetId { get; set; }
@@ -214,7 +223,10 @@ public sealed class EnemyManager
 
         int variantSeed = ResolveVariantSeed(archetype, meshPackageName, spawnSeed);
         AnimationPlayer? animPlayer = null;
+        Skeleton3D? animationSkeleton = null;
         OmniLight3D? visorLight = null;
+        GltfRigLoader.RigInstance? visualRig = null;
+        MeshInstance3D? nativeMesh = null;
         var idleClip = cameraBot is null ? _rigLoader.Catalog.TryResolveEnemyVariantClip(archetype, EnemyAnimIntent.Idle, variantSeed) : null;
         if (idleClip is not null && _rigLoader.InstantiateForClip(idleClip, level, matFactory) is { } rig)
         {
@@ -224,7 +236,9 @@ public sealed class EnemyManager
             // SDK-flipped BioShock GLBs face local +X, whereas EnemyVisual.Root faces Godot -Z (rotate +90° around +Y).
             rig.Root.Rotation = new Vector3(0f, MathF.PI * 0.5f, 0f);
             pivot.AddChild(rig.Root);
+            visualRig = rig;
             animPlayer = rig.Player;
+            animationSkeleton = rig.Skeleton;
             GltfRigLoader.PlayClip(animPlayer, idleClip.Name, loop: true, blendSeconds: 0f);
             height = Math.Clamp(rig.MaxY - rig.MinY, 1.0f, 2.4f);
 
@@ -271,6 +285,7 @@ public sealed class EnemyManager
                 Scale = new Vector3(scale, scale, scale)
             };
             pivot.AddChild(mi);
+            nativeMesh = mi;
             if (cameraBot is not null && SecurityBotSkeletons?.TryGetSkeleton(cameraBot.MeshName, out var skeleton) == true)
                 AddSecurityBotLamps(mi, cameraBot, skeleton);
             height = Math.Clamp((skelData.MaxY - skelData.MinY) * scale, 1.0f, 2.4f);
@@ -318,7 +333,13 @@ public sealed class EnemyManager
 
         _enemiesRoot.AddChild(root);
         var vis = new EnemyVisual(unit, actorExportRef, actorName, label, pawnClassName, attachTag, isScriptedActor,
-            root, pivot, animPlayer, variantSeed, hitBody, hitCol, shockLight, visorLight, hpLabel);
+            root, pivot, animPlayer, variantSeed, hitBody, hitCol, shockLight, visorLight, hpLabel)
+        {
+            Rig = visualRig,
+            AnimationSkeleton = animationSkeleton,
+            NativeMesh = nativeMesh,
+            NativeMeshRef = skeletalMeshRef
+        };
         unit.MovementGoalReached += (_, goalName) => MovementGoalReached?.Invoke(vis.Label, goalName);
         _enemies.Add(vis);
         _allHitRids.Add(hitBody.GetRid());
@@ -350,6 +371,7 @@ public sealed class EnemyManager
         enemy.SecurityCameraRef = req.SecurityCameraRef;
         enemy.SecurityTargetId = req.SecurityTargetId;
         enemy.DynamicSpawnId = req.SpawnId;
+        enemy.RagdollBinding = _level.SpawnedAiRagdolls.GetValueOrDefault(req.AiTypeName);
     }
 
     public IEnumerable<Node3D> SecurityCameraTargets() => _enemies
@@ -583,6 +605,7 @@ public sealed class EnemyManager
         newRig.Root.Rotation = new Vector3(0f, MathF.PI * 0.5f, 0f);
         target.ModelPivot.AddChild(newRig.Root);
         target.AnimPlayer = newRig.Player;
+        target.AnimationSkeleton = newRig.Skeleton;
     }
 
     public void OnSequenceStarted(ActiveSequenceActor seq)
@@ -698,7 +721,14 @@ public sealed class EnemyManager
             var u = e.Unit;
             if (u.IsDead)
             {
-                if (e.HasSkeletalAnimations)
+                if (e.RagdollPending)
+                    TryStartCorpse(e);
+                if (e.Corpse is { } corpse)
+                {
+                    corpse.ApplyPose();
+                    e.HpLabel.GlobalPosition = corpse.SearchPosition + Vector3.Up * 0.22f;
+                }
+                else if (e.HasSkeletalAnimations)
                 {
                     if (!e.DeathClipPlayed)
                     {
@@ -714,7 +744,7 @@ public sealed class EnemyManager
                 }
                 e.ShockLight.LightEnergy = 0f;
                 if (e.VisorLight is not null) e.VisorLight.LightEnergy = 0f;
-                e.HpLabel.Visible = !u.LootCollected && playerPos.DistanceTo(e.Root.Position) < 6f;
+                e.HpLabel.Visible = !u.LootCollected && playerPos.DistanceTo(e.SearchPosition) < 6f;
                 if (e.HpLabel.Visible)
                 {
                     e.HpLabel.Text = "[E] Search Body";
@@ -803,6 +833,11 @@ public sealed class EnemyManager
 
             e.Root.Position = nextPos;
             e.Root.Rotation = new Vector3(0f, step.NewYawRadians, 0f);
+            if (e.RagdollBinding is not null && dt > 0f)
+            {
+                var displacement = nextPos - prevPos;
+                e.LivingVelocity = new Vector3(displacement.X, 0f, displacement.Z) / dt;
+            }
             bool moved = prevPos.DistanceSquaredTo(nextPos) > 0.0001f;
 
             if (e.AttackAnimTimer > 0f) e.AttackAnimTimer = MathF.Max(0f, e.AttackAnimTimer - dt);
@@ -866,6 +901,38 @@ public sealed class EnemyManager
         }
     }
 
+    private void TryStartCorpse(EnemyVisual enemy)
+    {
+        enemy.RagdollPending = false;
+        if (enemy.RagdollBinding is not { Rig: { } rig } binding) return;
+
+        float easeOut = binding.DeadRagdollMotorsEaseOutTime.GetValueOrDefault();
+        var oldModel = enemy.ModelPivot.GetChildren().OfType<Node3D>().ToArray();
+        var nativeTransform = new Transform3D(new Basis(Vector3.Up, MathF.PI * 0.5f), Vector3.Zero);
+        if (enemy.AnimationSkeleton is { } skeleton)
+        {
+            if (oldModel.FirstOrDefault() is { } model) nativeTransform.Origin = model.Position;
+            enemy.Corpse = EnemyRagdoll.TryStart(enemy.Root, skeleton, rig, enemy.ModelPivot.GlobalTransform * nativeTransform,
+                enemy.LivingVelocity, easeOut);
+        }
+        if (enemy.Corpse is null && binding.Mesh is { } mesh &&
+            NativeRagdollSkin.TryCreate(rig.AnimationRig, mesh, _level, _matFactory) is { } skin)
+        {
+            nativeTransform.Origin = new Vector3(0f, -mesh.MinY, 0f);
+            skin.Root.Transform = nativeTransform;
+            enemy.ModelPivot.AddChild(skin.Root);
+            enemy.Corpse = EnemyRagdoll.TryStart(enemy.Root, skin.Skeleton, rig, skin.Root.GlobalTransform,
+                enemy.LivingVelocity, easeOut);
+            if (enemy.Corpse is null) skin.Root.QueueFree();
+            else foreach (var old in oldModel) old.Hide();
+        }
+        if (enemy.Corpse is null) return;
+
+        enemy.DeathClipPlayed = true;
+        enemy.ActiveRootMotion = null;
+        if (enemy.AnimPlayer is { } animation) animation.Active = false;
+    }
+
     public bool TryHitEnemy(Rid hitRid, Vector3 hitPos, float baseDamage, bool isShock, bool isWrench)
     {
         EnemyVisual? target = _byHitRid.TryGetValue(hitRid, out var exact) ? exact : null;
@@ -889,6 +956,7 @@ public sealed class EnemyManager
         if (killed)
         {
             target.HitCollider.Disabled = true;
+            target.RagdollPending = target.RagdollBinding is not null;
             if (target.Unit.Archetype == EnemyArchetype.Splicer)
                 _audio.PlaySplicerVoice("death");
             else
@@ -915,9 +983,9 @@ public sealed class EnemyManager
     {
         var body = _enemies
             .Where(e => e.Unit.IsDead && !e.Unit.LootCollected &&
-                        camPos.DistanceTo(e.Root.GlobalPosition) < 3.2f &&
-                        camForward.Dot((e.Root.GlobalPosition - camPos).Normalized()) > 0.55f)
-            .OrderBy(e => camPos.DistanceTo(e.Root.GlobalPosition))
+                        camPos.DistanceTo(e.SearchPosition) < 3.2f &&
+                        camForward.Dot((e.SearchPosition - camPos).Normalized()) > 0.55f)
+            .OrderBy(e => camPos.DistanceTo(e.SearchPosition))
             .FirstOrDefault();
         if (body is null) return false;
 
@@ -972,7 +1040,9 @@ public sealed class EnemyManager
                 vis.Unit.ForceDead();
                 vis.HitCollider.Disabled = true;
                 vis.DeathClipPlayed = true;
-                if (!vis.HasSkeletalAnimations)
+                vis.RagdollPending = vis.Corpse is null && vis.RagdollBinding?.Rig is not null;
+                vis.LivingVelocity = Vector3.Zero;
+                if (!vis.HasSkeletalAnimations && !vis.RagdollPending)
                     vis.ModelPivot.RotationDegrees = new Vector3(88f, 0f, 0f);
                 vis.HpLabel.Visible = false;
             }
