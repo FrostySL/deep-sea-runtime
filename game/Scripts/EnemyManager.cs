@@ -771,17 +771,23 @@ public sealed class EnemyManager
             }
 
             var prevPos = e.Root.Position;
+            bool followTerrain = u.Archetype == EnemyArchetype.Splicer && !u.HasScriptedMoveGoal;
             var step = u.Step(dt, pNum, visible, _navGraph);
             var nextPos = ToGodot(step.NewPosition);
 
             if (u.Archetype != EnemyArchetype.SecurityBot && !e.PhysicsDisabled)
             {
                 e.GroundTimer -= dt;
-                if (!e.Grounded || e.GroundTimer <= 0f)
+                bool steering = followTerrain && !nextPos.IsEqualApprox(prevPos);
+                if (steering || !e.Grounded || e.GroundTimer <= 0f)
                 {
+                    // Waypoint and player heights steer the AI. Use the last support height
+                    // when looking for the tread under an ordinary locomotion step.
+                    var probe = nextPos;
+                    if (steering && e.Grounded) probe.Y = prevPos.Y;
                     var fq = PhysicsRayQueryParameters3D.Create(
-                        nextPos + new Vector3(0f, 1.05f, 0f),
-                        nextPos + new Vector3(0f, -3.6f, 0f), ScriptedPropSurfaces.GameRayMask);
+                        probe + new Vector3(0f, 1.05f, 0f),
+                        probe + new Vector3(0f, -3.6f, 0f), ScriptedPropSurfaces.GameRayMask);
                     fq.Exclude = _allHitRids;
                     var fhit = spaceState.IntersectRay(fq);
                     if (fhit.Count > 0 && fhit.TryGetValue("position", out var fpos))
