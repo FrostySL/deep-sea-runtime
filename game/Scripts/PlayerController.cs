@@ -20,6 +20,7 @@ public partial class PlayerController : CharacterBody3D
     public float Pitch => _pitch;
     public bool IsMoving { get; private set; }
     public Rid? LastFloorRid { get; private set; }
+    internal Vector3 CollisionCenter => _collider.GlobalPosition;
     public event Action? FootstepTriggered;
     public event Action<Rid>? MoverBumped;
 

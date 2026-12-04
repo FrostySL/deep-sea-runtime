@@ -505,7 +505,8 @@ public partial class DeepSeaApp : Node3D
                     float dtStep = MathF.Min(step, rem);
                     rem -= dtStep;
                     _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
-                        _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor());
+                        _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
+                        _player.Noclip ? null : _player.CollisionCenter);
                     _player.AdvanceCameraEffects(dtStep);
                     FlushDueInjectedEvents();
                     _worldRuntime.AdvanceActiveAnimations(dtStep);
@@ -1052,7 +1053,8 @@ public partial class DeepSeaApp : Node3D
             world.CaptureNearbyInteractables(position, radius),
             enemies?.CaptureNearbyEnemies(position, radius) ?? Array.Empty<NearbyEnemyInfo>());
         var worldData = new BugReportWorldSnapshotData(world.ActiveSoundZone, world.ActiveRadioLogSummary,
-            world.GetInsideTriggerLabels(position), world.FiredScriptActions, world.ScriptRuntime.TimeSeconds, nearby,
+            world.GetInsideTriggerLabels(position, _player.Noclip ? null : _player.CollisionCenter),
+            world.FiredScriptActions, world.ScriptRuntime.TimeSeconds, nearby,
             world.DiagnosticsBuffer.CaptureSnapshot(), cutscene.CaptureHudSnapshot(),
             cutscene.ActiveSequenceActors.Select(sequence => $"{sequence.ActorLabel}: {sequence.ClipName}").ToArray(),
             cutscene.ActiveHandAttachment?.AttachmentClassName);
@@ -1217,7 +1219,8 @@ public partial class DeepSeaApp : Node3D
         _playerState.Step(dt);
         _handProfile.Advance(dt);
         _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
-            _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor());
+            _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
+            _player.Noclip ? null : _player.CollisionCenter);
         _player.AdvanceCameraEffects(dt);
         FlushDueInjectedEvents();
         _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState);
