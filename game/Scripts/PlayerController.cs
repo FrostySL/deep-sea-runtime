@@ -31,11 +31,13 @@ public partial class PlayerController : CharacterBody3D
     private float _stepAccum;
     private Vector3 _shakeOffset;
     private float _shakeRoll;
+    private float _stepEyeOffset;
     private bool _hasScriptedMove;
     private Vector3 _scriptedWorldHorizontalDir;
     private bool _scriptedJump;
     private bool _scriptedCrouch;
     private const float MouseSensitivity = 0.0022f;
+    private const float StepEyeRiseMetersPerSecond = 3.2f;
 
     public override void _Ready()
     {
@@ -71,6 +73,7 @@ public partial class PlayerController : CharacterBody3D
     public void Teleport(Vector3 position, float yawRadians, float pitchRadians = 0f)
     {
         ClearCameraEffects();
+        _stepEyeOffset = 0f;
         GlobalPosition = position;
         Velocity = Vector3.Zero;
         LastFloorRid = null;
@@ -137,7 +140,7 @@ public partial class PlayerController : CharacterBody3D
         if (_cameraUsesPawnCenter)
             eye = _collider.Position.Y;
         Camera.Transform = new Transform3D(Basis.FromEuler(new(_pitch, 0f, _shakeRoll)) * _cameraRotation,
-            Vector3.Up * eye + _shakeOffset + _cameraTranslation);
+            Vector3.Up * (eye + _stepEyeOffset) + _shakeOffset + _cameraTranslation);
     }
 
     public override void _PhysicsProcess(double delta)
@@ -145,6 +148,7 @@ public partial class PlayerController : CharacterBody3D
         float dt = (float)delta;
         if (InputLocked || _cutscenePhysicsDisabled)
         {
+            SetStepEyeOffset(0f);
             IsMoving = false;
             ViewModel.UpdateRig(dt, false);
             return;
@@ -154,6 +158,7 @@ public partial class PlayerController : CharacterBody3D
         // and let ApplyMoverCarry move Jack cleanly with the vehicle, while blocking WASD/gravity.
         if (MovementDisabled && !Noclip)
         {
+            SetStepEyeOffset(0f);
             Velocity = Vector3.Zero;
             IsMoving = false;
             ViewModel.UpdateRig(dt, false);
@@ -169,6 +174,7 @@ public partial class PlayerController : CharacterBody3D
 
         if (Noclip)
         {
+            SetStepEyeOffset(0f);
             _collider.Disabled = true;
             float speed = Input.IsKeyPressed(Key.Shift) ? 24f : 8.5f;
             Vector3 forward = -Camera.GlobalBasis.Z;
@@ -216,8 +222,20 @@ public partial class PlayerController : CharacterBody3D
         Velocity = vel;
         MoveAndSlide();
 
+        float slideY = GlobalPosition.Y;
         if (wasOnFloor && !wantJump && wishDir.LengthSquared() > 1e-4f)
             TryStepUp(prevPos, wishDir, moveSpeed, dt);
+
+        if (wantJump)
+            SetStepEyeOffset(0f);
+        else if (GlobalPosition.Y > slideY || _stepEyeOffset < 0f)
+        {
+            // Carry the eye height across the lift and the following contact correction.
+            // The capsule still takes its full step at the normal collision cadence.
+            float offset = Math.Clamp(_stepEyeOffset + prevPos.Y - GlobalPosition.Y,
+                -Profile.MaxStepHeightMeters, 0f);
+            SetStepEyeOffset(Mathf.MoveToward(offset, 0f, StepEyeRiseMetersPerSecond * dt));
+        }
 
         LastFloorRid = null;
         int colCount = GetSlideCollisionCount();
@@ -317,6 +335,14 @@ public partial class PlayerController : CharacterBody3D
         float h = _crouching ? Profile.CrouchHeightMeters : Profile.StandingHeightMeters;
         _capsule.Height = h;
         _collider.Position = new Vector3(0, h * 0.5f, 0);
-        Camera.Position = new Vector3(0, _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters, 0);
+        float eye = _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters;
+        Camera.Position = new Vector3(0, eye + _stepEyeOffset, 0);
+    }
+
+    private void SetStepEyeOffset(float offset)
+    {
+        if (offset == _stepEyeOffset) return;
+        Camera.Position += Vector3.Up * (offset - _stepEyeOffset);
+        _stepEyeOffset = offset;
     }
 }

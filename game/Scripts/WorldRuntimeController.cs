@@ -317,8 +317,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var movers = ScriptableMoverReader.Read(level.Package, classDefaults);
         MoverController = new MoverControllerCore(movers);
         BuildMovers(movers);
-        _propDynamics = new ScriptedPropDynamics(level, actorNodes, player,
-            new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _moversByRef.ContainsKey));
+        var propSurfaces = new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _moversByRef.ContainsKey);
+        // Build the detached surfaces during load. Their collision layers become active
+        // when the first scripted force requests them.
+        if (level.PropForces.Count > 0 && level.PhysicalProps.Count > 0)
+            propSurfaces.Prepare();
+        _propDynamics = new ScriptedPropDynamics(level, actorNodes, player, propSurfaces);
 
         ScriptRuntime = LevelScriptRuntime.FromPackage(level.Package, this, level.MapName, classDefaults);
         _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;

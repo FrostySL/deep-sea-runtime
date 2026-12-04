@@ -12,17 +12,13 @@ internal sealed class ScriptedPropSurfaces(BsmLevelData level, Dictionary<int, L
     internal const uint WorldLayer = 1u << 3;
     internal const uint GameRayMask = ~WorldLayer;
     private readonly Dictionary<CollisionShape3D, uint> _owners = [];
+    private readonly List<StaticBody3D> _movingSurfaces = [];
     private StaticBody3D? _world;
+    private bool _active;
 
-    public void Initialize()
+    public void Prepare()
     {
         if (_world is not null) return;
-        // Operated doors and attached setpieces retain their existing moving or switchable shapes.
-        foreach (var body in runtimeRoot.FindChildren("*", "StaticBody3D", owned: false).OfType<StaticBody3D>())
-        {
-            body.CollisionLayer |= WorldLayer;
-            body.CollisionMask |= PropLayer;
-        }
         var blocking = level.PlacementMetadata.Where(a => a.EffectiveProperties.Properties.GetBool("bBlockHavok"))
             .Select(a => a.Actor.Index).ToHashSet();
         var frontFaces = new Dictionary<int, ConcavePolygonShape3D>();
@@ -36,8 +32,7 @@ internal sealed class ScriptedPropSurfaces(BsmLevelData level, Dictionary<int, L
                 nodes.OfType<StaticBody3D>().FirstOrDefault() is not { } body) continue;
             if (isMover(actorRef) || !string.IsNullOrEmpty(instance.AttachTag) || level.PhysicalProps.ContainsKey(actorRef))
             {
-                body.CollisionLayer |= WorldLayer;
-                body.CollisionMask |= PropLayer;
+                _movingSurfaces.Add(body);
                 continue;
             }
             if (body.GetChildren().OfType<CollisionShape3D>().FirstOrDefault() is not { } source ||
@@ -47,15 +42,39 @@ internal sealed class ScriptedPropSurfaces(BsmLevelData level, Dictionary<int, L
             uint owner = world.CreateShapeOwner(body);
             world.ShapeOwnerAddShape(owner, shape);
             world.ShapeOwnerSetTransform(owner, toLocal * source.GlobalTransform);
-            world.ShapeOwnerSetDisabled(owner, source.Disabled);
             _owners.Add(source, owner);
         }
-        runtimeRoot.AddChild(world);
         _world = world;
+        runtimeRoot.TreeExiting += FreeDetachedWorld;
+    }
+
+    public void Initialize()
+    {
+        if (_active) return;
+        Prepare();
+        // Operated doors and attached setpieces retain their live moving or switchable shapes.
+        foreach (var body in runtimeRoot.FindChildren("*", "StaticBody3D", owned: false).OfType<StaticBody3D>()
+                     .Concat(_movingSurfaces))
+        {
+            body.CollisionLayer |= WorldLayer;
+            body.CollisionMask |= PropLayer;
+        }
+        var world = _world!;
+        foreach (var (source, owner) in _owners)
+            if (source.Disabled) world.ShapeOwnerSetDisabled(owner, true);
+        runtimeRoot.AddChild(world);
+        _active = true;
+        runtimeRoot.TreeExiting -= FreeDetachedWorld;
+    }
+
+    private void FreeDetachedWorld()
+    {
+        _world!.Free();
+        _world = null;
     }
 
     public void SetDisabled(CollisionShape3D source, bool disabled)
     {
-        if (_owners.TryGetValue(source, out uint owner)) _world!.ShapeOwnerSetDisabled(owner, disabled);
+        if (_active && _owners.TryGetValue(source, out uint owner)) _world!.ShapeOwnerSetDisabled(owner, disabled);
     }
 }
