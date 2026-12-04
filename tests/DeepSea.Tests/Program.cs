@@ -214,6 +214,7 @@ internal static class Program
         Wave4ChoreographyCoreTests.RunUnit(Check);
         Wave4TimelineTests.RunUnit(Check);
         Wave5HavokRootMotionTests.RunUnit(Check);
+        NativeAnimationDecoderTests.RunUnit(Check);
         SkeletalMeshSkinTests.RunUnit(Check);
         Wave9PropImpulseTests.RunUnit(Check);
         Wave5AliveSpawnsTests.RunUnit(Check);
@@ -244,6 +245,7 @@ internal static class Program
             Wave4ChoreographyCoreTests.RunGameData(data.OriginalRoot, Check);
             Wave4TimelineTests.RunGameData(data.OriginalRoot, Check);
             Wave5HavokRootMotionTests.RunGameData(data.OriginalRoot, Check);
+            NativeAnimationDecoderTests.RunGameData(data.OriginalRoot, Check);
             Wave5AliveSpawnsTests.RunGameData(data.OriginalRoot, data.RemasteredRoot, Check);
             Wave5ActorStateTests.RunGameData(data.OriginalRoot, Check);
             Wave5EncounterTimelineTests.RunGameData(data.OriginalRoot, Check);

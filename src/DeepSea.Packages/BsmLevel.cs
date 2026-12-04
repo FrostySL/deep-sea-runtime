@@ -38,6 +38,7 @@ public sealed record PlacedSkeletalInstance(
     /// <summary>The export owner and reference, including for meshes outside the level package.</summary>
     public PackageObjectReference? MeshReference { get; init; }
     public IReadOnlyList<PackageObjectReference> MaterialReferences { get; init; } = [];
+    public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? Tag { get; init; }
     public string? AttachTag { get; init; }
     public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
@@ -140,6 +141,8 @@ public sealed record LevelDoor(
     bool IsShockable = false)
 {
     public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
+    public PackageObjectReference? MeshReference { get; init; }
+    public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? OpenAnimationName { get; init; }
     public string? CloseAnimationName { get; init; }
 }
@@ -211,12 +214,23 @@ public sealed record LevelEnemySpawn(
     int SkeletalMeshRef)
 {
     public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
+    public PackageObjectReference? MeshReference { get; init; }
+    public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? MeshPackageName { get; init; }
     public bool IsScriptedActor { get; init; }
     public bool InitiallyHidden { get; init; }
     public string? AttachTag { get; init; }
     public string? Tag { get; init; }
 }
+
+/// <summary>Authored visual mesh, skins and attachments for a pawn class spawned dynamically by scripting.</summary>
+public sealed record SpawnedAiVisualBinding(
+    string AiTypeName,
+    int SkeletalMeshRef,
+    PackageObjectReference? MeshReference,
+    string? MeshPackageName,
+    IReadOnlyList<ActorAttachment> Attachments,
+    IReadOnlyList<int> MaterialOverrideRefs);
 
 public sealed record LevelLoadStats(
     string MapName,
@@ -263,6 +277,8 @@ public sealed record BsmLevelData(
     public IReadOnlyDictionary<int, SecurityCameraBot> SecurityCameraBots { get; init; } = new Dictionary<int, SecurityCameraBot>();
     public IReadOnlyDictionary<string, AiRagdollBinding> SpawnedAiRagdolls { get; init; } =
         new Dictionary<string, AiRagdollBinding>(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyDictionary<string, SpawnedAiVisualBinding> SpawnedAiVisuals { get; init; } =
+        new Dictionary<string, SpawnedAiVisualBinding>(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyDictionary<int, PropImpulseBox> PropForces { get; init; } = new Dictionary<int, PropImpulseBox>();
     public IReadOnlyDictionary<int, PropBodyMaterial> PhysicalProps { get; init; } = new Dictionary<int, PropBodyMaterial>();
     public IReadOnlyList<LevelDestructible> Destructibles { get; init; } = [];
@@ -996,6 +1012,7 @@ public static class BsmLevelLoader
         var spawnedAiRagdolls = AiRagdollBinding.Read(pkg, scriptGraph, defaults,
             pawn => archetypes[pawn].Select(archetype => new PackageObjectReference(pkg, archetype.Properties.GetObjectRef("Mesh"))),
             source => skeletalMeshes.GetValueOrDefault(LoadSkeletalMesh(source)));
+        var spawnedAiVisuals = ReadSpawnedAiVisuals();
         for (int i = 0; i < enemySpawns.Count; i++)
         {
             var spawn = enemySpawns[i];
@@ -1025,6 +1042,7 @@ public static class BsmLevelLoader
             {
                 MeshReference = mesh,
                 MaterialReferences = info.SkeletalMaterialReferences,
+                MaterialOverrideRefs = LoadSkinMaterials(effective),
                 AttachTag = attachTag,
                 Tag = tag,
                 Attachments = LoadAttachments(effective),
@@ -1075,11 +1093,11 @@ public static class BsmLevelLoader
         IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>> handNotifies =
             new Dictionary<string, IReadOnlyList<AnimationEffectNotify>>(StringComparer.OrdinalIgnoreCase);
         var handEffectMaterials = new Dictionary<PackageObjectReference, int>();
-        if ((hasDischargeSpec || scriptGraph.Nodes.Any(node => node.ClassName == "ActionPlayScriptedHandAnimation")) &&
-            NativeFirstPersonRig.ResolvePlayerHands(pkg, defaults, out var handsClass) is { } hands)
+        if (NativeFirstPersonRig.ResolvePlayerHands(pkg, defaults, out var handsClass) is { } hands)
         {
             nativePlayerHands = NativeFirstPersonRig.TryRead(hands, LoadSkinMaterials(handsClass), LoadMeshMaterial);
-            if (nativePlayerHands is not null && hands.Package.GetExport(hands.Index) is { } handMesh)
+            if (nativePlayerHands is not null && hands.Package.GetExport(hands.Index) is { } handMesh &&
+                (hasDischargeSpec || scriptGraph.Nodes.Any(node => node.ClassName == "ActionPlayScriptedHandAnimation")))
             {
                 handEffects = EffectsCatalogReader.Read(pkg, defaults);
                 string skeleton = hands.Package.GetFullName(handMesh.Outer);
@@ -1197,6 +1215,7 @@ public static class BsmLevelLoader
             PlacementMetadata = placement,
             SecurityCameraBots = cameraBots,
             SpawnedAiRagdolls = spawnedAiRagdolls,
+            SpawnedAiVisuals = spawnedAiVisuals,
             PropForces = propForces,
             PhysicalProps = physicalProps,
             Destructibles = destructibles,
@@ -1223,6 +1242,8 @@ public static class BsmLevelLoader
                 InitiallyLocked = info.IsLocked,
                 StaticMeshRef = LoadStaticMesh(info.StaticMesh),
                 SkeletalMeshRef = LoadSkeletalMesh(info.SkeletalMesh),
+                MeshReference = info.SkeletalMesh,
+                MaterialOverrideRefs = LoadSkinMaterials(metadata),
                 BasisX = info.BasisX,
                 BasisY = info.BasisY,
                 BasisZ = info.BasisZ,
@@ -1298,9 +1319,62 @@ public static class BsmLevelLoader
             return spawn with
             {
                 SkeletalMeshRef = meshRef,
+                MeshReference = mesh,
+                MaterialOverrideRefs = LoadSkinMaterials(metadata),
                 MeshPackageName = meshPackage,
                 Attachments = attachments
             };
+        }
+
+        Dictionary<string, SpawnedAiVisualBinding> ReadSpawnedAiVisuals()
+        {
+            var bindings = new Dictionary<string, SpawnedAiVisualBinding>(StringComparer.OrdinalIgnoreCase);
+            var pawnRefs = scriptGraph.Nodes
+                .Where(node => node.ClassName.Equals("ActionSpawnAI", StringComparison.OrdinalIgnoreCase))
+                .Select(node => node.Properties.GetValueOrDefault("AITypeToSpawn")).OfType<int>().Distinct();
+            foreach (int pawnRef in pawnRefs)
+            {
+                if (defaults.ResolveExport(new(pkg, pawnRef), pkg) is not { } pawn ||
+                    pawn.Package.GetExport(pawn.Index) is not { ClassIndex: 0 }) continue;
+
+                var pawnMetadata = defaults.ResolveClass(pawn.Package, pawn.Index);
+                EnemyArchetype? chosenArchetype = null;
+                var mesh = defaults.ResolveExport(pawnMetadata.SkeletalMesh, pkg);
+                int meshRef = LoadSkeletalMesh(mesh);
+                if (meshRef == 0)
+                {
+                    foreach (var candidate in archetypes[pawn])
+                    {
+                        var candidateMesh = defaults.ResolveExport(new(pkg, candidate.Properties.GetObjectRef("Mesh")), pkg);
+                        int candidateRef = LoadSkeletalMesh(candidateMesh);
+                        if (candidateRef == 0) continue;
+                        mesh = candidateMesh;
+                        meshRef = candidateRef;
+                        chosenArchetype = candidate;
+                        break;
+                    }
+                }
+                if (meshRef == 0 || mesh is not { } resolvedMesh) continue;
+
+                string? meshPackage = null;
+                if (skeletalMeshes.TryGetValue(meshRef, out var body))
+                {
+                    string fullName = body.Sections.Select(section => materials.GetValueOrDefault(section.MaterialRef))
+                        .FirstOrDefault(material => material?.ShaderKind == MaterialShaderKind.Facing)?.FullName ??
+                        resolvedMesh.Package.GetFullName(resolvedMesh.Index);
+                    int separator = fullName.IndexOf('.');
+                    meshPackage = separator > 0 ? fullName[..separator] : resolvedMesh.Package.PackageName;
+                }
+
+                var attachments = LoadAttachments(pawnMetadata);
+                if (chosenArchetype is not null)
+                    attachments = attachments.Concat(LoadArchetypeAttachments(chosenArchetype.Properties)).Distinct().ToArray();
+
+                string aiTypeName = pkg.GetFullName(pawnRef);
+                bindings.TryAdd(aiTypeName, new SpawnedAiVisualBinding(
+                    aiTypeName, meshRef, resolvedMesh, meshPackage, attachments, LoadSkinMaterials(pawnMetadata)));
+            }
+            return bindings;
         }
 
         IEnumerable<PackageObjectReference> ReadSpawnClasses(ActorPropertyMetadata metadata)

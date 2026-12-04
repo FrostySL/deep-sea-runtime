@@ -1,10 +1,21 @@
+using System.Collections.Concurrent;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace DeepSea.Packages;
 
 public sealed record SecurityBotSocket(string Bone, Vector3 Origin, Vector3 AxisX, Vector3 AxisY, Vector3 AxisZ)
 {
-    internal static IReadOnlyDictionary<string, SecurityBotSocket> Read(UnrealPackage package, int meshRef)
+    private static readonly ConditionalWeakTable<UnrealPackage, ConcurrentDictionary<int, IReadOnlyDictionary<string, SecurityBotSocket>>>
+        SocketCache = new();
+
+    public static IReadOnlyDictionary<string, SecurityBotSocket> Read(UnrealPackage package, int meshRef)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        return SocketCache.GetOrCreateValue(package).GetOrAdd(meshRef, id => ReadUncached(package, id));
+    }
+
+    private static IReadOnlyDictionary<string, SecurityBotSocket> ReadUncached(UnrealPackage package, int meshRef)
     {
         var sockets = new Dictionary<string, SecurityBotSocket>(StringComparer.OrdinalIgnoreCase);
         if (package.GetExport(meshRef) is not { } mesh || package.GetClassName(mesh) != "SkeletalMesh") return sockets;

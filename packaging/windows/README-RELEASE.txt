@@ -7,10 +7,10 @@ Content\Maps if needed, then choose Play.
 Keep the files from the ZIP together. You need a Direct3D 12-capable GPU
 and driver. Godot and the .NET runtime are included.
 
-The original installation supplies the maps, sound and textures. A separate
-BioShock Remastered installation can supply optional high-resolution textures.
-Both installations are read-only. This preview covers part of the campaign.
-Hands and some enemies use procedural motion when animation clips are absent.
+The original installation supplies the maps, animations, sound and textures.
+A separate BioShock Remastered installation can supply optional high-resolution
+textures. Both installations are read-only. This preview covers part of the
+campaign.
 
 To open Welcome directly with original textures, open Command Prompt in the
 extracted folder. Enter your original installation folder at the prompt.
