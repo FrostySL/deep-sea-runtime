@@ -29,7 +29,7 @@ public sealed class ClassDefaultsReader
     private static readonly HashSet<string> Fields = new(StringComparer.OrdinalIgnoreCase)
     {
         "StaticMesh", "Mesh", "Skins", "DrawScale", "DrawScale3D", "PrePivot", "bHidden",
-        "bCollideActors", "bBlockActors", "bBlockPlayers", "bLocked", "CollisionRadius", "CollisionHeight",
+        "bCollideActors", "bBlockActors", "bBlockPlayers", "bLocked", "CollisionRadius", "CollisionHeight", "Physics",
         "bBlockHavok", "HavokDataClass", "Mass", "Material", "SolidsFraction", "Density",
         "Friction", "Restitution", "LinearDamping", "AngularDamping",
         "ForceShape", "ForceType", "ForceFilter", "ShapeOffset", "IsEnabled",
