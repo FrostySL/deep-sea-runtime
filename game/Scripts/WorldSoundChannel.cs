@@ -16,6 +16,8 @@ internal sealed class WorldSoundChannel
 
     private long _reservedId;
     private EffectPlaybackStart? _clock;
+    private Action? _cancelStart;
+    private double _sceneDelay;
 
     public WorldSoundChannel(Node owner, string name, Action? finished = null)
     {
@@ -41,18 +43,31 @@ internal sealed class WorldSoundChannel
     }
 
     public Action<AudioStream> Prepare(float volumeDb, SoundEffectRequest? request = null,
-        Func<Vector3?>? locateSource = null, EffectPlaybackStart? start = null, Action? onStarted = null)
+        Func<Vector3?>? locateSource = null, EffectPlaybackStart? start = null, Action<AudioStream>? onStarted = null,
+        double delaySeconds = 0)
     {
         if (start is not null && request is not null)
         {
+            _cancelStart?.Invoke();
+            _cancelStart = null;
             long reservation = ++_generation;
             _reservedId = request.RequestId;
-            return stream => start.AddLayer(() =>
+            return stream =>
             {
                 if (_generation != reservation) return;
-                Prepare(volumeDb, request, locateSource, onStarted: onStarted)(stream);
-                if (!request.Looping) _clock = start;
-            });
+                if (delaySeconds > 0) _clock = start;
+                _cancelStart = start.AddLayer(() =>
+                {
+                    if (_generation != reservation) return;
+                    _cancelStart = null;
+                    Prepare(volumeDb, request, locateSource, onStarted: onStarted)(stream);
+                    if (!request.Looping)
+                    {
+                        _clock = start;
+                        _sceneDelay = delaySeconds;
+                    }
+                }, delaySeconds);
+            };
         }
         Stop();
         _request = request;
@@ -84,16 +99,21 @@ internal sealed class WorldSoundChannel
                 _flat.Stream = stream;
                 _flat.Play();
             }
-            onStarted?.Invoke();
+            onStarted?.Invoke(stream);
         };
     }
 
-    public void UpdateScenePlayback(double delta)
+    public void UpdateScenePlayback(double delta, bool useMixerClock)
     {
         if (_clock is null) return;
         bool paused = _positioned ? _spatial.StreamPaused : _flat.StreamPaused;
-        double position = _positioned ? _spatial.GetPlaybackPosition() : _flat.GetPlaybackPosition();
-        if (position > 0) position += AudioServer.GetTimeSinceLastMix();
+        double position = 0;
+        // Movie Maker advances the recorded mix by the fixed frame step even when encoding stalls.
+        if (useMixerClock)
+        {
+            position = _positioned ? _spatial.GetPlaybackPosition() : _flat.GetPlaybackPosition();
+            if (position > 0) position += AudioServer.GetTimeSinceLastMix() + _sceneDelay;
+        }
         bool hold = _clock.ShouldHold(Engine.GetProcessFrames(), delta, position);
         if (hold == paused) return;
         if (_positioned) _spatial.StreamPaused = hold;
@@ -120,6 +140,9 @@ internal sealed class WorldSoundChannel
         {
             _generation++;
             _reservedId = 0;
+            _cancelStart?.Invoke();
+            _cancelStart = null;
+            _sceneDelay = 0;
         }
         if (!active) return false;
         _clock = null;
@@ -131,5 +154,12 @@ internal sealed class WorldSoundChannel
         _spatial.Stop();
         _spatial.Stream = null;
         return true;
+    }
+
+    public void Release()
+    {
+        Stop();
+        _flat.QueueFree();
+        _spatial.QueueFree();
     }
 }
