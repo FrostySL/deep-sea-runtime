@@ -38,6 +38,7 @@ public sealed class ClassDefaultsReader
         "Local", "InnerRadius", "OuterRadius",
         "Attachments", "AnimatedMeshAttachments", "MeshName", "AttachSocket", "TargetAttachmentBone",
         "OpenAnimationName", "CloseAnimationName", "BlockedAnimationName", "BrokenAnimationName",
+        "StartingPose", "bPlayOnStartup",
         "InitialAITypes", "GlobalAITypes", "RepopulationAITypes", "OverriddenAIArchetypeNames",
         "bShouldGoRagdollOnDeath", "DeadRagdollMotorsEaseOutTime",
         "CameraType", "SecurityBotClass", "AirSpeed", "DesiredRangeWhileAttacking", "DesiredHeightWhileAttacking",

@@ -25,17 +25,29 @@ internal sealed class NativeSetpieceAnimation
     }
 
     public static NativeSetpieceAnimation? TryCreate(PackageObjectReference source, string requestedClip,
-        BsmLevelData level, GodotMaterialFactory materials)
+        BsmLevelData level, GodotMaterialFactory materials, SkeletalMeshData? levelMesh = null)
     {
         if (HavokRootMotionReader.ReadLocalRig(source.Package, source.Index, resolveRagdollPair: true) is not { } rig ||
             !rig.TryReadClip(requestedClip, out var clip) ||
-            SkeletalMeshReader.TryRead(source.Package, source.Index, rig.Bones.Count) is not { } mesh ||
-            NativeRagdollSkin.TryCreate(rig, mesh, level, materials) is not { } skin)
+            SkeletalMeshReader.TryRead(source.Package, source.Index, rig.Bones.Count) is not { } mesh)
             return null;
-
+        // The level mesh resolves material references from external packages into this level's material table.
+        if (levelMesh is not null) mesh = levelMesh with { Skin = mesh.Skin };
+        if (NativeRagdollSkin.TryCreate(rig, mesh, level, materials) is not { } skin) return null;
         var result = new NativeSetpieceAnimation(rig, skin);
         result.AddClip(requestedClip, clip);
         return result;
+    }
+
+    public bool TryAttachToBone(string boneName, Node3D child, Transform3D offset)
+    {
+        int index = _rig.FindBone(boneName);
+        if (index < 0) return false;
+        var attachment = new BoneAttachment3D { BoneName = _rig.Bones[index].Name };
+        child.Transform = offset;
+        attachment.AddChild(child);
+        _skeleton.AddChild(attachment);
+        return true;
     }
 
     public bool TryAddClip(string name)

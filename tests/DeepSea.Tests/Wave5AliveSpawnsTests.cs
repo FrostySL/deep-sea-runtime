@@ -60,6 +60,9 @@ internal static class Wave5AliveSpawnsTests
                     binding.LocationOffsetMeters == Vector3.Zero && binding.RotationOffset == default), null);
             check("wave5_alive_responses_are_selected_by_event_instead_of_tag",
                 bindings.Count == 2 && bindings.All(binding => binding.SpecName != "FixtureNonAliveSpec"), null);
+            check("alive_spawn_inherits_parked_clip_and_respects_play_on_startup",
+                bindings.Single(binding => binding.EffectClassName == "FixtureSpawn").StartingPoseAnimation == "FixtureParked" &&
+                bindings.Single(binding => binding.EffectClassName == "FixtureCollision").StartingPoseAnimation is null, null);
             var camera = catalog.TryGetVisuals("FixturePan").Single();
             check("camera_effect_resolves_inherited_clip_and_loop",
                 camera.CameraAnimation is { ClipName: "FixtureSweep", Loop: true, Category: "FixtureView",
@@ -92,6 +95,7 @@ internal static class Wave5AliveSpawnsTests
         {
             NameTag(writer, "Label", "FixtureInherited");
             ReferenceTag(writer, "Mesh", rig);
+            StartingPose(writer);
         }));
         int source = Add("FixtureSource", 0, ClassDefaults(baseClass, _ => { }), baseClass);
         int spawn = Add("FixtureSpawn", 0, ClassDefaults(baseClass,
@@ -100,6 +104,9 @@ internal static class Wave5AliveSpawnsTests
         {
             NameTag(writer, "Label", "FixtureCollisionLabel");
             ReferenceTag(writer, "StaticMesh", collision);
+            StartingPose(writer);
+            Name(writer, "bPlayOnStartup");
+            writer.Write((byte)(0x80 | (byte)PropertyKind.Bool));
         }));
 
         int[] actors =
@@ -307,11 +314,19 @@ internal static class Wave5AliveSpawnsTests
         void ReferenceTag(BinaryWriter writer, string field, int value) =>
             VariableTag(writer, field, PropertyKind.Object, body => Compact(body, value));
 
-        void VariableTag(BinaryWriter writer, string field, PropertyKind kind, Action<BinaryWriter> body)
+        void StartingPose(BinaryWriter writer) =>
+            VariableTag(writer, "StartingPose", PropertyKind.Struct, body =>
+            {
+                NameTag(body, "AnimationName", "FixtureParked");
+                Name(body, "None");
+            }, "PoseData");
+
+        void VariableTag(BinaryWriter writer, string field, PropertyKind kind, Action<BinaryWriter> body, string? structName = null)
         {
             byte[] bytes = Payload(body);
             Name(writer, field);
             writer.Write((byte)(0x50 | (byte)kind));
+            if (structName is not null) Name(writer, structName);
             writer.Write(checked((byte)bytes.Length));
             writer.Write(bytes);
         }
@@ -450,6 +465,10 @@ internal static class Wave5AliveSpawnsTests
                 AttachmentBone: "Bone01", RotationOffset.Yaw: 32768, AttachToSource: true, StaticMeshRef: > 0 } &&
             level.StaticMeshes.ContainsKey(collision.StaticMeshRef), collision?.ToString());
 
+        check("welcome_native_door_skin_and_collision_share_the_animated_hinge",
+            door is { StartingPoseAnimation: "WelBatDoor_Anim", SkeletalMeshReference: { } source } &&
+            collision?.AttachmentBone is { } socket && CheckDoorHinge(source, door.StartingPoseAnimation, socket), null);
+
         check("wave5_real_welcome_alive_attachments_keep_native_zero_location_offsets",
             new[] { door, radio, wires, wires2, collision }.All(binding => binding is { LocationOffsetMeters: var offset } &&
                 offset == default), null);
@@ -478,5 +497,35 @@ internal static class Wave5AliveSpawnsTests
 
         static bool IsClass(string qualified, string name) =>
             qualified.AsSpan(qualified.LastIndexOf('.') + 1).Equals(name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool CheckDoorHinge(PackageObjectReference source, string clipName, string socket)
+    {
+        var rig = HavokRootMotionReader.ReadLocalRig(source.Package, source.Index);
+        if (rig is not { Bones.Count: 1 } ||
+            rig.FindBone(socket) != 0 || !rig.TryReadClip(clipName, out var clip) ||
+            clip.FrameCount != 114 || MathF.Abs(clip.DurationSeconds - 113f / 30f) > 0.001f)
+            return false;
+
+        var mesh = SkeletalMeshReader.TryRead(source.Package, source.Index, rig.Bones.Count);
+        if (mesh?.Skin is not { } skin || mesh.Positions.Length == 0) return false;
+        for (int vertex = 0; vertex < mesh.Positions.Length; vertex++)
+        {
+            int influence = vertex * SkeletalMeshSkinData.InfluencesPerVertex;
+            if (skin.BoneIndices[influence] != 0 || skin.Weights[influence] != 1f) return false;
+        }
+
+        // Compare a leaf axis at the parked, opening and final poses, independent of quaternion sign.
+        var pose = new HavokLocalPose[1];
+        Vector3 AxisAt(float time)
+        {
+            clip.Sample(time, pose);
+            return Vector3.Transform(Vector3.UnitX, pose[0].Rotation);
+        }
+        var closed = AxisAt(0);
+        var opening = AxisAt(1.9f);
+        var open = AxisAt(clip.DurationSeconds);
+        return Vector3.Distance(closed, -Vector3.UnitX) < 0.001f &&
+            opening.X < -0.8f && opening.Z > 0.45f && open.X > 0.15f && open.Z > 0.95f;
     }
 }
