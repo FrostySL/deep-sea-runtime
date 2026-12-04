@@ -502,8 +502,8 @@ public partial class WeaponViewModel : Node3D
         {
             Mesh = mesh,
             Scale = new Vector3(scale, scale, scale),
-            Position = isWrench ? new Vector3(0.0f, -0.08f, -0.02f) : new Vector3(0.02f, 0.04f, 0f),
-            RotationDegrees = isWrench ? new Vector3(0f, 0f, 90f) : new Vector3(0f, 180f, 0f),
+            Position = isWrench ? new Vector3(-0.058f, -0.072f, 0.014f) : new Vector3(0.045f, 0.025f, -0.008f),
+            RotationDegrees = isWrench ? new Vector3(0f, 12f, 90f) : new Vector3(0f, 180f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
         if (!hasTex)
