@@ -57,7 +57,9 @@ Run these commands from the repository root. Bootstrap downloads the pinned Godo
 ./scripts/test.ps1 -Mode UnitOnly -Configuration Release
 ```
 
-The runtime discovers Steam installations automatically. To select an installation explicitly, set its variable in the same PowerShell session. Point the original root at the folder containing `Content/Maps`.
+Starting the player without game arguments opens the launcher. It looks for the original BioShock (2007) PC game on Steam. You can also choose the folder containing `Content/Maps`. **Play Welcome** becomes available when the required files pass the checks. The launcher remembers your folders and texture choice in `user://launcher.cfg`.
+
+The command-line tools also discover Steam installations automatically. To select an installation explicitly, set its variable in the same PowerShell session.
 
 | Variable | Purpose |
 | --- | --- |

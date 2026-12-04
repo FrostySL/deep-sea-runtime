@@ -1,0 +1,114 @@
+using System.Text;
+using DeepSea.Packages;
+
+namespace DeepSea.Tests;
+
+internal static class InstallPreflightTests
+{
+    public static void Run(Action<string, bool, string?> check)
+    {
+        string fixture = Directory.CreateTempSubdirectory("deepsea-install-").FullName;
+        try
+        {
+            string original = Path.Combine(fixture, "Retail");
+            string remastered = Path.Combine(fixture, "Overlay");
+            check("launcher_missing_original_blocks_play", InstallPreflight.CheckOriginal(original) is not null, null);
+            WriteBulk(remastered, "ContentBaked/pc/BulkContent");
+            check("launcher_remastered_only_identified", InstallPreflight.CheckOriginal(remastered)?.Contains("BioShock Remastered") == true, null);
+            check("launcher_remastered_texture_source_accepted", InstallPreflight.CheckRemastered(remastered) is null, null);
+
+            string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+            string mapsDir = Directory.CreateDirectory(Path.Combine(original, "Content/Maps")).FullName;
+            foreach (string map in maps) WriteMapHeader(Path.Combine(mapsDir, map));
+            WriteBulk(original, "Content/BulkContent");
+            const string config = "Content/ConfigINI.IBF";
+            using (var writer = new BinaryWriter(File.Create(Path.Combine(original, config))))
+            {
+                foreach (string name in new[] { "Weapons.ini", "Plasmids.ini" })
+                {
+                    WriteName(writer, name);
+                    writer.Write(1);
+                    writer.Write((byte)'\n');
+                }
+            }
+            const string audio = "Content/Sounds_Windows/streams_1_audio.fsb";
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(original, audio))!);
+            using (var writer = new BinaryWriter(File.Create(Path.Combine(original, audio))))
+            {
+                writer.Write("FSB3"u8);
+                writer.Write(1);
+                writer.Write(64);
+                writer.Write(1);
+                writer.Write(new byte[8 + 64 + 1]);
+            }
+            string? error = InstallPreflight.CheckOriginal(original);
+            check("launcher_complete_original_accepted", error is null, error);
+            check("launcher_original_cannot_supply_overlay", InstallPreflight.CheckRemastered(original) is not null, null);
+            string[] required = [.. maps.Select(map => $"Content/Maps/{map}"), "Content/BulkContent/Catalog.bdc",
+                "Content/BulkContent/test.blk", config, audio];
+            foreach (string relative in required)
+            {
+                string path = Path.Combine(original, relative);
+                File.Move(path, path + ".bak");
+                error = InstallPreflight.CheckOriginal(original);
+                check($"launcher_names_missing_{Path.GetFileName(relative)}", error?.Contains(relative) == true, error);
+                File.WriteAllBytes(path, []);
+                error = InstallPreflight.CheckOriginal(original);
+                check($"launcher_rejects_empty_{Path.GetFileName(relative)}", error?.Contains(relative) == true, error);
+                File.Move(path + ".bak", path, overwrite: true);
+            }
+            string bulkPath = Path.Combine(original, "Content/BulkContent/test.blk");
+            File.WriteAllBytes(bulkPath, [1, 2]);
+            error = InstallPreflight.CheckOriginal(original);
+            check("launcher_rejects_nonempty_truncated_blk", error?.Contains("Content/BulkContent/test.blk") == true, error);
+            string mapPath = Path.Combine(mapsDir, maps[0]);
+            using (var stream = File.OpenWrite(mapPath)) stream.SetLength(64);
+            error = InstallPreflight.CheckOriginal(original);
+            check("launcher_rejects_map_truncated_after_header", error?.Contains(maps[0]) == true, error);
+        }
+        finally
+        {
+            Directory.Delete(fixture, recursive: true);
+        }
+    }
+
+    private static void WriteMapHeader(string path)
+    {
+        using var writer = new BinaryWriter(File.Create(path));
+        writer.Write(UnrealPackage.Magic);
+        writer.Write((ushort)141);
+        writer.Write((ushort)56);
+        writer.Write(0u); // Uncompressed.
+        writer.Write(1); writer.Write(64); // Names.
+        writer.Write(1); writer.Write(112); // Exports.
+        writer.Write(1); writer.Write(88); // Imports.
+        writer.Write(new byte[16]); // GUID.
+        writer.Write(1); // Generation count.
+        writer.Write(new byte[8]); // Generation table.
+        writer.BaseStream.SetLength(160);
+    }
+
+    private static void WriteBulk(string root, string relative)
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(root, relative)).FullName;
+        File.WriteAllBytes(Path.Combine(directory, "test.blk"), [1, 2, 3]);
+        using var writer = new BinaryWriter(File.Create(Path.Combine(directory, "Catalog.bdc")));
+        writer.Write(new byte[13]);
+        writer.Write((byte)1);
+        writer.Write(0d);
+        WriteName(writer, "test.blk");
+        writer.Write((byte)1);
+        WriteName(writer, "FixtureTexture");
+        WriteName(writer, "FixturePackage");
+        writer.Write(0u); // Flags.
+        writer.Write(2u); // Offset.
+        writer.Write(1u);
+        writer.Write(new byte[8]);
+    }
+
+    private static void WriteName(BinaryWriter writer, string value)
+    {
+        writer.Write((byte)(value.Length + 1));
+        writer.Write(Encoding.Unicode.GetBytes(value + "\0"));
+    }
+}
