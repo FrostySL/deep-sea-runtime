@@ -19,6 +19,7 @@ public sealed record VisualEffectBinding(string Tag, string SpecName, string? Ef
     VisualEffectKind Kind, string? AttachmentBone, bool AttachToSource)
 {
     public CameraAnimationBinding? CameraAnimation { get; init; }
+    public FacingEmissionEffectBinding? FacingEmission { get; init; }
 }
 
 public sealed record CameraAnimationBinding(string ClipName, bool Loop, bool ApplyRotationToPlayer)
@@ -194,7 +195,11 @@ public static partial class EffectsCatalogReader
                                     if (!cameraSettings.TryGetValue(effect.Reference, out var camera))
                                         cameraSettings[effect.Reference] = camera = ReadCameraAnimation(package, defaults, effect.Reference);
                                     Add(visuals, tag, new VisualEffectBinding(tag, specification.Name, effect.Name,
-                                        kind, specification.AttachmentBone, specification.AttachToSource) { CameraAnimation = camera });
+                                        kind, specification.AttachmentBone, specification.AttachToSource)
+                                    {
+                                        CameraAnimation = camera,
+                                        FacingEmission = ReadFacingEmission(package, defaults, specification, effect.Reference)
+                                    });
                                     AddVisualFeedback(mods, tag, specification.Name, effect.Name);
                                     if (handSource)
                                     {

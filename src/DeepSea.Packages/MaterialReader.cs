@@ -31,6 +31,7 @@ public sealed record ResolvedMaterial(
     int SourceWidth,
     int SourceHeight)
 {
+    public bool HasFacingColorEmission { get; init; }
     public int RimTextureRef { get; init; }
     public float RimBrightness { get; init; }
     public float DistortionStrength { get; init; }
@@ -268,9 +269,13 @@ public static class MaterialReader
             float opacity = 1f;
             bool twoSided = props.GetBool("TwoSided", false) || props.GetBool("bTwoSided", false);
 
+            // A facing mask can emit an independently animated color without a texture.
+            bool maskedColorEmission = isFacing && emissiveRef == 0 && emTex == 0 && emMaskRef > 0;
             if (isFacing)
             {
-                emissiveColor = props.GetColor("FacingEmissiveColor") ?? emissiveColor;
+                emissiveColor = props.GetColor("FacingEmissiveColor") ?? (maskedColorEmission
+                    ? props.GetColor("EmissiveColor") ?? new UnrealColor(0, 0, 0, 255)
+                    : emissiveColor);
                 emissiveBrightness = duplicateFacingEmission ? 0f :
                     props.GetFloat("FacingEmissiveBrightness", emissiveBrightness);
                 specBrightness = props.GetFloat("FacingSpecularBrightness", specBrightness);
@@ -308,6 +313,7 @@ public static class MaterialReader
                 emTex, emMaskRef, emMaskCh, opTex, opCh, diffuseColor, emissiveColor, emissiveBrightness,
                 specBrightness, glossiness, opacity, sw, sh)
             {
+                HasFacingColorEmission = maskedColorEmission,
                 RimTextureRef = rimTex,
                 RimBrightness = rimBrightness,
                 DistortionStrength = distortionStrength

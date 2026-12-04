@@ -83,6 +83,7 @@ public sealed class EnemyManager
     private readonly Func<string, RootMotionTrack?>? _tryGetRootMotionTrack;
     private readonly Node3D _enemiesRoot;
     private readonly List<EnemyVisual> _enemies = new();
+    private readonly FacingEmissionEffectRenderer _facingEmission = new();
     private readonly Godot.Collections.Array<Rid> _allHitRids = new();
     private readonly Dictionary<Rid, EnemyVisual> _byHitRid = new();
     private readonly Dictionary<string, EnemyVisual> _byId = new(StringComparer.OrdinalIgnoreCase);
@@ -688,8 +689,48 @@ public sealed class EnemyManager
         });
     }
 
+    public void OnFacingEmissionStarted(ActiveVisualEffect effect)
+    {
+        if (effect.FacingEmission is null) return;
+        var target = _enemies.FirstOrDefault(e => effect.ActorRef != 0 && e.ActorExportRef == effect.ActorRef)
+            ?? _enemies.FirstOrDefault(e => !string.IsNullOrWhiteSpace(effect.ActorLabel) &&
+                (e.Label.Equals(effect.ActorLabel, StringComparison.OrdinalIgnoreCase) ||
+                 e.ActorName.Equals(effect.ActorLabel, StringComparison.OrdinalIgnoreCase)));
+        if (target is null) return;
+
+        _facingEmission.Start(effect, target.ModelPivot,
+            light => MountFacingLight(effect, target, light), target.VisorLight);
+    }
+
+    private Node3D? MountFacingLight(ActiveVisualEffect effect, EnemyVisual target, Node3D light)
+    {
+        if (effect.AttachmentBone is not { Length: > 0 } socketName) return null;
+        if (target.Rig is { } rig)
+        {
+            GltfRigLoader.AttachNodeToSocket(rig, socketName, light, System.Numerics.Vector3.Zero, default,
+                out var attachmentRoot);
+            return attachmentRoot;
+        }
+        if (target.NativeMesh is not { } nativeMesh || SecurityBotSkeletons is not { } skeletons) return null;
+
+        var mesh = _level.PlacementMetadata.FirstOrDefault(actor => actor.Actor.Index == target.ActorExportRef)
+            ?.SkeletalMesh ?? new PackageObjectReference(_level.Package, target.NativeMeshRef);
+        if (mesh.Index < 0 && _level.Package.GetExport(target.NativeMeshRef) is not null)
+            mesh = new(_level.Package, target.NativeMeshRef);
+        if (!SkeletalMeshReader.TryGetRestSocketPosition(mesh, skeletons, socketName, out var position)) return null;
+
+        light.Position = nativeMesh.Transform * ToGodot(position);
+        target.ModelPivot.AddChild(light);
+        return light;
+    }
+
+    public void OnFacingEmissionStopped(ActiveVisualEffect effect) => _facingEmission.Stop(effect);
+
+    public void ClearFacingEffects() => _facingEmission.Clear();
+
     public void Update(float dt, Vector3 playerPos, bool playerNoclip, PhysicsDirectSpaceState3D spaceState)
     {
+        _facingEmission.Update(dt);
         var pNum = new System.Numerics.Vector3(playerPos.X, playerPos.Y, playerPos.Z);
         float time = (float)Time.GetTicksMsec() * 0.001f;
 

@@ -127,8 +127,19 @@ public sealed class GltfRigLoader
         Node3D childNode,
         System.Numerics.Vector3 locationOffsetMeters,
         UnrealRotator rotationOffset,
+        string? nodeName = null) =>
+        AttachNodeToSocket(rig, socketName, childNode, locationOffsetMeters, rotationOffset, out _, nodeName);
+
+    internal static Node3D? AttachNodeToSocket(
+        RigInstance rig,
+        string socketName,
+        Node3D childNode,
+        System.Numerics.Vector3 locationOffsetMeters,
+        UnrealRotator rotationOffset,
+        out Node3D? attachmentRoot,
         string? nodeName = null)
     {
+        attachmentRoot = null;
         if (rig.Skeleton is null || string.IsNullOrWhiteSpace(socketName)) return null;
 
         float invScale = rig.AppliedScale > 1e-4f ? 1f / rig.AppliedScale : 1f;
@@ -163,6 +174,7 @@ public sealed class GltfRigLoader
         {
             holder.Transform = new Transform3D(sdkSocketBasis, Vector3.Zero) * new Transform3D(rotBasis, offset);
             socketNode.AddChild(holder);
+            attachmentRoot = holder;
             return holder;
         }
 
@@ -171,7 +183,8 @@ public sealed class GltfRigLoader
         // cancel that 180° Y flip so meter-space BioShock attachments align with the world actor!
         var boneBasis = rig.AppliedSdkFlip ? sdkSocketBasis : scaleBasis;
         holder.Transform = new Transform3D(boneBasis, Vector3.Zero) * new Transform3D(rotBasis, offset);
-        if (!AttachToBone(rig.Skeleton, candidates, holder))
+        attachmentRoot = CreateBoneAttachment(rig.Skeleton, candidates, holder);
+        if (attachmentRoot is null)
         {
             holder.RemoveChild(childNode);
             holder.QueueFree();
@@ -192,9 +205,12 @@ public sealed class GltfRigLoader
         return null;
     }
 
-    public static bool AttachToBone(Skeleton3D? skeleton, string[] preferredBones, Node3D child)
+    public static bool AttachToBone(Skeleton3D? skeleton, string[] preferredBones, Node3D child) =>
+        CreateBoneAttachment(skeleton, preferredBones, child) is not null;
+
+    private static BoneAttachment3D? CreateBoneAttachment(Skeleton3D? skeleton, string[] preferredBones, Node3D child)
     {
-        if (skeleton is null) return false;
+        if (skeleton is null) return null;
         int boneIdx = -1;
         foreach (string wanted in preferredBones)
         {
@@ -225,7 +241,7 @@ public sealed class GltfRigLoader
                 if (boneIdx >= 0) break;
             }
         }
-        if (boneIdx < 0) return false;
+        if (boneIdx < 0) return null;
 
         var attach = new BoneAttachment3D
         {
@@ -234,7 +250,7 @@ public sealed class GltfRigLoader
         };
         attach.AddChild(child);
         skeleton.AddChild(attach);
-        return true;
+        return attach;
     }
 
     public string? ResolveInitialAnimation(RigInstance rig, string meshHint, string? firstScriptedClip)

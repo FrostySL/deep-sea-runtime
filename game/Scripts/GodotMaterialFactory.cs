@@ -24,6 +24,8 @@ public sealed class GodotMaterialFactory
     private readonly Shader _waterShader;
     private readonly Shader _beamShader;
     private readonly Shader _refractionShader;
+    internal const string FacingColorEmissionMeta = "facing_color_emission";
+    private ImageTexture? _emissionWhite;
 
     public int DirectVramDxtCount { get; private set; }
     public int CpuFallbackTextureCount { get; private set; }
@@ -296,9 +298,10 @@ public sealed class GodotMaterialFactory
         }
 
         // Exact masked emission: never light up entire pillars/frames when EmissiveMask selects only a tiny sconce!
-        if (m.EmissionTextureRef > 0 && m.EmissiveBrightness > 0.01f)
+        bool maskedColorEmission = m.HasFacingColorEmission && m.EmissiveMaskRef > 0;
+        if ((m.EmissionTextureRef > 0 || maskedColorEmission) && m.EmissiveBrightness > 0.01f)
         {
-            var emTex = GetTexture(m.EmissionTextureRef, level);
+            var emTex = maskedColorEmission ? GetEmissionWhite() : GetTexture(m.EmissionTextureRef, level);
             var emMask = m.EmissiveMaskRef > 0 ? GetTexture(m.EmissiveMaskRef, level) : null;
             bool maskMissing = m.EmissiveMaskRef > 0 && emMask is null;
 
@@ -307,7 +310,9 @@ public sealed class GodotMaterialFactory
                 mat.SetShaderParameter("has_emissive", true);
                 mat.SetShaderParameter("emissive_tex", emTex);
                 mat.SetShaderParameter("emissive_color", new Color(m.EmissiveColor.Rf, m.EmissiveColor.Gf, m.EmissiveColor.Bf, 1f));
-                mat.SetShaderParameter("emissive_energy", Math.Clamp(m.EmissiveBrightness * 0.45f, 0.22f, 3.0f));
+                mat.SetShaderParameter("emissive_energy", maskedColorEmission
+                    ? m.EmissiveBrightness : Math.Clamp(m.EmissiveBrightness * 0.45f, 0.22f, 3.0f));
+                if (maskedColorEmission) mat.SetMeta(FacingColorEmissionMeta, true);
                 if (emMask is not null)
                 {
                     mat.SetShaderParameter("has_emissive_mask", true);
@@ -330,6 +335,14 @@ public sealed class GodotMaterialFactory
         }
 
         return mat;
+    }
+
+    private ImageTexture GetEmissionWhite()
+    {
+        if (_emissionWhite is not null) return _emissionWhite;
+        var pixel = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+        pixel.Fill(Colors.White);
+        return _emissionWhite = ImageTexture.CreateFromImage(pixel);
     }
 
     private static bool ContainsAny(string text, params string[] tokens)
