@@ -102,7 +102,7 @@ internal static class NativeConstantPoseTests
         check("native_local_wavelet_rejects_bad_selected_clip_and_keeps_other_clip_available",
             rig is not null && !rig.TryReadClip("Unknown", out _) && RejectsClip(FirstAnimation + 80, 9) &&
             RejectsClip(LocalBuffer + 72, 1) && RejectsClip(FirstAnimation + 44, int.MaxValue) &&
-            RejectsClip(LocalBuffer, 0x05200019) && RejectsClip(FirstBinding + 12, 1) &&
+            RejectsClip(LocalBuffer, 0x05200019) && RejectsClip(FirstBinding + 12, 2) &&
             HavokRootMotionReader.ReadLocalRigFromHkxBytes(Patch(144, 0x00000000)) is null &&
             HavokRootMotionReader.ReadLocalRigFromHkxBytes(Patch(LocalRest + 32, 0)) is null &&
             HavokRootMotionReader.ReadLocalRigFromHkxBytes(Patch(TrackMap, 0x00020002)) is { } duplicate &&
