@@ -75,6 +75,7 @@ public partial class DeepSeaApp : Node3D
     private PanelContainer _telemetryPanel = null!;
     private Label _telemetryLabel = null!;
     private PanelContainer _mapPanel = null!;
+    private PauseMenu _pauseMenu = null!;
     private BugReportPopup _bugReportPopup = null!;
     private ColorRect _crosshair = null!;
     private Label _promptLabel = null!;
@@ -761,6 +762,10 @@ public partial class DeepSeaApp : Node3D
         _mapPanel.AddChild(vbox);
         _uiLayer.AddChild(_mapPanel);
 
+        _pauseMenu = new PauseMenu { Name = "PauseMenu" };
+        _pauseMenu.QuitRequested += OnWindowCloseRequested;
+        AddChild(_pauseMenu);
+
         _bugReportPopup = new BugReportPopup { Name = "BugReportPopup" };
         _bugReportPopup.CloseRequested += CloseBugReportPopup;
         AddChild(_bugReportPopup);
@@ -907,9 +912,8 @@ public partial class DeepSeaApp : Node3D
                     break;
                 case Key.Escape:
                     if (_mapPanel.Visible) ToggleMapMenu(false);
-                    else Input.MouseMode = Input.MouseMode == Input.MouseModeEnum.Captured
-                        ? Input.MouseModeEnum.Visible
-                        : Input.MouseModeEnum.Captured;
+                    else _pauseMenu.Open();
+                    GetViewport().SetInputAsHandled();
                     break;
                 case Key.F2: ToggleMapMenu(!_mapPanel.Visible); break;
                 case Key.F3:
@@ -1556,7 +1560,7 @@ public partial class DeepSeaApp : Node3D
         double displayFps = _steadyFrameCount >= 5 ? _steadyFrameCount / _steadyDeltaSum : Engine.GetFramesPerSecond();
         var p = _player.GlobalPosition;
         string driverName = RenderingServer.GetCurrentRenderingDriverName().ToUpperInvariant();
-        string mouseHint = Input.MouseMode == Input.MouseModeEnum.Captured ? "[Esc] Release Mouse" : "[Left-Click] Look";
+        string mouseHint = Input.MouseMode == Input.MouseModeEnum.Captured ? "[Esc] Pause" : "[Left-Click] Look  [Esc] Pause";
         string modeLabel = _player.Noclip ? "NOCLIP" : (_player.MovementDisabled ? "SCRIPTED ([Tab] Skip)" : _player.Profile.Name);
         string handLine;
         if (!_playerState.HasAnyWeapon && !_playerState.HasAnyPlasmid)
