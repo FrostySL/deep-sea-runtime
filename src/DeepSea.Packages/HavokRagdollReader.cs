@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace DeepSea.Packages;
 
@@ -55,21 +57,27 @@ public static partial class HavokRootMotionReader
         return rig;
     }
 
+    private static readonly ConditionalWeakTable<UnrealPackage, ConcurrentDictionary<int, HavokRagdollRig?>>
+        RagdollRigCache = new();
+
     /// <summary>Reads a Havok 4.1 ragdoll from a native animation wrapper export.</summary>
     public static HavokRagdollRig? ReadRagdollWrapper(UnrealPackage package, int animationWrapperRef)
     {
         ArgumentNullException.ThrowIfNull(package);
-        if (package.GetExport(animationWrapperRef) is not { } wrapper ||
-            package.GetClassName(wrapper) != "AnimationPackageWrapper")
-            return null;
-        try
+        return RagdollRigCache.GetOrCreateValue(package).GetOrAdd(animationWrapperRef, id =>
         {
-            return TryReadAnimationWrapper(package, wrapper, out var bytes) ? ReadRagdoll(bytes) : null;
-        }
-        catch (InvalidDataException)
-        {
-            return null;
-        }
+            if (package.GetExport(id) is not { } wrapper ||
+                package.GetClassName(wrapper) != "AnimationPackageWrapper")
+                return null;
+            try
+            {
+                return TryReadAnimationWrapper(package, wrapper, out var bytes) ? ReadRagdoll(bytes) : null;
+            }
+            catch (InvalidDataException)
+            {
+                return null;
+            }
+        });
     }
 
     private static HavokRagdollRig? ReadRagdoll(ReadOnlyMemory<byte> memory)
@@ -93,6 +101,7 @@ public static partial class HavokRootMotionReader
         HavokRagdollMapper? animationToRagdoll = null;
         HavokRagdollMapper? ragdollToAnimation = null;
         HavokLocalBone[]? animationBones = null;
+        float[] animationRawReference = [];
         Address? animationSkeleton = null;
         foreach (var (address, type) in index.Classes)
         {
@@ -106,7 +115,8 @@ public static partial class HavokRootMotionReader
             if (animationSkeleton.HasValue && animationSkeleton.Value != other)
                 return null;
             animationSkeleton = other;
-            animationBones ??= ReadLocalBones(bytes, index, other);
+            if (animationBones is null)
+                animationBones = ReadLocalBones(bytes, index, other, out animationRawReference);
             if (animationBones is null)
                 return null;
 
@@ -163,8 +173,7 @@ public static partial class HavokRootMotionReader
             joints[i] = joint;
         }
 
-        var animation = new HavokLocalRig(animationBones, name =>
-            ReadNamedLocalClip(memory.Span, index, entries, clipCount, animationBones.Length, name));
+        var animation = CreateLocalRig(memory, index, entries, clipCount, animationBones, animationRawReference);
         return new(animation, Array.AsReadOnly(bodies), Array.AsReadOnly(joints), animationToRagdoll, ragdollToAnimation);
     }
 

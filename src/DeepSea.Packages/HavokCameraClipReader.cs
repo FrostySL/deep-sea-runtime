@@ -31,14 +31,15 @@ public static partial class HavokRootMotionReader
             rig.Bones[joint].ParentIndex != 1 - joint || rig.Bones[1 - joint].ParentIndex != -1) return null;
 
         HavokCameraClip? result = null;
-        bool decoded = ReadBoundWavelet(bytes, index, binding, animation, 2, joint, (duration, count) =>
+        bool decoded = ReadBoundWavelet(bytes, index, binding, animation, 2, joint,
+            ReadOnlySpan<float>.Empty, allowAdditive: false, out _, (duration, count) =>
         {
             var samples = new HavokCameraPose[count];
             result = new(duration, Array.AsReadOnly(samples));
             return (frame, values) =>
             {
-                var parent = LocalCameraPose(values.Slice(7 * (1 - joint), 7));
-                var child = LocalCameraPose(values.Slice(7 * joint, 7));
+                var parent = LocalCameraPose(values.Slice(PoseComponents * (1 - joint), PoseComponents));
+                var child = LocalCameraPose(values.Slice(PoseComponents * joint, PoseComponents));
                 var position = parent.PositionMeters + Vector3.Transform(child.PositionMeters, parent.Rotation);
                 var rotation = Quaternion.Normalize(parent.Rotation * child.Rotation);
                 if (!IsFinite(position) || !float.IsFinite(rotation.LengthSquared())) return false;
