@@ -7,7 +7,7 @@
 
 Deep Sea Runtime is an independent, clean-room C# engine for the original BioShock (2007) PC campaign. It reads maps, scripts, textures and sound directly from your own installation and renders scenes with Godot's Forward+ renderer, physically based materials, volumetric fog and animated water.
 
-> **Work in progress:** Campaign support is under active development. `0-Lighthouse.bsm`, `1-Welcome.bsm` and `1-Medical.bsm` load and render with both original textures and the optional Remastered high-resolution texture overlay, while several gameplay systems and bindings remain early prototypes or placeholders.
+> **Work in progress:** Campaign support is under active development. The opening of `1-Welcome.bsm`—from the Bathysphere arrival through opening the first tunnel door with Electro Bolt—is playable in the [**Welcome Showcase – Windows Preview**](https://github.com/FrostySL/deep-sea-runtime/releases/tag/welcome-preview-2026-12-04) using your own BioShock (2007) PC installation and an empty animation cache. `0-Lighthouse.bsm`, `1-Welcome.bsm` and `1-Medical.bsm` load and render with both original textures and the optional Remastered high-resolution texture overlay, while several gameplay systems and controls remain early prototypes. See [Testing Guide & Known Issues (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113) to try it or help test.
 
 ![Kashmir Restaurant Art-Deco Doors and Clock rendered in Deep Sea Runtime (1-Welcome.bsm)](https://github.com/user-attachments/assets/42c780c2-1207-4ebf-b412-e0223f1e0755)
 
@@ -32,8 +32,8 @@ Deep Sea Runtime is an independent, clean-room C# engine for the original BioSho
 | Forward+ PBR, atmosphere & animated water | Implemented | Automatic UE2.5-to-PBR translation, ZoneInfo fog/atmosphere, volumetric fog and refraction water. |
 | Audio, saves & core scripting foundation | Implemented | `FSB3` / embedded audio decoding, JSON quicksave/quickload (`user://saves/`), generic VengeanceScript execution and AI pathing core. |
 | Weapon & plasmid controls, HUD & menus | Prototype / Placeholder | Temporary hand-switching (`Right-click` / `Q`), starter weapon hotkeys (`1`/`2`) and minimal HUD are drafts until original weapon/plasmid wheel, inventory and UI parity are implemented. |
-| Character & viewmodel animations | Prototype / Placeholder | The SDK-based exporter is outside this public release; without locally supplied clips, the runtime falls back to procedural motion for first-person hands and some enemies. |
-| Full campaign progression & AI parity | In progress | Opening choreography, encounters, doors, triggers and combat are actively being expanded across campaign maps. |
+| Character & viewmodel animations | In progress | Native Havok 4.1 skeletal decoding and empty-cache playback drive the Welcome preview route directly from the installed 2007 game (#76); broader campaign playback coverage remains tracked in #3. |
+| Full campaign progression & AI parity | In progress | `1-Welcome.bsm` is playable through opening the first tunnel door; campaign progress is tracked across [level milestones](https://github.com/FrostySL/deep-sea-runtime/milestones) and [testing guide #113](https://github.com/FrostySL/deep-sea-runtime/issues/113). |
 
 ## Game files and project scope
 
@@ -43,7 +43,11 @@ This is a clean-room project. Contributions must be independently written or com
 
 **Mainline targets the base game only.** Faithful movement, combat, plasmids, scripts, AI, sound and saves are in scope, as are rendering improvements that preserve campaign behavior. Immersive controls, dual-wield combat, custom modes, custom campaigns and gameplay overhauls belong in separate GPLv3 forks.
 
-The public asset cooker indexes locally supplied animation rigs and clips. The SDK-based animation exporter is outside this source release. Without locally exported clips, the runtime uses procedural motion for first-person hands and some enemies, so fewer original animations are available.
+Authored skeletal animations are decoded natively from the installed BioShock (2007) game data on the supported Welcome preview route without a pre-built clip cache (#76). The optional local asset cooker remains available for indexed GLB clips, and procedural motion still acts as a fallback where native playback is not yet covered (#3).
+
+## Try the Windows x64 preview (no dev tools needed)
+
+Download `DeepSeaRuntime-windows-x64.zip` and its `.sha256` checksum from [**Welcome Showcase – Windows Preview (`welcome-preview-2026-12-04`)**](https://github.com/FrostySL/deep-sea-runtime/releases/tag/welcome-preview-2026-12-04). Extract the archive, run `DeepSeaRuntime.exe`, select your local BioShock (2007) PC folder if needed and click **Play Welcome**. Press `Esc` to pause or quit, and press `F10` to capture diagnostics and report differences against the original game. See [Testing Guide, Known Issues & Where to Start (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113) for preview boundaries and known findings.
 
 ## Quick start on Windows x64
 
@@ -155,4 +159,4 @@ Copyright (c) 2026 FrostySL. Deep Sea Runtime's own code, scripts and documentat
 
 Forks are welcome. If you distribute a modified version, preserve the applicable notices, identify and date your changes, and meet the GPL's corresponding-source requirements when distributing binaries. If you publish your fork, we would appreciate a link back to the upstream project. [Deep Sea Runtime](https://github.com/FrostySL/deep-sea-runtime)
 
-For contributions, see the review requirements and community standards. Security, clean-room and copyright concerns have a private reporting channel. [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security and rights reports](SECURITY.md)
+For contributions, see the review requirements, open starter tasks, campaign milestones and community standards. Security, clean-room and copyright concerns have a private reporting channel. [Testing guide (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113) · [Campaign milestones](https://github.com/FrostySL/deep-sea-runtime/milestones) · [Good first issues](https://github.com/FrostySL/deep-sea-runtime/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) · [Discussions](https://github.com/FrostySL/deep-sea-runtime/discussions) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security and rights reports](SECURITY.md)
