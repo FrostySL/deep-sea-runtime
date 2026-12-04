@@ -44,7 +44,8 @@ public sealed class ClassDefaultsReader
         "FOV", "SightDistance", "DefaultPitchDegrees", "StartHackedByPlayer", "bVisionEnabled",
         "AIBaseInspectionTimerAmount", "LensDamageMultiplierBone", "HackedSearchingSpotlightColor",
         "NotHackedSearchingSpotlightColor", "HackedSearchingSpotlightBrightness", "NotHackedSearchingSpotlightBrightness",
-        "LightCone", "LightRadius", "LightBrightness", "LightColor", "ShadowProjectionMask",
+        "LightCone", "LightRadius", "LightBrightness", "LightColor", "ShadowProjectionMask", "LifeSpan",
+        "StartValue", "DurationValue", "EndValue", "ParameterName", "IntroDuration", "OutroDuration",
         "Settings", "AnimationName", "AnimationBehavior", "CategoryName", "RotationMotionType",
         "XAxisMotionType", "YAxisMotionType", "ZAxisMotionType"
     };

@@ -43,6 +43,31 @@ internal static class Wave2DoorsShadersTests
             check($"wave2_enemy_attachments_{map}", loadedEnemies == enemyAttachments.Length,
                 $"{loadedEnemies}/{enemyAttachments.Length} loaded");
 
+            if (map is "0-Lighthouse" or "1-Welcome" or "1-Medical")
+            {
+                var defaults = BsmLevelLoader.CreateClassDefaultsReader(originalRoot);
+                var catalog = EffectsCatalogReader.Read(level.Package, defaults);
+                var emission = catalog.TryGetVisuals("YellowEyes").FirstOrDefault(effect => effect.FacingEmission is not null);
+                check($"wave2_{map}_protector_facing_emission",
+                    emission is { AttachToSource: true, AttachmentBone: "eyes", FacingEmission: {
+                        ActiveColor: { R: 199, G: 204, B: 6 }, IntroSeconds: 1, OutroSeconds: 3,
+                        Light: { Color: { R: 250, G: 255, B: 47 }, Brightness: 1, RadiusMeters: 1.5f }
+                    } }, emission?.ToString());
+            }
+
+            if (map is "1-Welcome" or "1-Medical")
+            {
+                var body = level.Package.Exports.FirstOrDefault(export => Matches(export.Name, "ProtectorBouncerMESH") &&
+                    level.Package.GetClassName(export) == "SkeletalMesh");
+                var motion = HavokRootMotionReader.ReadFromPackage(level.Package);
+                var position = System.Numerics.Vector3.Zero;
+                bool resolved = body is not null && SkeletalMeshReader.TryGetRestSocketPosition(
+                    new(level.Package, body.Index), motion, "eyes", out position);
+                var expected = new System.Numerics.Vector3(0.6914f, 1.3675f, 0f);
+                check($"wave2_{map}_protector_rest_eyes_socket",
+                    resolved && System.Numerics.Vector3.Distance(position, expected) < 0.001f, position.ToString());
+            }
+
             if (isWelcome)
                 CheckWelcome(level, remasteredBulk is not null, check);
             if (map == "1-Medical")
@@ -146,7 +171,9 @@ internal static class Wave2DoorsShadersTests
                 rim is { Data.Length: > 0 }, detail);
             check($"wave2_welcome_{shader}_surface_maps", shader == "LadySmithRimShader"
                 ? material is { NormalTextureRef: > 0, SpecularMaskRef: > 0, SpecularMaskChannel: 3, GlossMaskRef: > 0, GlossMaskChannel: 2 }
-                : material is { NormalTextureRef: > 0, SpecularTextureRef: > 0, GlossMaskRef: > 0, GlossMaskChannel: 1, EmissiveMaskRef: > 0, EmissiveMaskChannel: 2 },
+                : material is { NormalTextureRef: > 0, SpecularTextureRef: > 0, GlossMaskRef: > 0, GlossMaskChannel: 1,
+                    EmissiveMaskRef: > 0, EmissiveMaskChannel: 2, HasFacingColorEmission: true, EmissiveBrightness: 20,
+                    EmissiveColor: { R: 0, G: 0, B: 0 } } && level.Textures.ContainsKey(material.EmissiveMaskRef),
                 $"normal={material?.NormalTextureRef}, specular={material?.SpecularTextureRef}, " +
                 $"specular mask={material?.SpecularMaskRef}/{material?.SpecularMaskChannel}, " +
                 $"gloss mask={material?.GlossMaskRef}/{material?.GlossMaskChannel}, visor mask={material?.EmissiveMaskRef}/{material?.EmissiveMaskChannel}");

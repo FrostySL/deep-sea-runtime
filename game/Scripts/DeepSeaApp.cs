@@ -399,6 +399,8 @@ public partial class DeepSeaApp : Node3D
         var motion = _worldRuntime.RootMotionLibrary;
         effects.VisualEffectStarted += effect => _player.StartCameraEffect(effect, motion, _rigLoader, effects);
         effects.VisualEffectStopped += _player.StopCameraEffect;
+        effects.VisualEffectStarted += _enemyManager.OnFacingEmissionStarted;
+        effects.VisualEffectStopped += _enemyManager.OnFacingEmissionStopped;
 
         _worldRuntime.SequenceStarted += seq =>
         {
@@ -1176,6 +1178,7 @@ public partial class DeepSeaApp : Node3D
             else if (_worldRuntime is not null)
             {
                 _player.Teleport(new Vector3(save.PosX, save.PosY, save.PosZ), save.Yaw, save.Pitch);
+                _enemyManager?.ClearFacingEffects();
                 _worldRuntime.RestoreSave(save);
                 _enemyManager?.RestoreDefeated(save.DefeatedEnemies);
                 SyncRestoredViewModel();

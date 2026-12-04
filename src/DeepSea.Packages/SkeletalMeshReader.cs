@@ -40,6 +40,21 @@ public static class SkeletalMeshReader
     private const int RigidVertexSize = 33;
     private const int SoftVertexSize = 40;
 
+    /// <summary>Resolves an authored attachment position in the mesh's native rest pose.</summary>
+    public static bool TryGetRestSocketPosition(PackageObjectReference mesh, RootMotionLibrary motion,
+        string? socketName, out Vector3 position)
+    {
+        position = default;
+        if (string.IsNullOrWhiteSpace(socketName) ||
+            !SecurityBotSocket.Read(mesh.Package, mesh.Index).TryGetValue(socketName, out var socket) ||
+            !motion.TryGetSkeleton(mesh.Package.GetFullName(mesh.Index), out var skeleton) ||
+            !skeleton.TryGetBone(socket.Bone, out var bone))
+            return false;
+
+        position = bone.ModelPositionMeters + Vector3.Transform(socket.Origin, bone.ModelRotation);
+        return float.IsFinite(position.LengthSquared());
+    }
+
     public static SkeletalMeshData? TryRead(UnrealPackage pkg, int exportRef) => TryReadLod0(pkg, exportRef, null);
 
     /// <summary>Reads geometry and skin influences validated against the resolved rig's bone count.</summary>

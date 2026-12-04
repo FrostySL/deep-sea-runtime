@@ -11,6 +11,7 @@ public sealed record ActiveVisualEffect(
     public string? SpecName { get; init; }
     public string? EffectClassName { get; init; }
     public CameraAnimationBinding? CameraAnimation { get; init; }
+    public FacingEmissionEffectBinding? FacingEmission { get; init; }
 
     /// <summary>The lifetime of a one-shot effect. A null lifetime requires an explicit stop.</summary>
     public float? DurationSeconds { get; init; }
@@ -204,6 +205,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             SpecName = binding.SpecName,
             EffectClassName = binding.EffectClassName,
             CameraAnimation = cameraAnimation,
+            FacingEmission = binding.FacingEmission,
             DurationSeconds = lifetime
         };
         _visuals.Add(effect.InstanceId, effect);
@@ -389,9 +391,14 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
                 visual.DurationSeconds is float duration &&
                 (!PositiveFinite(duration) || visual.ElapsedSeconds >= duration))
                 continue;
-            if (!_visuals.TryAdd(visual.InstanceId, visual)) continue;
-            _lastVisualId = Math.Max(_lastVisualId, visual.InstanceId);
-            VisualEffectStarted?.Invoke(visual);
+            var restored = visual;
+            if (catalog?.TryGetVisuals(visual.Tag).FirstOrDefault(binding =>
+                    SameName(binding.SpecName, visual.SpecName) && SameName(binding.EffectClassName, visual.EffectClassName))
+                is { } authored)
+                restored = visual with { FacingEmission = visual.FacingEmission ?? authored.FacingEmission };
+            if (!_visuals.TryAdd(restored.InstanceId, restored)) continue;
+            _lastVisualId = Math.Max(_lastVisualId, restored.InstanceId);
+            VisualEffectStarted?.Invoke(restored);
         }
     }
 
