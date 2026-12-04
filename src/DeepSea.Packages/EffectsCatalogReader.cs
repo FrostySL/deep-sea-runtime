@@ -12,6 +12,7 @@ public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyLi
     float Volume, float InnerRadiusMeters, float OuterRadiusMeters, bool Looping, bool AttachToSource)
 {
     public bool IsLocal { get; init; }
+    public EffectScalarRange DelaySeconds { get; init; }
 }
 
 public sealed record VisualEffectBinding(string Tag, string SpecName, string? EffectClassName,
@@ -401,11 +402,13 @@ public static partial class EffectsCatalogReader
         float Radius(string name) =>
             Math.Max(0f, Number(properties, name, Number(defaults, name))) * UnrealCoords.UnitToMeters;
 
+        var delay = ReadStruct(package, properties, "DelayRange") ?? ReadStruct(package, defaults, "DelayRange");
         return new SoundEffectBinding(export.Name, export.Name, Array.AsReadOnly(names),
             Math.Clamp(float.IsFinite(volumePercent) ? volumePercent / 100f : 1f, 0f, 1f),
             Radius("InnerRadius"), Radius("OuterRadius"), looping, properties.GetBool("AttachToSource"))
         {
-            IsLocal = properties.GetBool("Local", defaults.GetBool("Local"))
+            IsLocal = properties.GetBool("Local", defaults.GetBool("Local")),
+            DelaySeconds = delay is null ? default : new(Number(delay, "Min"), Number(delay, "Max"))
         };
     }
 

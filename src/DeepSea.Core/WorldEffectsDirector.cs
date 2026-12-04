@@ -23,6 +23,7 @@ public sealed record SoundEffectRequest(
 {
     public bool AttachToSource { get; init; }
     public bool IsLocal { get; init; }
+    public EffectScalarRange DelaySeconds { get; init; }
 }
 
 public sealed record CameraFeedbackState(
@@ -226,7 +227,8 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             binding.Looping, voice || IsVoice(binding.SpecName) || binding.SoundNames.Any(IsVoice))
         {
             AttachToSource = binding.AttachToSource,
-            IsLocal = binding.IsLocal
+            IsLocal = binding.IsLocal,
+            DelaySeconds = binding.DelaySeconds
         };
         _sounds.Add(sound.RequestId, sound);
         SoundEffectRequested?.Invoke(sound);
