@@ -286,12 +286,311 @@ public static class TextureReader
         return false;
     }
 
+    public const double RemasteredUvCorrelationThreshold = 0.40;
+
+    /// <summary>
+    /// Verifies that a Remastered bulk texture keeps the same UV layout as the 2007 texture
+    /// by comparing per-channel structural correlation on a compact box-downsampled RGB grid.
+    /// Rejects assets that BioShock Remastered re-modeled and re-UV-packed under the same name.
+    /// </summary>
+    public static bool IsRemasteredUvCompatible(
+        PackagePixelFormat format,
+        int origW,
+        int origH,
+        ReadOnlySpan<byte> origMip,
+        int remW,
+        int remH,
+        ReadOnlySpan<byte> remMip,
+        out double correlation)
+    {
+        correlation = 1.0;
+        if (origW <= 0 || origH <= 0 || remW <= 0 || remH <= 0) return true;
+
+        byte[] origGrid, remGrid;
+        int ogw, ogh, rgw, rgh;
+        if (IsDxt(format))
+        {
+            if (!TryDecodeDxtBlockGrid(format, origW, origH, origMip, out ogw, out ogh, out origGrid) ||
+                !TryDecodeDxtBlockGrid(format, remW, remH, remMip, out rgw, out rgh, out remGrid))
+                return true;
+        }
+        else if (format == PackagePixelFormat.Rgba8)
+        {
+            if (origMip.Length < origW * origH * 4 || remMip.Length < remW * remH * 4)
+                return true;
+            ogw = Math.Min(32, origW);
+            ogh = Math.Min(32, origH);
+            rgw = Math.Min(32, remW);
+            rgh = Math.Min(32, remH);
+            origGrid = DownsampleBgraToRgb(origMip, origW, origH, ogw, ogh);
+            remGrid = DownsampleBgraToRgb(remMip, remW, remH, rgw, rgh);
+        }
+        else
+        {
+            return true;
+        }
+
+        int tw = Math.Min(32, Math.Min(ogw, rgw));
+        int th = Math.Min(32, Math.Min(ogh, rgh));
+        if (tw < 2 || th < 2) return true;
+
+        var a = BoxDownsampleRgb(origGrid, ogw, ogh, tw, th);
+        var b = BoxDownsampleRgb(remGrid, rgw, rgh, tw, th);
+        correlation = ComputePerChannelCorrelation(a, b);
+        return correlation >= RemasteredUvCorrelationThreshold;
+    }
+
+    private static bool TryFindTailMip(
+        PackagePixelFormat format,
+        int width,
+        int height,
+        uint totalBytes,
+        out uint offset,
+        out int tailW,
+        out int tailH,
+        out int tailBytes)
+    {
+        offset = 0;
+        tailW = width;
+        tailH = height;
+        tailBytes = 0;
+        long pos = 0;
+        int cw = width, ch = height;
+        for (int mip = 0; mip < 14; mip++)
+        {
+            int sz = CalculateMipByteSize(format, cw, ch);
+            if (sz <= 0 || pos + sz > totalBytes) break;
+            offset = (uint)pos;
+            tailW = cw;
+            tailH = ch;
+            tailBytes = sz;
+            pos += sz;
+            if (cw <= 4 && ch <= 4) break;
+            cw = Math.Max(1, cw / 2);
+            ch = Math.Max(1, ch / 2);
+        }
+        return tailBytes > 0;
+    }
+
+    private static bool TryDecodeDxtBlockGrid(
+        PackagePixelFormat format,
+        int width,
+        int height,
+        ReadOnlySpan<byte> mip,
+        out int gw,
+        out int gh,
+        out byte[] rgb)
+    {
+        gw = Math.Max(1, width / 4);
+        gh = Math.Max(1, height / 4);
+        int blockBytes = format == PackagePixelFormat.Dxt1 ? 8 : 16;
+        int required = gw * gh * blockBytes;
+        if (mip.Length < required)
+        {
+            rgb = [];
+            return false;
+        }
+
+        int colorOffset = format == PackagePixelFormat.Dxt1 ? 0 : 8;
+        rgb = new byte[gw * gh * 3];
+        for (int y = 0; y < gh; y++)
+        {
+            for (int x = 0; x < gw; x++)
+            {
+                int off = (y * gw + x) * blockBytes + colorOffset;
+                ushort c0 = BitConverter.ToUInt16(mip.Slice(off, 2));
+                ushort c1 = BitConverter.ToUInt16(mip.Slice(off + 2, 2));
+                int dst = (y * gw + x) * 3;
+                rgb[dst + 0] = (byte)((((c0 >> 11) & 31) + ((c1 >> 11) & 31)) * 255 / 62);
+                rgb[dst + 1] = (byte)((((c0 >> 5) & 63) + ((c1 >> 5) & 63)) * 255 / 126);
+                rgb[dst + 2] = (byte)(((c0 & 31) + (c1 & 31)) * 255 / 62);
+            }
+        }
+        return true;
+    }
+
+    private static byte[] DownsampleBgraToRgb(ReadOnlySpan<byte> bgra, int sw, int sh, int tw, int th)
+    {
+        var dst = new byte[tw * th * 3];
+        for (int y = 0; y < th; y++)
+        {
+            int y0 = y * sh / th;
+            int y1 = Math.Max(y0 + 1, (y + 1) * sh / th);
+            for (int x = 0; x < tw; x++)
+            {
+                int x0 = x * sw / tw;
+                int x1 = Math.Max(x0 + 1, (x + 1) * sw / tw);
+                int r = 0, g = 0, b = 0, count = 0;
+                for (int sy = y0; sy < y1; sy++)
+                {
+                    for (int sx = x0; sx < x1; sx++)
+                    {
+                        int s = (sy * sw + sx) * 4;
+                        b += bgra[s + 0];
+                        g += bgra[s + 1];
+                        r += bgra[s + 2];
+                        count++;
+                    }
+                }
+                int d = (y * tw + x) * 3;
+                dst[d + 0] = (byte)(r / count);
+                dst[d + 1] = (byte)(g / count);
+                dst[d + 2] = (byte)(b / count);
+            }
+        }
+        return dst;
+    }
+
+    private static byte[] BoxDownsampleRgb(byte[] src, int sw, int sh, int tw, int th)
+    {
+        if (sw == tw && sh == th) return src;
+        var dst = new byte[tw * th * 3];
+        for (int y = 0; y < th; y++)
+        {
+            int y0 = y * sh / th;
+            int y1 = Math.Max(y0 + 1, (y + 1) * sh / th);
+            for (int x = 0; x < tw; x++)
+            {
+                int x0 = x * sw / tw;
+                int x1 = Math.Max(x0 + 1, (x + 1) * sw / tw);
+                int r = 0, g = 0, b = 0, count = 0;
+                for (int sy = y0; sy < y1; sy++)
+                {
+                    for (int sx = x0; sx < x1; sx++)
+                    {
+                        int s = (sy * sw + sx) * 3;
+                        r += src[s + 0];
+                        g += src[s + 1];
+                        b += src[s + 2];
+                        count++;
+                    }
+                }
+                int d = (y * tw + x) * 3;
+                dst[d + 0] = (byte)(r / count);
+                dst[d + 1] = (byte)(g / count);
+                dst[d + 2] = (byte)(b / count);
+            }
+        }
+        return dst;
+    }
+
+    private static double ComputePerChannelCorrelation(byte[] a, byte[] b)
+    {
+        int n = a.Length / 3;
+        if (n <= 1) return 1.0;
+
+        double weightedSum = 0;
+        double weightSum = 0;
+        for (int c = 0; c < 3; c++)
+        {
+            double ma = 0, mb = 0;
+            for (int i = 0; i < n; i++)
+            {
+                ma += a[i * 3 + c];
+                mb += b[i * 3 + c];
+            }
+            ma /= n;
+            mb /= n;
+
+            double num = 0, da = 0, db = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double xa = a[i * 3 + c] - ma;
+                double xb = b[i * 3 + c] - mb;
+                num += xa * xb;
+                da += xa * xa;
+                db += xb * xb;
+            }
+            double stdA = Math.Sqrt(da / n);
+            double stdB = Math.Sqrt(db / n);
+            double denom = Math.Sqrt(da * db);
+            if (denom > 1e-3 && stdA > 2.0 && stdB > 2.0)
+            {
+                weightedSum += num;
+                weightSum += denom;
+            }
+        }
+        return weightSum > 1e-3 ? weightedSum / weightSum : 1.0;
+    }
+
+    private static bool CheckRemasteredBulkUvCompatibility(
+        PackagePixelFormat format,
+        int origW,
+        int origH,
+        int expectedOrigMip0,
+        BulkEntry? origEntry,
+        byte[]? bestInline,
+        int bestInlineW,
+        int bestInlineH,
+        BulkEntry remEntry,
+        int remW,
+        int remH,
+        int remMip0Bytes)
+    {
+        if (IsDxt(format))
+        {
+            if (!TryFindTailMip(format, remW, remH, remEntry.Size, out uint rOff, out int rtw, out int rth, out int rSz))
+                return true;
+
+            byte[]? origTail = null;
+            int otw = 0, oth = 0;
+            if (origEntry is not null && File.Exists(origEntry.BlkFilePath) && origEntry.Size >= expectedOrigMip0 &&
+                TryFindTailMip(format, origW, origH, origEntry.Size, out uint oOff, out otw, out oth, out int oSz))
+            {
+                origTail = BulkTextureCatalog.ReadSlice(origEntry with { Offset = origEntry.Offset + oOff }, oSz);
+            }
+            else if (bestInline is not null && bestInlineW >= 8 && bestInlineH >= 8)
+            {
+                origTail = bestInline;
+                otw = bestInlineW;
+                oth = bestInlineH;
+            }
+            if (origTail is null) return true;
+
+            var remTail = BulkTextureCatalog.ReadSlice(remEntry with { Offset = remEntry.Offset + rOff }, rSz);
+            return IsRemasteredUvCompatible(format, otw, oth, origTail, rtw, rth, remTail, out _);
+        }
+
+        if (format == PackagePixelFormat.Rgba8)
+        {
+            byte[]? origMip0 = null;
+            int ow = 0, oh = 0;
+            if (origEntry is not null && File.Exists(origEntry.BlkFilePath) && origEntry.Size >= expectedOrigMip0)
+            {
+                origMip0 = BulkTextureCatalog.ReadSlice(origEntry, expectedOrigMip0);
+                ow = origW;
+                oh = origH;
+            }
+            else if (bestInline is not null && bestInlineW >= 4 && bestInlineH >= 4)
+            {
+                origMip0 = bestInline;
+                ow = bestInlineW;
+                oh = bestInlineH;
+            }
+            if (origMip0 is null) return true;
+
+            var remMip0 = BulkTextureCatalog.ReadSlice(remEntry, remMip0Bytes);
+            return IsRemasteredUvCompatible(format, ow, oh, origMip0, remW, remH, remMip0, out _);
+        }
+
+        return true;
+    }
+
     public static DecodedTexture? TryDecode(
         UnrealPackage pkg,
         int textureRef,
         BulkTextureCatalog? originalBulk,
-        BulkTextureCatalog? remasteredBulk)
+        BulkTextureCatalog? remasteredBulk) =>
+        TryDecode(pkg, textureRef, originalBulk, remasteredBulk, out _);
+
+    public static DecodedTexture? TryDecode(
+        UnrealPackage pkg,
+        int textureRef,
+        BulkTextureCatalog? originalBulk,
+        BulkTextureCatalog? remasteredBulk,
+        out bool remasteredRejected)
     {
+        remasteredRejected = false;
         var exp = pkg.GetExport(textureRef);
         if (exp is null || !string.Equals(pkg.GetClassName(exp), "Texture", StringComparison.OrdinalIgnoreCase))
             return null;
@@ -354,7 +653,9 @@ public static class TextureReader
                 }
             }
 
-            // 2) Check Remastered HiRes Bulk Overlay first (reading its full .blk mip-chain directly!)
+            BulkEntry? origEntry = originalBulk?.Find(outerPkg, exp.Name);
+
+            // 2) Check Remastered HiRes Bulk Overlay first, verifying UV-layout compatibility before reading full bulk data.
             if (remasteredBulk is not null)
             {
                 var remEntry = remasteredBulk.Find(outerPkg, exp.Name);
@@ -362,22 +663,27 @@ public static class TextureReader
                     TryMatchScaledMipChain(format, width, height, remEntry.Size, out int rw, out int rh, out int rMip0) &&
                     (rw > width || rh > height))
                 {
-                    if (IsDxt(format))
+                    if (CheckRemasteredBulkUvCompatibility(
+                            format, width, height, expectedMip0, origEntry, bestInline, bestW, bestH, remEntry, rw, rh, rMip0))
                     {
-                        var bulkBlob = BulkTextureCatalog.ReadSlice(remEntry, (int)remEntry.Size);
-                        var fullChain = BuildCompleteDxtMipChain(format, rw, rh, bulkBlob, inlineMips);
-                        return new DecodedTexture(textureRef, fullName, format, rw, rh, fullChain, true, TextureDataOrigin.RemasteredBulk);
+                        if (IsDxt(format))
+                        {
+                            var bulkBlob = BulkTextureCatalog.ReadSlice(remEntry, (int)remEntry.Size);
+                            var fullChain = BuildCompleteDxtMipChain(format, rw, rh, bulkBlob, inlineMips);
+                            return new DecodedTexture(textureRef, fullName, format, rw, rh, fullChain, true, TextureDataOrigin.RemasteredBulk);
+                        }
+                        var remBytes = BulkTextureCatalog.ReadSlice(remEntry, rMip0);
+                        return new DecodedTexture(textureRef, fullName, format, rw, rh, remBytes, false, TextureDataOrigin.RemasteredBulk);
                     }
-                    var remBytes = BulkTextureCatalog.ReadSlice(remEntry, rMip0);
-                    return new DecodedTexture(textureRef, fullName, format, rw, rh, remBytes, false, TextureDataOrigin.RemasteredBulk);
+
+                    remasteredRejected = true;
                 }
             }
 
             // 3) If mip0 is stripped (or missing inline), fetch full-res mip chain from Original .blk!
-            if ((mip0Stripped || bestInline is null) && originalBulk is not null)
+            if ((mip0Stripped || bestInline is null) && origEntry is not null)
             {
-                var origEntry = originalBulk.Find(outerPkg, exp.Name);
-                if (origEntry is not null && File.Exists(origEntry.BlkFilePath) && origEntry.Size >= expectedMip0)
+                if (File.Exists(origEntry.BlkFilePath) && origEntry.Size >= expectedMip0)
                 {
                     if (IsDxt(format))
                     {
