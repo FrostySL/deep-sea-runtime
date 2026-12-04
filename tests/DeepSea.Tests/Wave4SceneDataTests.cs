@@ -9,7 +9,8 @@ internal static class Wave4SceneDataTests
     private static readonly string[] Names =
     [
         "None", "ScriptedAnimations", "Animation", "Open", "Close", "Rate", "bLoop",
-        "WaitSeconds", "TriggerEvent", "AtMark", "bHoldFinalPose", "LoopCount", "Range", "Min", "Max"
+        "WaitSeconds", "TriggerEvent", "AtMark", "bHoldFinalPose", "LoopCount", "Range", "Min", "Max",
+        "AnimationName", "PoseName"
     ];
 
     public static void RunUnit(Action<string, bool, string?> check)
@@ -19,6 +20,7 @@ internal static class Wave4SceneDataTests
         {
             var package = MakeNameTablePackage(Path.Combine(directory.FullName, "fixture.bsm"));
             CheckSequences(package, check);
+            CheckStartingPose(package, check);
             CheckPlayerStartSelection(package, check);
         }
         finally
@@ -113,6 +115,30 @@ internal static class Wave4SceneDataTests
             ScriptedSequenceReader.ReadCleanName(defaults, "Empty") is null &&
             ScriptedSequenceReader.ReadSteps(package, defaults).SequenceEqual(
                 [new("Rest", 1f, false, 0f, null, false)]), null);
+    }
+
+    private static void CheckStartingPose(UnrealPackage package, Action<string, bool, string?> check)
+    {
+        var properties = new PropertyBag();
+        properties.Add(new("StartingPose", 0, PropertyKind.Struct, "PoseData", null, Pose("None")));
+        check("placed_actor_reads_static_starting_pose_without_a_sequence",
+            ScriptedSequenceReader.ReadStartingAnimation(package, properties) == "Open" &&
+            ScriptedSequenceReader.ReadSteps(package, properties).Count == 0, null);
+
+        properties.Add(new("StartingPose", 0, PropertyKind.Struct, "PoseData", null, Pose("AtMark")));
+        check("placed_actor_does_not_replace_an_authored_named_pose_with_frame_zero",
+            ScriptedSequenceReader.ReadStartingAnimation(package, properties) is null, null);
+
+        byte[] Pose(string poseName) => Encode(writer =>
+        {
+            WriteTag(writer, "AnimationName", 0x56);
+            writer.Write((byte)5);
+            WriteName(writer, "Open");
+            WriteTag(writer, "PoseName", 0x56);
+            writer.Write((byte)5);
+            WriteName(writer, poseName);
+            WriteName(writer, "None");
+        });
     }
 
     private static void CheckPlayerStartSelection(UnrealPackage package, Action<string, bool, string?> check)
@@ -268,7 +294,7 @@ internal static class Wave4SceneDataTests
             plane?.EffectiveProperties.Properties.TryGet("ScriptedSequence", out var planeSequence) == true &&
             planeSequence.RawBytes.SequenceEqual(new byte[] { 0 }) &&
             level.PlacedSkeletalInstances.Any(instance => instance.Label == "Wel_PlaneCrash0" &&
-                instance.ScriptedSequenceSteps.Count == 0) &&
+                instance.ScriptedSequenceSteps.Count == 0 && instance.StartingPoseAnimation == "PlaneCrash_Up") &&
             level.ScriptGraph.Nodes.Any(node => node.ClassName == "ActionPlayAnimation" &&
                 node.Properties.GetValueOrDefault("TargetLabel") is "Wel_PlaneCrash0" &&
                 node.Properties.GetValueOrDefault("Animation") is "PlaneCrash_Crash"), null);

@@ -61,14 +61,20 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public Node3D Root { get; }
         public GltfRigLoader.RigInstance? Rig { get; }
         public HavokSkeleton? NativeSkeleton { get; }
-        public AnimationPlayer? Player { get; }
+        public AnimationPlayer? Player { get; set; }
         public Basis BaseBasis { get; }
         public float BaseYawRadians { get; }
         public bool IsChildAttachment { get; }
         public bool IsAmbientLoop { get; }
+        public bool UseExactClipNames { get; init; }
+        public string? StartingPoseAnimation { get; init; }
+        public PackageObjectReference? NativeClipSource { get; init; }
+        public Vector3 NativeVisualOffset { get; init; }
+        public NativeSetpieceAnimation? NativeAnimation { get; set; }
         public IReadOnlyList<ScriptedSequenceStep> ScriptedSteps { get; }
         public List<CollisionShape3D> Colliders { get; } = new();
         public ActiveSequenceActor? ActiveSequence { get; set; }
+        public SetpiecePoseSnapshot? HeldPose { get; set; }
         public RootMotionInstance? ActiveRootMotion { get; set; }
         public int ScriptedStepIndex { get; set; } = -1;
         public float ScriptedWaitRemaining { get; set; }
@@ -437,8 +443,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             Node3D setpieceRoot;
             AnimationPlayer? animPlayer = null;
+            NativeSetpieceAnimation? nativeAnimation = null;
             HavokSkeleton? nativeSkeleton = null;
             string? firstStepClip = sk.ScriptedSequenceSteps.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.AnimationName))?.AnimationName;
+            string? startingPose = sk.ScriptedSequenceSteps.Count == 0 ? sk.StartingPoseAnimation : null;
+            var nativeClipSource = startingPose is not null && sk.Attachments.Count == 0 ? sk.MeshReference : null;
+            var nativeVisualOffset = sk.VisualMeshOriginMeters is { } visualOrigin ? -ToGodot(visualOrigin) : Vector3.Zero;
             bool isAmbient = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
                              meshHint.Contains("InteriorWires", StringComparison.OrdinalIgnoreCase) ||
                              meshHint.Contains("SecCamera", StringComparison.OrdinalIgnoreCase);
@@ -477,27 +487,32 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     }
                 }
 
-                if (rig.Player is not null &&
-                    _rigLoader.ResolveInitialAnimation(rig, meshHint, firstStepClip) is { } resolved)
+                var cachedStartingPose = rig.Player is { } cachedPlayer && startingPose is not null
+                    ? GltfRigLoader.ResolveAnimName(cachedPlayer, startingPose, allowPartial: false)
+                    : null;
+                if (cachedStartingPose is null && nativeClipSource is { } source && startingPose is { } parkedClip &&
+                    NativeSetpieceAnimation.TryCreate(source, parkedClip, _level, _matFactory) is { } animated)
                 {
-                    if (isAmbient && sk.Visible)
+                    nativeAnimation = animated;
+                    animPlayer = animated.Player;
+                    rig.ModelRoot.Visible = false;
+                    animated.Root.Position = nativeVisualOffset;
+                    rig.Root.AddChild(animated.Root);
+                    ParkSetpiecePose(animated.Player, parkedClip);
+                }
+                else if (rig.Player is { } player)
+                {
+                    animPlayer = player;
+                    string? resolved = cachedStartingPose ?? _rigLoader.ResolveInitialAnimation(rig, meshHint, firstStepClip);
+                    if (resolved is not null && isAmbient && sk.Visible && cachedStartingPose is null)
                     {
-                        GltfRigLoader.PlayClip(rig.Player, resolved, loop: true, blendSeconds: 0f);
+                        GltfRigLoader.PlayClip(player, resolved, loop: true, blendSeconds: 0f);
                     }
-                    else
-                    {
-                        // Park scripted event setpieces cleanly at frame 0 until triggered by level scripts.
-                        var anim = rig.Player.GetAnimation(resolved);
-                        if (anim is not null) anim.LoopMode = Animation.LoopModeEnum.None;
-                        rig.Player.Play(resolved, customBlend: 0f);
-                        rig.Player.Seek(0.0, update: true);
-                        rig.Player.Pause();
-                        rig.Player.Active = false;
-                    }
+                    else if (resolved is not null)
+                        ParkSetpiecePose(player, resolved);
                 }
 
                 setpieceRoot = rig.Root;
-                animPlayer = rig.Player;
             }
             else
             {
@@ -522,7 +537,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     RootMotionLibrary.TryGetSkeleton(meshHint, out resolvedSkeleton);
 
                 int mountedNativeAtt = 0;
-                var visualOffset = sk.VisualMeshOriginMeters is { } nativeOrigin ? -ToGodot(nativeOrigin) : Vector3.Zero;
+                var visualOffset = nativeVisualOffset;
                 foreach (var att in sk.Attachments)
                 {
                     ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
@@ -542,7 +557,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     SetpieceAttachmentCount++;
                 }
 
-                if (nativeSkelMesh is not null)
+                if (nativeClipSource is { } source && startingPose is { } parkedClip &&
+                    NativeSetpieceAnimation.TryCreate(source, parkedClip, _level, _matFactory) is { } animated)
+                {
+                    nativeAnimation = animated;
+                    animPlayer = animated.Player;
+                    animated.Root.Position = visualOffset;
+                    nativeRoot.AddChild(animated.Root);
+                    ParkSetpiecePose(animated.Player, parkedClip);
+                }
+                else if (nativeSkelMesh is not null)
                 {
                     var sz = nativeSkelMesh.GetAabb().Size;
                     int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
@@ -578,7 +602,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             float baseYaw = MathF.Atan2(-basis.Column0.X, -basis.Column0.Z);
             var state = new SetpieceRigState(
                 sk.ActorExportRef, label, sk.ClassName, meshHint, setpieceRoot, rig, animPlayer,
-                basis, baseYaw, isChildAttachment: false, isAmbient, sk.ScriptedSequenceSteps, nativeSkeleton);
+                basis, baseYaw, isChildAttachment: false, isAmbient, sk.ScriptedSequenceSteps, nativeSkeleton)
+            {
+                UseExactClipNames = startingPose is not null,
+                StartingPoseAnimation = startingPose,
+                NativeClipSource = nativeClipSource,
+                NativeVisualOffset = nativeVisualOffset,
+                NativeAnimation = nativeAnimation
+            };
             RegisterSetpieceState(state, sk.Label, sk.ActorName, sk.Tag);
         }
     }
@@ -790,6 +821,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             foreach (var sp in targets)
             {
+                if (sp.NativeClipSource is not null && !string.IsNullOrWhiteSpace(seq.ClipName) &&
+                    (sp.Player is null || GltfRigLoader.ResolveAnimName(sp.Player, seq.ClipName, allowPartial: false) is null))
+                    TryEnableNativeSetpieceClip(sp, seq.ClipName);
+
                 if (sp.Player is null)
                 {
                     if (string.IsNullOrWhiteSpace(seq.ClipName) && sp.ScriptedSteps.Count > 0)
@@ -846,10 +881,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     continue;
                 }
 
-                string? clipCandidate = _rigLoader.Catalog.TryResolveActorClip(sp.MeshHint, seq.ClipName)?.Name ?? seq.ClipName;
+                string? clipCandidate = sp.UseExactClipNames ? seq.ClipName :
+                    _rigLoader.Catalog.TryResolveActorClip(sp.MeshHint, seq.ClipName)?.Name ?? seq.ClipName;
                 // Strictly verify compatibility with the target rig before playing
                 string? resolved = !string.IsNullOrWhiteSpace(clipCandidate)
-                    ? GltfRigLoader.ResolveAnimName(sp.Player, clipCandidate)
+                    ? GltfRigLoader.ResolveAnimName(sp.Player, clipCandidate, allowPartial: !sp.UseExactClipNames)
                     : null;
                 if (resolved is null) continue;
 
@@ -858,7 +894,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 sp.ScriptedStepIndex = -1;
                 GltfRigLoader.PlayClip(sp.Player, resolved, loop: seq.Loop,
                     blendSeconds: seq.TweenSeconds ?? 0.1f, forceRestart: true, speedScale: seq.AnimationRate);
+                if (sp.NativeAnimation is not null)
+                    sp.Player.Seek(0, update: true);
                 sp.ActiveSequence = seq;
+                sp.HeldPose = null;
 
                 // Release attached door collision (e.g. Wel_BathDoorCollision on Wel_BatDoor) once an opening clip plays.
                 if (sp.Colliders.Count > 0 &&
@@ -881,10 +920,46 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 else
                 {
                     sp.ActiveRootMotion = null;
+                    if (sp.NativeClipSource is not null)
+                        sp.HeldPose = new SetpiecePoseSnapshot(sp.ActorExportRef, resolved, 0);
                 }
             }
         }
         SequenceStarted?.Invoke(seq);
+    }
+
+    private static void ParkSetpiecePose(AnimationPlayer player, string clip, double position = 0)
+    {
+        var animation = player.GetAnimation(clip);
+        if (animation is not null) animation.LoopMode = Animation.LoopModeEnum.None;
+        player.Active = true;
+        player.Play(clip, customBlend: 0f);
+        player.Seek(Math.Clamp(position, 0.0, animation?.Length ?? 0), update: true);
+        player.Pause();
+        player.Active = false;
+    }
+
+    private void TryEnableNativeSetpieceClip(SetpieceRigState setpiece, string requestedClip)
+    {
+        if (setpiece.NativeAnimation is { } existing)
+        {
+            existing.TryAddClip(requestedClip);
+            return;
+        }
+
+        if (setpiece.NativeClipSource is not { } source ||
+            NativeSetpieceAnimation.TryCreate(source, requestedClip, _level, _matFactory) is not { } native)
+            return;
+
+        setpiece.Player?.Pause();
+        if (setpiece.Rig is { } cachedRig)
+            cachedRig.ModelRoot.Visible = false;
+        else if (setpiece.Root.GetNodeOrNull<MeshInstance3D>("NativeMesh") is { } staticMesh)
+            staticMesh.Visible = false;
+        native.Root.Position = setpiece.NativeVisualOffset;
+        setpiece.Root.AddChild(native.Root);
+        setpiece.NativeAnimation = native;
+        setpiece.Player = native.Player;
     }
 
     private void StartSetpieceScriptedStep(SetpieceRigState sp)
@@ -929,6 +1004,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             if (sp.ActiveSequence?.SequenceId == seq.SequenceId)
             {
+                if (sp.HeldPose is { } pose && sp.Player is { } player && player.IsPlaying())
+                    sp.HeldPose = pose with { PositionSeconds = player.CurrentAnimationPosition };
                 sp.ActiveSequence = null;
                 sp.ActiveRootMotion = null;
                 sp.ScriptedStepIndex = -1;
@@ -1670,7 +1747,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Vector3 camForward,
         Action<Vector3>? carryPlayer = null,
         Rid? playerFloorRid = null,
-        bool playerOnFloor = true)
+        bool playerOnFloor = true,
+        Vector3? playerCollisionCenter = null)
     {
         _lastPlayerPos = playerPos;
         _playerOnFloor = playerOnFloor;
@@ -1747,6 +1825,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                          (sp.Player is null || !sp.Player.IsPlaying()) &&
                          (sp.ActiveRootMotion is null || sp.ActiveRootMotion.IsFinished))
                 {
+                    if (sp.HeldPose is { } pose && sp.Player?.GetAnimation(pose.ClipName) is { } animation)
+                        sp.HeldPose = pose with { PositionSeconds = activeSeq.AnimationRate < 0f ? 0 : animation.Length };
                     sp.ActiveSequence = null;
                     if (!activeSeq.HoldFinalPose)
                     {
@@ -1826,19 +1906,18 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
 
-        UpdateTriggerZones(playerPos);
+        UpdateTriggerZones(playerPos, playerCollisionCenter);
         UpdateSoundZones(playerPos);
         UpdateCrosshairPrompt(camPos, camForward);
     }
 
-    private void UpdateTriggerZones(Vector3 playerPos)
+    private void UpdateTriggerZones(Vector3 playerPos, Vector3? playerCollisionCenter)
     {
         foreach (var tz in _level.TriggerZones)
         {
             if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label)) continue;
 
-            bool inside = IsInsideTrigger(tz, playerPos);
-
+            bool inside = IsPlayerInsideTrigger(tz, playerPos, playerCollisionCenter);
             if (inside && _insideTriggers.Add(tz.ActorExportRef))
             {
                 if (tz.TriggerOnlyOnce) _triggeredOnce.Add(tz.Label);
@@ -1853,6 +1932,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
+    private static bool IsPlayerInsideTrigger(LevelTriggerZone trigger, Vector3 feet, Vector3? collisionCenter) =>
+        IsInsideTrigger(trigger, feet) ||
+        (trigger.SphereRadius <= 0f && collisionCenter is { } center && IsInsideTrigger(trigger, center));
+
     private static bool IsInsideTrigger(LevelTriggerZone trigger, Vector3 position)
     {
         var center = ToGodot(trigger.Center);
@@ -1865,10 +1948,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                MathF.Abs(position.Z - center.Z) <= half.Z;
     }
 
-    public IReadOnlyList<string> GetInsideTriggerLabels(Vector3? playerPos = null)
+    public IReadOnlyList<string> GetInsideTriggerLabels(Vector3 playerPos, Vector3? playerCollisionCenter)
     {
-        Vector3 queryPos = playerPos ?? _lastPlayerPos;
-        return _level.TriggerZones.Where(trigger => IsInsideTrigger(trigger, queryPos))
+        return _level.TriggerZones.Where(trigger => IsPlayerInsideTrigger(trigger, playerPos, playerCollisionCenter))
             .Select(trigger => trigger.Label).ToArray();
     }
 
@@ -2782,13 +2864,52 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         StoryDirector.CaptureSnapshot(),
         InventoryDirector.CaptureSnapshot(),
         CutsceneDirector.CaptureHandSnapshot(),
-        _propDynamics.CaptureSnapshot());
+        _propDynamics.CaptureSnapshot(),
+        CaptureSetpiecePoses());
+
+    private List<SetpiecePoseSnapshot> CaptureSetpiecePoses()
+    {
+        var poses = new List<SetpiecePoseSnapshot>();
+        foreach (var setpiece in _setpieces)
+        {
+            if (setpiece.HeldPose is not { } pose) continue;
+            if (setpiece.Player is { } player && player.IsPlaying())
+                pose = pose with { PositionSeconds = player.CurrentAnimationPosition };
+            poses.Add(pose);
+        }
+        return poses;
+    }
+
+    private void RestoreSetpiecePoses(IReadOnlyList<SetpiecePoseSnapshot>? poses)
+    {
+        foreach (var setpiece in _setpieces)
+        {
+            if (setpiece.NativeClipSource is null || setpiece.StartingPoseAnimation is not { } startingPose) continue;
+
+            var pose = poses?.FirstOrDefault(candidate => candidate.ActorRef == setpiece.ActorExportRef &&
+                !string.IsNullOrWhiteSpace(candidate.ClipName) && double.IsFinite(candidate.PositionSeconds));
+            string requested = pose?.ClipName ?? startingPose;
+            if (setpiece.Player is null || GltfRigLoader.ResolveAnimName(setpiece.Player, requested, allowPartial: false) is null)
+                TryEnableNativeSetpieceClip(setpiece, requested);
+
+            setpiece.HeldPose = null;
+            setpiece.ActiveSequence = null;
+            setpiece.ActiveRootMotion = null;
+            if (setpiece.Player is not { } player ||
+                GltfRigLoader.ResolveAnimName(player, requested, allowPartial: false) is not { } clip)
+                continue;
+
+            ParkSetpiecePose(player, clip, pose?.PositionSeconds ?? 0);
+            setpiece.HeldPose = pose;
+        }
+    }
 
     public void RestoreSave(PlayerSaveState save)
     {
         DiagnosticsBuffer.Clear();
         SecurityCameras.Reset();
         CutsceneDirector.ResetPlayerRestrictions();
+        RestoreSetpiecePoses(save.SetpiecePoses);
         _playerState.RestoreFromSave(save);
         if (save.InventorySnapshot is not null)
             InventoryDirector.RestoreSnapshot(save.InventorySnapshot);

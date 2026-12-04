@@ -59,7 +59,10 @@ public sealed record PlayerSaveState(
     RadioLogAndViewTriggerSnapshot? StorySnapshot = null,
     PlayerInventorySnapshot? InventorySnapshot = null,
     ScriptedHandSnapshot? ScriptedHandSnapshot = null,
-    IReadOnlyList<ScriptedPropSnapshot>? ScriptedProps = null);
+    IReadOnlyList<ScriptedPropSnapshot>? ScriptedProps = null,
+    IReadOnlyList<SetpiecePoseSnapshot>? SetpiecePoses = null);
+
+public sealed record SetpiecePoseSnapshot(int ActorRef, string ClipName, double PositionSeconds);
 
 /// <summary>
 /// Player combat, inventory, weapon and plasmid state driven by values from ConfigINI.IBF.

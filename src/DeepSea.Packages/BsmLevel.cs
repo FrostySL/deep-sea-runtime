@@ -42,6 +42,7 @@ public sealed record PlacedSkeletalInstance(
     public string? AttachTag { get; init; }
     public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
     public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
+    public string? StartingPoseAnimation { get; init; }
     public Vector3? VisualMeshOriginMeters { get; init; }
 }
 
@@ -303,7 +304,7 @@ public static class BsmLevelLoader
     private static readonly string[] SceneDefaultFields =
     [
         "ScriptedSequence", "AnimSequence", "DefaultAnim", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
-        "LootSlot", "FriendlyName", "UseVerbText"
+        "LootSlot", "FriendlyName", "UseVerbText", "StartingPose", "bPlayOnStartup"
     ];
 
     private sealed record EnemyArchetype(string Name, PackageObjectReference Pawn, PropertyBag Properties);
@@ -1024,6 +1025,8 @@ public static class BsmLevelLoader
                 Tag = tag,
                 Attachments = LoadAttachments(effective),
                 ScriptedSequenceSteps = info.ScriptedSequenceSteps,
+                StartingPoseAnimation = ReadStartingAnimation(effective.GetPropertyOwner("StartingPose") ?? pkg,
+                    effective.Properties),
                 VisualMeshOriginMeters = visualOrigin
             });
         }

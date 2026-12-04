@@ -276,7 +276,7 @@ public sealed class GltfRigLoader
         return true;
     }
 
-    public static string? ResolveAnimName(AnimationPlayer player, string wanted)
+    public static string? ResolveAnimName(AnimationPlayer player, string wanted, bool allowPartial = true)
     {
         if (player.HasAnimation(wanted)) return wanted;
         foreach (string name in player.GetAnimationList())
@@ -286,6 +286,8 @@ public sealed class GltfRigLoader
             string leaf = slash >= 0 ? name[(slash + 1)..] : name;
             if (leaf.Equals(wanted, StringComparison.OrdinalIgnoreCase)) return name;
         }
+        if (!allowPartial) return null;
+
         foreach (string name in player.GetAnimationList())
         {
             int slash = name.LastIndexOf('/');
