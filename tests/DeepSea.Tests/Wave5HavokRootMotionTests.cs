@@ -72,6 +72,13 @@ internal static class Wave5HavokRootMotionTests
 
     private static void CheckWrapper(byte[] packfile, Action<string, bool, string?> check)
     {
+        var library = RootMotionLibrary.ReadFromPackage(LoadSyntheticWrapper(packfile));
+        check("wave5_havok_reads_wrapper_with_multibyte_none_index",
+            library.TryGetClip("Fixture_Step", out RootMotionClip? clip) && clip.Samples.Count == 3, null);
+    }
+
+    internal static UnrealPackage LoadSyntheticWrapper(byte[] packfile)
+    {
         using var file = new MemoryStream();
         using var writer = new BinaryWriter(file);
         const int nameOffset = 64;
@@ -135,9 +142,7 @@ internal static class Wave5HavokRootMotionTests
         try
         {
             File.WriteAllBytes(path, file.ToArray());
-            var library = RootMotionLibrary.ReadFromPackage(new UnrealPackage(path));
-            check("wave5_havok_reads_wrapper_with_multibyte_none_index",
-                library.TryGetClip("Fixture_Step", out RootMotionClip? clip) && clip.Samples.Count == 3, null);
+            return new UnrealPackage(path);
         }
         finally
         {

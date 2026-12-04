@@ -70,7 +70,8 @@ public sealed class HavokLocalClip
             var a = _samples[first * BoneCount + i];
             var b = _samples[next * BoneCount + i];
             destination[i] = new(Vector3.Lerp(a.PositionMeters, b.PositionMeters, amount),
-                Quaternion.Normalize(Quaternion.Slerp(a.Rotation, b.Rotation, amount)), Vector3.One);
+                Quaternion.Normalize(Quaternion.Slerp(a.Rotation, b.Rotation, amount)),
+                Vector3.Lerp(a.Scale, b.Scale, amount));
         }
     }
 }
@@ -78,7 +79,7 @@ public sealed class HavokLocalClip
 public static partial class HavokRootMotionReader
 {
     /// <summary>Reads the reference rig from the animation wrapper that shares the mesh's package outer.</summary>
-    public static HavokLocalRig? ReadLocalRig(UnrealPackage package, int meshRef)
+    public static HavokLocalRig? ReadLocalRig(UnrealPackage package, int meshRef, bool resolveRagdollPair = false)
     {
         ArgumentNullException.ThrowIfNull(package);
         if (package.GetExport(meshRef) is not { } mesh || package.GetClassName(mesh) != "SkeletalMesh") return null;
@@ -88,7 +89,8 @@ public static partial class HavokRootMotionReader
             if (export.Outer != mesh.Outer || package.GetClassName(export) != "AnimationPackageWrapper") continue;
             try
             {
-                if (!TryReadAnimationWrapper(package, export, out var bytes) || ReadLocalRig(bytes) is not { } candidate)
+                if (!TryReadAnimationWrapper(package, export, out var bytes) ||
+                    ReadLocalRig(bytes, resolveRagdollPair) is not { } candidate)
                     continue;
                 if (rig is not null) return null;
                 rig = candidate;
@@ -104,19 +106,32 @@ public static partial class HavokRootMotionReader
     /// <summary>Reads a rig from a standalone Havok packfile and keeps its bytes for named clip reads.</summary>
     public static HavokLocalRig? ReadLocalRigFromHkxBytes(ReadOnlySpan<byte> bytes) => ReadLocalRig(bytes.ToArray());
 
-    private static HavokLocalRig? ReadLocalRig(ReadOnlyMemory<byte> memory)
+    private static HavokLocalRig? ReadLocalRig(ReadOnlyMemory<byte> memory, bool resolveRagdollPair = false)
     {
         var bytes = memory.Span;
         if (ReadIndex(bytes) is not { } index || !TryReadAnimationTable(bytes, index, out var entries, out int count)) return null;
-        Address? skeleton = null;
-        foreach (var (address, type) in index.Classes)
-        {
-            if (type != "hkSkeleton") continue;
-            if (skeleton.HasValue) return null;
-            skeleton = address;
-        }
-        if (skeleton is not { } rig || ReadLocalBones(bytes, index, rig) is not { } bones) return null;
+        if (SelectLocalSkeleton(index, resolveRagdollPair) is not { } rig ||
+            ReadLocalBones(bytes, index, rig) is not { } bones) return null;
         return new(bones, name => ReadNamedLocalClip(memory.Span, index, entries, count, bones.Length, name));
+    }
+
+    private static Address? SelectLocalSkeleton(PackfileIndex index, bool resolveRagdollPair)
+    {
+        var skeletons = index.Classes.Where(entry => entry.Value == "hkSkeleton")
+            .Select(entry => entry.Key).Take(3).ToArray();
+        if (skeletons.Length == 1) return skeletons[0];
+        if (!resolveRagdollPair || skeletons.Length != 2) return null;
+
+        var instances = index.Classes.Where(entry => entry.Value == "hkRagdollInstance")
+            .Select(entry => entry.Key).Take(2).ToArray();
+        if (instances.Length != 1 || !TryRagdollLink(index, instances[0].At(32), "hkSkeleton", out var physics))
+            return null;
+
+        var animation = skeletons.First(skeleton => skeleton != physics);
+        bool IsMapped(Address from, Address to) => index.Classes.Any(entry => entry.Value == "hkSkeletonMapper" &&
+            index.TryGetPointer(entry.Key.At(8), out var source) && source == from &&
+            index.TryGetPointer(entry.Key.At(12), out var target) && target == to);
+        return IsMapped(animation, physics) && IsMapped(physics, animation) ? animation : null;
     }
 
     private static HavokLocalBone[]? ReadLocalBones(ReadOnlySpan<byte> bytes, PackfileIndex index, Address skeleton)
@@ -153,8 +168,13 @@ public static partial class HavokRootMotionReader
             match = entry;
         }
         if (match is not { } found || !index.TryGetPointer(found.At(8), out var binding) ||
-            index.Classes.GetValueOrDefault(binding) != "hkAnimationBinding" || !index.TryGetPointer(binding, out var animation) ||
-            index.Classes.GetValueOrDefault(animation) != "hkWaveletSkeletalAnimation") return null;
+            index.Classes.GetValueOrDefault(binding) != "hkAnimationBinding" || !index.TryGetPointer(binding, out var animation))
+            return null;
+
+        string? kind = index.Classes.GetValueOrDefault(animation);
+        if (kind == "hkInterleavedSkeletalAnimation")
+            return ReadBoundInterleaved(bytes, index, binding, animation, boneCount);
+        if (kind != "hkWaveletSkeletalAnimation") return null;
 
         HavokLocalClip? clip = null;
         bool decoded = ReadBoundWavelet(bytes, index, binding, animation, boneCount, null, (duration, count) =>
