@@ -12,6 +12,8 @@ internal sealed class SecurityBotMuzzlePlayback
     private readonly List<Flash> _flashes = [];
     private readonly List<(OmniLight3D Node, SecurityBotMuzzleLight Data)> _lights = [];
     private readonly Random _random;
+    private readonly SecurityBotTracer? _tracer;
+    private readonly SecurityBotTracerPlayback _streaks;
     private Node3D? _muzzle;
     private float _age = float.PositiveInfinity;
 
@@ -32,6 +34,8 @@ internal sealed class SecurityBotMuzzlePlayback
         ArrayMesh weapon, GodotMaterialFactory materials, BsmLevelData level, int seed)
     {
         _random = new(seed);
+        _tracer = muzzle.Tracer;
+        _streaks = new(body, level, materials);
         var socket = muzzle.WeaponMount;
         var basis = new Basis(Rotation(attachment.ModelRotation));
         _rest = basis * new Basis(Vector(socket.AxisX), Vector(socket.AxisY), Vector(socket.AxisZ));
@@ -102,6 +106,7 @@ internal sealed class SecurityBotMuzzlePlayback
 
     public void Fire(float traceDistance)
     {
+        if (_tracer is { } tracer) _streaks.Fire(tracer, (_muzzle ?? _mount).GlobalTransform, traceDistance, _random);
         _age = 0f;
         foreach (var flash in _flashes)
         {
@@ -121,6 +126,7 @@ internal sealed class SecurityBotMuzzlePlayback
 
     public void Advance(float dt)
     {
+        _streaks.Advance(dt);
         foreach (var flash in _flashes)
         {
             float time = _age - flash.Delay;
