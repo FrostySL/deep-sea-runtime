@@ -48,6 +48,7 @@ public sealed class BulkTextureCatalog
     private readonly Dictionary<(string Pkg, string Name), BulkEntry> _byPkgAndName = new(new PairComparer());
     private readonly Dictionary<string, BulkEntry> _byNameUnique = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _ambiguousNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _archiveLengths = new();
 
     private sealed class PairComparer : IEqualityComparer<(string Pkg, string Name)>
     {
@@ -61,6 +62,7 @@ public sealed class BulkTextureCatalog
     }
 
     public int EntryCount => _byPkgAndName.Count;
+    internal IReadOnlyDictionary<string, long> RequiredArchiveLengths => _archiveLengths;
     public int BlkFileCount { get; }
     public string CatalogPath { get; }
 
@@ -82,6 +84,7 @@ public sealed class BulkTextureCatalog
             string blkName = r.ReadFString();
             string blkPath = Path.Combine(blkDir, blkName);
             int entryCount = r.ReadCompactIndex();
+            long requiredLength = _archiveLengths.GetValueOrDefault(blkPath);
 
             for (int e = 0; e < entryCount; e++)
             {
@@ -92,6 +95,8 @@ public sealed class BulkTextureCatalog
                 uint size1 = r.ReadUInt32();
                 _ = r.ReadUInt32(); // size2
                 _ = r.ReadUInt32(); // bulk index
+
+                requiredLength = Math.Max(requiredLength, (long)offset + size1);
 
                 var entry = new BulkEntry(blkPath, pkgName, texName, offset, size1);
                 var key = (pkgName, texName);
@@ -116,6 +121,7 @@ public sealed class BulkTextureCatalog
                     _byNameUnique[texName] = entry;
                 }
             }
+            if (entryCount > 0) _archiveLengths[blkPath] = requiredLength;
         }
     }
 

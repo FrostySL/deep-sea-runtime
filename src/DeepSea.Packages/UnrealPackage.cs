@@ -30,7 +30,7 @@ public sealed class UnrealPackage
 {
     public const uint Magic = 0x9E2A83C1;
     public const uint FlagCompressed = 0x00020000;
-    private const int ChunkSize = 32768;
+    internal const int ChunkSize = 32768;
 
     private readonly byte[] _fileBytes;
     private readonly int[]? _chunkOffsets;

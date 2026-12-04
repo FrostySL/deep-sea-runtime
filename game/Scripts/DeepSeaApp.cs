@@ -85,6 +85,7 @@ public partial class DeepSeaApp : Node3D
 
     public override void _ExitTree()
     {
+        GetTree().Root.CloseRequested -= OnWindowCloseRequested;
         _playtestAdapter?.Detach();
         _playtestAdapter = null;
         _rigLoader?.ClearCaches();
@@ -101,6 +102,11 @@ public partial class DeepSeaApp : Node3D
         GetTree().AutoAcceptQuit = false;
         GetTree().Root.CloseRequested += OnWindowCloseRequested;
         string[] args = OS.GetCmdlineUserArgs();
+        if (args.Length == 0)
+        {
+            PlayerLauncher.Open(this, InitializeGame);
+            return;
+        }
         if (!args.Any(a => a is "--capture-preset" or "--read-camera" or "--write-camera"))
         {
             InitializeGame();
@@ -121,11 +127,17 @@ public partial class DeepSeaApp : Node3D
         }
     }
 
-    private void InitializeGame()
+    private void InitializeGame(string? selectedOriginal = null, string? selectedOverlay = null)
     {
-        ParseArgs();
+        if (selectedOriginal is null) ParseArgs();
+        else
+        {
+            _originalRoot = selectedOriginal;
+            _remasteredRoot = selectedOverlay;
+        }
         if (_originalRoot.Length == 0 || !Directory.Exists(Path.Combine(_originalRoot, "Content", "Maps")))
         {
+            if (selectedOriginal is not null) throw new DirectoryNotFoundException("The selected campaign maps folder is unavailable.");
             GD.PushError("Original campaign maps were not found. Set DEEPSEA_ORIGINAL_ROOT or pass --original-root.");
             ProcessMode = ProcessModeEnum.Disabled;
             _ = QuitAsync(1);
