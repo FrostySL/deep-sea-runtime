@@ -184,6 +184,9 @@ public sealed class PlaytestHostAdapter : IPlaytestHost
         _primaryAttack();
     }
 
+    public bool IsCastPlasmidPending => _player.ViewModel.IsEquippedElectroBoltCasting;
+    public bool CanTriggerCastPlasmid => !IsCastPlasmidPending && _playerState.PlasmidCooldown <= 0f;
+
     public void TriggerCastPlasmid()
     {
         if (_handProfile.ActiveHand != ActiveHandMode.Plasmid && _playerState.HasAnyPlasmid)
