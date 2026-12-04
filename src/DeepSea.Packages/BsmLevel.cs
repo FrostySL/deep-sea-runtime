@@ -1158,19 +1158,9 @@ public static class BsmLevelLoader
 
         if (decodeTextures)
         {
-            var texRefs = lights.Select(light => light.ProjectionTextureRef).Where(id => id > 0).ToHashSet();
-            foreach (var mat in materials.Values)
-            {
-                if (mat.AlbedoTextureRef > 0) texRefs.Add(mat.AlbedoTextureRef);
-                if (mat.NormalTextureRef > 0) texRefs.Add(mat.NormalTextureRef);
-                if (mat.SpecularTextureRef > 0) texRefs.Add(mat.SpecularTextureRef);
-                if (mat.SpecularMaskRef > 0) texRefs.Add(mat.SpecularMaskRef);
-                if (mat.GlossMaskRef > 0) texRefs.Add(mat.GlossMaskRef);
-                if (mat.EmissionTextureRef > 0) texRefs.Add(mat.EmissionTextureRef);
-                if (mat.EmissiveMaskRef > 0) texRefs.Add(mat.EmissiveMaskRef);
-                if (mat.OpacityTextureRef > 0) texRefs.Add(mat.OpacityTextureRef);
-                if (mat.RimTextureRef > 0) texRefs.Add(mat.RimTextureRef);
-            }
+            var projectorRefs = lights.Select(light => light.ProjectionTextureRef).Where(id => id > 0).ToArray();
+            var texRefs = projectorRefs.Concat(materials.Values.SelectMany(MaterialTextureRefs))
+                .Where(id => id > 0).ToHashSet();
 
             var rejectedRemasteredRefs = new HashSet<int>();
             foreach (int tref in texRefs)
@@ -1180,65 +1170,26 @@ public static class BsmLevelLoader
                 if (remRejected) rejectedRemasteredRefs.Add(tref);
                 if (decoded is null) continue;
                 textures[tref] = source.Package == pkg ? decoded : decoded with { ExportRef = tref };
-                switch (decoded.Origin)
+            }
+
+            if (rejectedRemasteredRefs.Count > 0)
+            {
+                ApplyRejectedMaterialTextureFallbacks(materials, textures, rejectedRemasteredRefs,
+                    projectorRefs, pkg.Exports.Count + externalRefs.Count + 1,
+                    tref =>
+                    {
+                        var source = textureOwners.GetValueOrDefault(tref, new(pkg, tref));
+                        return TextureReader.TryDecode(source.Package, source.Index, originalBulk, null);
+                    });
+            }
+
+            foreach (var texture in textures.Values)
+            {
+                switch (texture.Origin)
                 {
                     case TextureDataOrigin.RemasteredBulk: remCount++; break;
                     case TextureDataOrigin.OriginalBulk: origBulkCount++; break;
                     case TextureDataOrigin.Inline: inlineCount++; break;
-                }
-            }
-
-            // Keep material texture sets coherent: when a material's primary albedo or normal map
-            // was re-UV-packed in Remastered, demote its sibling maps (normal/mask/emissive/spec)
-            // back to Original 2007 so every channel shares the same UV atlas.
-            if (remasteredBulk is not null && rejectedRemasteredRefs.Count > 0)
-            {
-                var coherentAlbedos = new HashSet<int>();
-                foreach (var mat in materials.Values)
-                {
-                    if (mat.AlbedoTextureRef > 0 &&
-                        !rejectedRemasteredRefs.Contains(mat.AlbedoTextureRef) &&
-                        !rejectedRemasteredRefs.Contains(mat.NormalTextureRef) &&
-                        textures.TryGetValue(mat.AlbedoTextureRef, out var alb) &&
-                        alb.Origin == TextureDataOrigin.RemasteredBulk)
-                    {
-                        coherentAlbedos.Add(mat.AlbedoTextureRef);
-                    }
-                }
-
-                var demoteRefs = new HashSet<int>();
-                foreach (var mat in materials.Values)
-                {
-                    if (!rejectedRemasteredRefs.Contains(mat.AlbedoTextureRef) &&
-                        !rejectedRemasteredRefs.Contains(mat.NormalTextureRef))
-                        continue;
-
-                    int[] slots =
-                    [
-                        mat.AlbedoTextureRef, mat.NormalTextureRef, mat.SpecularTextureRef,
-                        mat.SpecularMaskRef, mat.GlossMaskRef, mat.EmissionTextureRef,
-                        mat.EmissiveMaskRef, mat.OpacityTextureRef, mat.RimTextureRef
-                    ];
-                    foreach (int slot in slots)
-                    {
-                        if (slot > 0 && !coherentAlbedos.Contains(slot) &&
-                            textures.TryGetValue(slot, out var existing) &&
-                            existing.Origin == TextureDataOrigin.RemasteredBulk)
-                        {
-                            demoteRefs.Add(slot);
-                        }
-                    }
-                }
-
-                foreach (int tref in demoteRefs)
-                {
-                    var source = textureOwners.GetValueOrDefault(tref, new(pkg, tref));
-                    var origDecoded = TextureReader.TryDecode(source.Package, source.Index, originalBulk, null);
-                    if (origDecoded is null) continue;
-                    textures[tref] = source.Package == pkg ? origDecoded : origDecoded with { ExportRef = tref };
-                    remCount--;
-                    if (origDecoded.Origin == TextureDataOrigin.OriginalBulk) origBulkCount++;
-                    else if (origDecoded.Origin == TextureDataOrigin.Inline) inlineCount++;
                 }
             }
         }
@@ -1659,6 +1610,58 @@ public static class BsmLevelLoader
             return id;
         }
     }
+
+    internal static void ApplyRejectedMaterialTextureFallbacks(
+        Dictionary<int, ResolvedMaterial> materials, Dictionary<int, DecodedTexture> textures,
+        IReadOnlySet<int> rejectedRefs, IEnumerable<int> projectorRefs, int firstAlias,
+        Func<int, DecodedTexture?> decodeOriginal)
+    {
+        var originalMaterials = materials.Values.Where(RequiresOriginalTextures).ToArray();
+        var overlayRefs = projectorRefs.Concat(materials.Values.Where(material => !RequiresOriginalTextures(material))
+            .SelectMany(MaterialTextureRefs)).ToHashSet();
+        var originalRefs = new Dictionary<int, int>();
+        int nextAlias = firstAlias;
+
+        foreach (var material in originalMaterials)
+        {
+            materials[material.ExportRef] = material with
+            {
+                AlbedoTextureRef = OriginalRef(material.AlbedoTextureRef),
+                NormalTextureRef = OriginalRef(material.NormalTextureRef),
+                SpecularTextureRef = OriginalRef(material.SpecularTextureRef),
+                SpecularMaskRef = OriginalRef(material.SpecularMaskRef),
+                GlossMaskRef = OriginalRef(material.GlossMaskRef),
+                EmissionTextureRef = OriginalRef(material.EmissionTextureRef),
+                EmissiveMaskRef = OriginalRef(material.EmissiveMaskRef),
+                OpacityTextureRef = OriginalRef(material.OpacityTextureRef),
+                RimTextureRef = OriginalRef(material.RimTextureRef)
+            };
+        }
+
+        bool RequiresOriginalTextures(ResolvedMaterial material) =>
+            rejectedRefs.Contains(material.AlbedoTextureRef) || rejectedRefs.Contains(material.NormalTextureRef);
+
+        int OriginalRef(int sourceRef)
+        {
+            if (originalRefs.TryGetValue(sourceRef, out int originalRef)) return originalRef;
+            if (textures.GetValueOrDefault(sourceRef)?.Origin != TextureDataOrigin.RemasteredBulk) return sourceRef;
+
+            // Other materials and projectors can keep the overlay under the original level key.
+            originalRef = overlayRefs.Contains(sourceRef) ? nextAlias++ : sourceRef;
+            originalRefs[sourceRef] = originalRef;
+            if (decodeOriginal(sourceRef) is { } original)
+                textures[originalRef] = original with { ExportRef = originalRef };
+            else
+                textures.Remove(originalRef);
+            return originalRef;
+        }
+    }
+
+    private static int[] MaterialTextureRefs(ResolvedMaterial material) =>
+    [
+        material.AlbedoTextureRef, material.NormalTextureRef, material.SpecularTextureRef, material.SpecularMaskRef,
+        material.GlossMaskRef, material.EmissionTextureRef, material.EmissiveMaskRef, material.OpacityTextureRef, material.RimTextureRef
+    ];
 
     internal static float ReadYaw(PropertyBag properties)
     {

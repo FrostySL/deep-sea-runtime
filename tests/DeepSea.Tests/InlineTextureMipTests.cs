@@ -41,6 +41,46 @@ internal static class InlineTextureMipTests
         check("remastered_uv_check_handles_bgra8",
             rgbaSame && rgbaSameCorr > 0.99 && !rgbaSwapped && rgbaSwappedCorr < 0.1,
             $"same={rgbaSame}({rgbaSameCorr:F3}) swapped={rgbaSwapped}({rgbaSwappedCorr:F3})");
+
+        CheckSharedTextureFallback(check);
+    }
+
+    private static void CheckSharedTextureFallback(Action<string, bool, string?> check)
+    {
+        var materials = new Dictionary<int, ResolvedMaterial>
+        {
+            [1] = MaterialReader.Neutral(1, "Affected") with
+                { AlbedoTextureRef = 5, NormalTextureRef = 6, SpecularMaskRef = 7, RimTextureRef = 9, GlossMaskRef = 10 },
+            [2] = MaterialReader.Neutral(2, "Compatible") with { AlbedoTextureRef = 5, NormalTextureRef = 8, SpecularMaskRef = 7 },
+            [3] = MaterialReader.Neutral(3, "AffectedAgain") with { AlbedoTextureRef = 5, NormalTextureRef = 6, GlossMaskRef = 10 },
+        };
+        var textures = new Dictionary<int, DecodedTexture>();
+        foreach (int id in new[] { 5, 6, 7, 8, 9, 10 })
+            textures[id] = new(id, $"Fixture.Texture{id}", PackagePixelFormat.Rgba8, 1, 1, [0, 0, 0, 255], false,
+                id == 6 ? TextureDataOrigin.Inline : TextureDataOrigin.RemasteredBulk);
+
+        BsmLevelLoader.ApplyRejectedMaterialTextureFallbacks(materials, textures, new HashSet<int> { 6 }, [10], 11,
+            id => id == 10 ? null : textures[id] with { Origin = TextureDataOrigin.OriginalBulk });
+
+        var affected = materials[1];
+        var compatible = materials[2];
+        check("remastered_shared_texture_fallback_keeps_each_material_coherent",
+            textures[affected.AlbedoTextureRef].Origin == TextureDataOrigin.OriginalBulk &&
+            textures[affected.NormalTextureRef].Origin == TextureDataOrigin.Inline &&
+            textures[affected.SpecularMaskRef].Origin == TextureDataOrigin.OriginalBulk &&
+            textures[compatible.AlbedoTextureRef].Origin == TextureDataOrigin.RemasteredBulk &&
+            textures[compatible.NormalTextureRef].Origin == TextureDataOrigin.RemasteredBulk &&
+            textures[compatible.SpecularMaskRef].Origin == TextureDataOrigin.RemasteredBulk,
+            $"affected={Origins(affected)} compatible={Origins(compatible)}");
+        check("remastered_original_fallback_keeps_projector_and_deduplicates_variants",
+            textures[10].Origin == TextureDataOrigin.RemasteredBulk &&
+            affected.GlossMaskRef > 10 && !textures.ContainsKey(affected.GlossMaskRef) &&
+            materials[3].GlossMaskRef == affected.GlossMaskRef && materials[3].AlbedoTextureRef == affected.AlbedoTextureRef &&
+            affected.RimTextureRef == 9 && textures[9].Origin == TextureDataOrigin.OriginalBulk &&
+            textures.All(entry => entry.Key == entry.Value.ExportRef), null);
+
+        string Origins(ResolvedMaterial material) =>
+            $"{textures[material.AlbedoTextureRef].Origin}/{textures[material.NormalTextureRef].Origin}/{textures[material.SpecularMaskRef].Origin}";
     }
 
     private static byte[] BuildSyntheticDxt1Grid(int blocksX, int blocksY, Func<int, int, ushort> color565)
