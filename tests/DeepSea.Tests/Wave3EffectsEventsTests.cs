@@ -25,6 +25,7 @@ internal static class Wave3EffectsEventsTests
         var catalog = FixtureCatalog();
         CheckCatalogLookup(catalog, Assert);
         CheckEffectStart(catalog, Assert);
+        CheckDelayedEffectStart(catalog, Assert);
         CheckEffectClock(Assert);
         CheckSoundRange(Assert);
         CheckPlayAndStop(catalog, Assert);
@@ -46,6 +47,36 @@ internal static class Wave3EffectsEventsTests
         bool resumed = !group.ShouldHold(104, 0.05, 0.28);
         check("gated_sound_layers_hold_through_lost_scene_time_and_resume_on_the_same_frame",
             started && normal && stalled && bothHeld && waiting && resumed && !group.ShouldHold(104, 0.05, 0.5));
+    }
+
+    private static void CheckDelayedEffectStart(EffectsCatalog catalog, Action<string, bool> check)
+    {
+        var delayedSpeech = SpeechSound with { DelaySeconds = new(0.5f, 0.5f) };
+        var layers = catalog with { SoundEffects = new Dictionary<string, IReadOnlyList<SoundEffectBinding>>
+            { [EffectTag] = [EffectSound, delayedSpeech, delayedSpeech with { SpecName = "CanceledVoice" }] } };
+        var cue = Request("ActionPlayEffectAndWaitForStart", [], ("EffectTag", EffectTag));
+        EffectPlaybackStart? clock = null;
+        var cold = new TaskCompletionSource();
+        var played = new List<string>();
+        var director = new WorldEffectsDirector(layers, (sound, start) =>
+        {
+            clock = start!;
+            var cancel = clock.AddLayer(() => played.Add(sound.SpecName), sound.DelaySeconds.Min);
+            if (sound.SpecName == "CanceledVoice") cancel();
+            return sound.IsVoiceOrSpeech ? cold.Task : Task.CompletedTask;
+        });
+        director.HandleWorldAction(cue);
+        clock!.ShouldHold(100, 1, 0);
+        bool waitedForDecode = !director.HasEffectStarted(cue) && played.Count == 0;
+        cold.SetResult();
+        bool submittedBed = director.HasEffectStarted(cue) && played.SequenceEqual([EffectSound.SpecName]);
+        clock.ShouldHold(101, 0, 0);
+        clock.ShouldHold(102, 0.49, 0.49);
+        bool heldVoice = played.SequenceEqual([EffectSound.SpecName]);
+        clock.ShouldHold(103, 0.01, 0.5);
+        check("scene_layers_share_readiness_and_honor_authored_delay_and_cancellation",
+            waitedForDecode && submittedBed && heldVoice &&
+            played.SequenceEqual([EffectSound.SpecName, SpeechSound.SpecName]));
     }
 
     private static void CheckSoundRange(Action<string, bool> check)
@@ -441,6 +472,12 @@ internal static class Wave3EffectsEventsTests
             catalog.TryGetSounds("1_BathesphereConversation").Any(binding =>
                 binding.IsLocal && binding.OuterRadiusMeters == 30f && binding.SpecName == "scripted_1_bathymurder_SFX"),
             null);
+        var rideSounds = catalog.TryGetSounds("1_BathesphereConversation");
+        check("welcome_ride_sound_spec_offsets_voice_by_2_4_seconds",
+            rideSounds.Any(binding => binding.SpecName == "vo_S_1_Jy_PleaseMister" &&
+                binding.DelaySeconds == new EffectScalarRange(2.4f, 2.4f)) &&
+            rideSounds.Any(binding => binding.SpecName == "scripted_1_bathymurder_SFX" &&
+                binding.DelaySeconds == default), null);
         (string Tag, string Clip)[] nativeVoiceClips =
         [
             ("1_at_BuckUp", "vo_S_1_At_BuckUp"),
