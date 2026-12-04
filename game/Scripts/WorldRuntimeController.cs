@@ -2211,9 +2211,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ScriptRuntime.PublishMessage("MessagePlayerUsedObject", className, actorRef, fields);
     }
 
-    public void OnCombatImpact(Vector3 hitPos, bool isShock, bool isMelee, float damage)
+    public void OnCombatImpact(Vector3 hitPos, bool isShock, bool isMelee, float damage, bool showImpactSpark = true)
     {
-        SpawnImpactSpark(hitPos, isShock ? new Color(0.35f, 0.88f, 1.0f) : new Color(1.0f, 0.76f, 0.32f));
+        if (showImpactSpark)
+            SpawnImpactSpark(hitPos, isShock ? new Color(0.35f, 0.88f, 1.0f) : new Color(1.0f, 0.76f, 0.32f));
 
         if (TryDamageDestructible(hitPos, isShock, isMelee))
             return;

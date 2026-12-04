@@ -24,13 +24,19 @@ internal sealed class NativeScriptedHands
     public MeshInstance3D Mesh { get; }
     public bool IsPlaying => _clip is not null;
     public float DurationSeconds => _clip?.DurationSeconds ?? 0f;
+    public float ClipTimeSeconds => _time;
 
     public NativeScriptedHands(NativeFirstPersonRig source, BsmLevelData level, GodotMaterialFactory materials,
-        Action<AnimationEffectNotify>? notifySound = null)
+        bool equippedIdle = false, Action<AnimationEffectNotify>? notifySound = null)
     {
         _rig = source.Rig;
         _pose = new HavokLocalPose[_rig.Bones.Count];
-        Root = new Node3D { Name = "NativeScriptedHands", Visible = false, Basis = ToCamera };
+        Root = new Node3D
+        {
+            Name = equippedIdle ? "NativeEquippedElectroBoltIdle" : "NativeScriptedHands",
+            Visible = false,
+            Basis = ToCamera
+        };
         _skeleton = new Skeleton3D { Name = "NativeHandSkeleton" };
         Root.AddChild(_skeleton);
         for (int i = 0; i < _rig.Bones.Count; i++)
@@ -57,7 +63,7 @@ internal sealed class NativeScriptedHands
             ExtraCullMargin = 2f
         };
         _skeleton.AddChild(Mesh);
-        _effects = new NativeHandEffects(level, materials, this, notifySound);
+        _effects = new NativeHandEffects(level, materials, this, equippedIdle, notifySound);
         foreach (var (name, socket) in source.Sockets)
         {
             int bone = _rig.FindBone(socket.Bone);
@@ -88,13 +94,13 @@ internal sealed class NativeScriptedHands
         return true;
     }
 
-    public void Advance(float dt)
+    public void Advance(float dt, bool processEffects = true)
     {
         if (_clip is null) return;
         float current = _time + dt * _rate;
         _time = _loop ? current % _clip.DurationSeconds : Math.Min(current, _clip.DurationSeconds);
         ApplyPose();
-        _effects.Advance(_time, _loop && current >= _clip.DurationSeconds, dt);
+        if (processEffects) _effects.Advance(_time, _loop && current >= _clip.DurationSeconds, dt);
     }
 
     public void Stop(bool resetEffects = false)

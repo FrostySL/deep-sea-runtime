@@ -36,6 +36,7 @@ public static class Wave6PlaytestRunnerTests
         CheckTimeouts(check);
         CheckCheckpointFailure(check);
         CheckOtherCommands(check);
+        CheckDeferredPlasmidCast(check);
     }
 
     private static void CheckJsonValidation(Action<string, bool, string?> check)
@@ -204,6 +205,23 @@ public static class Wave6PlaytestRunnerTests
 
     private static string WithStep(string step) => $$"""{ "name": "Validation fixture", "steps": [{{step}}] }""";
 
+    private static void CheckDeferredPlasmidCast(Action<string, bool, string?> check)
+    {
+        var host = new MockPlaytestHost { CastWindup = 0.25f, CastCycle = 1f };
+        var runner = PlaytestScriptRunner.LoadFromJson("""
+            { "steps": [
+              { "kind": "cast_plasmid", "count": 2, "yaw_degrees": 30, "pitch_degrees": 0 },
+              { "kind": "look_at", "yaw_degrees": 90, "pitch_degrees": 0 }
+            ] }
+            """);
+        RunToEnd(runner, host);
+        var casts = host.Actions.Where(action => action.Name == "cast").Select(action => action.Time).ToArray();
+        var results = runner.BuildTelemetryReport().StepResults;
+        check("wave6_playtest_repeated_cast_waits_for_cooldown_and_last_release",
+            runner.Succeeded && casts.Length == 2 && casts[1] - casts[0] >= host.CastCycle &&
+            results[1].StartedAtSeconds - casts[1] >= host.CastWindup, runner.FailureReason);
+    }
+
     private static void RunToEnd(PlaytestScriptRunner runner, MockPlaytestHost host)
     {
         for (int tick = 0; tick < 160 && !runner.IsFinished; tick++)
@@ -308,8 +326,15 @@ public static class Wave6PlaytestRunnerTests
                 EnemiesAlive = 0;
         }
 
+        private float castStartedAt = float.NegativeInfinity;
+        public float CastWindup { get; init; }
+        public float CastCycle { get; init; }
+        public bool IsCastPlasmidPending => ElapsedSeconds < castStartedAt + CastWindup;
+        public bool CanTriggerCastPlasmid => !IsCastPlasmidPending && ElapsedSeconds >= castStartedAt + CastCycle;
+
         public void TriggerCastPlasmid()
         {
+            castStartedAt = ElapsedSeconds;
             Actions.Add(("cast", ElapsedSeconds));
             eventAvailableAt = ElapsedSeconds + 0.375f;
         }

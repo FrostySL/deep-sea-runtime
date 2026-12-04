@@ -217,7 +217,8 @@ public static partial class EffectsCatalogReader
                                             Add(handVisuals, tag, new FirstPersonVisualEffectBinding(tag, specification.Name,
                                                 effect.Name, specification.AttachmentBone, specification.AttachToSource,
                                                 specification.LocationOffsetMeters, specification.RotationOffset,
-                                                handEffect.OverlayMaterial, handEffect.Emitters));
+                                                handEffect.OverlayMaterial, handEffect.Emitters)
+                                            { AutoResetDelaySeconds = handEffect.AutoResetDelaySeconds });
                                     }
                                 }
                                 if (aliveSource is not null)

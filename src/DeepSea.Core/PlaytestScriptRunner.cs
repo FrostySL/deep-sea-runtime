@@ -126,6 +126,8 @@ public interface IPlaytestHost
     void SetLookAngles(float yawRadians, float pitchRadians);
     void TriggerInteract();
     void TriggerPrimaryAttack();
+    bool IsCastPlasmidPending { get; }
+    bool CanTriggerCastPlasmid { get; }
     void TriggerCastPlasmid();
     void TriggerSwapHand(ActiveHandMode? desiredHand);
     void TriggerSelectWeapon(ActiveWeaponKind weapon);
@@ -277,7 +279,10 @@ public sealed class PlaytestScriptRunner
                 host.TriggerSelectWeapon(Enum.Parse<ActiveWeaponKind>(step.Weapon!, ignoreCase: true));
                 return true;
             case PlaytestStepKind.CastPlasmid:
-                return RepeatAction(step, obs, host, step.Count, host.TriggerCastPlasmid, out failure);
+                if (_actionsTriggered >= step.Count) return !host.IsCastPlasmidPending;
+                return host.CanTriggerCastPlasmid &&
+                       RepeatAction(step, obs, host, step.Count, host.TriggerCastPlasmid, out failure) &&
+                       !host.IsCastPlasmidPending;
             case PlaytestStepKind.InjectEvent:
                 host.InjectScriptEvent(step.MessageClass!, step.SenderLabel!,
                     step.Fields?.ToDictionary(field => field.Key, field => ReadEventField(field.Value)));

@@ -175,7 +175,8 @@ public partial class DeepSeaApp : Node3D
         _player.ViewModel.HandSequenceCompleted += seq => _worldRuntime?.CutsceneDirector.CompleteSequence(seq);
 
         _handProfile.FireWeaponRequested += PerformPrimaryAttack;
-        _handProfile.CastPlasmidRequested += PerformElectroBolt;
+        _handProfile.CastPlasmidRequested += RequestElectroBolt;
+        _player.ViewModel.EquippedElectroBoltReleased += PerformElectroBolt;
         _handProfile.SwapStarted += () => _audio.PlaySfx("switch");
         _player.ViewModel.BindPlayerState(_playerState);
         _player.ViewModel.BindHandProfile(_handProfile);
@@ -527,7 +528,7 @@ public partial class DeepSeaApp : Node3D
                 var runner = PlaytestScriptRunner.LoadFromFile(_playtestScriptPath!);
                 _playtestAdapter = new PlaytestHostAdapter(
                     runner, _player, _playerState, _handProfile, _worldRuntime, _enemyManager,
-                    PerformInteract, PerformPrimaryAttack, PerformElectroBolt,
+                    PerformInteract, PerformPrimaryAttack, RequestElectroBolt,
                     TrySelectPlayerWeapon, SkipActiveCutsceneAndLocks);
                 GD.Print($"[Deep Sea Runtime] Playtest script loaded: {Path.GetFileName(_playtestScriptPath)} ({runner.Definition.Steps.Count} steps)");
             }
@@ -586,6 +587,8 @@ public partial class DeepSeaApp : Node3D
         _damageFlashTimer = 0.28f;
         if (_playerState.Health <= 0f && _builtLevel is not null)
         {
+            _player.ViewModel.ClearElectroBoltPresentation();
+            EquippedElectroBoltImpact.Clear(_builtLevel.Root);
             var invSnapshot = _worldRuntime?.InventoryDirector.CaptureSnapshot();
             _playerState.RestoreFromSave(new PlayerSaveState(
                 _currentMap, 0, 0, 0, 0, 0, 75f, 60f,
@@ -1005,8 +1008,18 @@ public partial class DeepSeaApp : Node3D
         }
     }
 
+    private void RequestElectroBolt()
+    {
+        if (!_playerState.HasElectroBolt || _playerState.PlasmidCooldown > 0f || _player.ViewModel.IsEquippedElectroBoltCasting)
+            return;
+        if ((_playerState.Eve >= _playerState.ElectroBoltEveCost || _playerState.EveHypos > 0) &&
+            _player.ViewModel.TryBeginEquippedElectroBolt()) return;
+        PerformElectroBolt();
+    }
+
     private void PerformElectroBolt()
     {
+        if (_player.InputLocked || _worldRuntime?.CutsceneDirector.IsPlayerInputLocked == true) return;
         var res = _playerState.TryCastElectroBolt();
         if (!res.Fired)
         {
@@ -1014,18 +1027,24 @@ public partial class DeepSeaApp : Node3D
             return;
         }
 
+        _gameplayHud.UpdateVitals(_playerState);
         _audio.PlaySfx("electro_bolt");
-        bool hit = RaycastFromCamera(res.RangeMeters, out var worldHit, out var hitRid);
+        bool hit = RaycastFromCamera(res.RangeMeters, out var worldHit, out var hitRid, out var normal);
         if (!hit)
             worldHit = _player.Camera.GlobalPosition - _player.Camera.GlobalBasis.Z * res.RangeMeters;
 
         Vector3 localHit = _player.Camera.ToLocal(worldHit);
         _player.ViewModel.TriggerElectroBolt(localHit);
+        bool surfaceFlash = hit && _builtLevel is { } built && _currentLevelData is { } level &&
+            EquippedElectroBoltImpact.TryPlay(built.Root, level, built.MaterialFactory, worldHit, normal);
         _enemyManager?.TryHitEnemy(hitRid, worldHit, res.Damage, isShock: true, isWrench: false);
-        _worldRuntime?.OnCombatImpact(worldHit, isShock: true, isMelee: false, res.Damage);
+        _worldRuntime?.OnCombatImpact(worldHit, isShock: true, isMelee: false, res.Damage, showImpactSpark: !surfaceFlash);
     }
 
-    private bool RaycastFromCamera(float maxRange, out Vector3 hitPoint, out Rid hitRid)
+    private bool RaycastFromCamera(float maxRange, out Vector3 hitPoint, out Rid hitRid) =>
+        RaycastFromCamera(maxRange, out hitPoint, out hitRid, out _);
+
+    private bool RaycastFromCamera(float maxRange, out Vector3 hitPoint, out Rid hitRid, out Vector3 normal)
     {
         var from = _player.Camera.GlobalPosition;
         var to = from - _player.Camera.GlobalBasis.Z * maxRange;
@@ -1036,10 +1055,12 @@ public partial class DeepSeaApp : Node3D
         {
             hitPoint = posVar.AsVector3();
             hitRid = result.TryGetValue("rid", out var rVar) ? rVar.AsRid() : default;
+            normal = result.TryGetValue("normal", out var nVar) ? nVar.AsVector3() : Vector3.Zero;
             return true;
         }
         hitPoint = to;
         hitRid = default;
+        normal = Vector3.Zero;
         return false;
     }
 
@@ -1178,6 +1199,8 @@ public partial class DeepSeaApp : Node3D
             }
             else if (_worldRuntime is not null)
             {
+                _player.ViewModel.ClearElectroBoltPresentation();
+                if (_builtLevel is { } current) EquippedElectroBoltImpact.Clear(current.Root);
                 _player.Teleport(new Vector3(save.PosX, save.PosY, save.PosZ), save.Yaw, save.Pitch);
                 _enemyManager?.ClearFacingEffects();
                 _worldRuntime.RestoreSave(save);
