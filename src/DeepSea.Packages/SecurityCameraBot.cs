@@ -7,6 +7,7 @@ public sealed record SecurityCameraBot(string PawnClass, string Label, int MeshR
     public IReadOnlyDictionary<string, SecurityBotSocket> Sockets { get; init; } = new Dictionary<string, SecurityBotSocket>();
     public string MeshName { get; init; } = "";
     public SecurityBotGun? Gun { get; init; }
+    public SecurityBotMuzzle? Muzzle { get; init; }
 
     internal static Dictionary<int, SecurityCameraBot> Read(UnrealPackage map, ClassDefaultsReader defaults,
         IReadOnlyList<ActorPlacementMetadata> placements, Func<PackageObjectReference?, int> loadMesh,
@@ -44,6 +45,7 @@ public sealed record SecurityCameraBot(string PawnClass, string Label, int MeshR
                 Sockets = sockets,
                 MeshName = meshSource.Package.GetFullName(meshSource.Index),
                 Gun = EffectsCatalogReader.ReadSecurityBotGun(map, defaults, props),
+                Muzzle = EffectsCatalogReader.ReadSecurityBotMuzzle(map, defaults, pawn, sockets, loadMesh, loadMaterial)
             };
             byPawn.Add(pawn, bot);
             bots.Add(actor.Actor.Index, bot);
