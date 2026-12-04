@@ -44,6 +44,8 @@ public sealed record PropBodyMaterial(float Density, float SolidsFraction, float
 
 public static class PropDynamicsReader
 {
+    private const byte PhysicsHavok = 1; // Engine.Actor.EPhysics.PHYS_Havok.
+
     public static (Dictionary<int, PropImpulseBox> Forces, Dictionary<int, PropBodyMaterial> Bodies) Read(
         UnrealPackage package, ClassDefaultsReader defaults, IReadOnlyList<ActorPlacementMetadata> placements)
     {
@@ -61,8 +63,7 @@ public static class PropDynamicsReader
                 PropImpulseBox.FromNative(actor, type, shape) is { } force)
                 forces.Add(actor.Actor.Index, force);
 
-            if (actor.StaticMesh is null || !properties.GetBool("bBlockHavok") ||
-                !defaults.IsDerivedFrom(package, actor.Actor.ClassIndex, "PhysicalReactiveActor") ||
+            if (actor.StaticMesh is null || !properties.GetBool("bBlockHavok") || !UsesPropPhysics(actor) ||
                 ReadClass(effective, "HavokDataClass") is not { } data) continue;
 
             var material = ReadClass(data, "Material")?.Properties;
@@ -73,6 +74,12 @@ public static class PropDynamicsReader
                 material?.GetFloat("AngularDamping") ?? 0, float.IsFinite(fallback) && fallback > 0 ? fallback : 1));
         }
         return (forces, bodies);
+
+        bool UsesPropPhysics(ActorPlacementMetadata actor) =>
+            defaults.IsDerivedFrom(package, actor.Actor.ClassIndex, "PhysicalReactiveActor") ||
+            (actor.EffectiveProperties.Properties.TryGet("Physics", out var physics) &&
+             physics is { Kind: PropertyKind.Byte, Value: PhysicsHavok } &&
+             defaults.IsDerivedFrom(package, actor.Actor.ClassIndex, "PhysicalStaticMeshContainer"));
 
         PackageObjectReference? Resolve(ActorPropertyMetadata owner, string field) =>
             owner.Properties.TryGet(field, out var value) && value is { Kind: PropertyKind.Object, Value: int index } &&

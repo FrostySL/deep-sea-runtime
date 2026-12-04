@@ -75,6 +75,10 @@ internal static class Wave9PropImpulseTests
             var wrongType = Place(17, 1, force);
             var movable = Place(14, 5, body);
             var stationary = Place(15, 6, body);
+            body.Add(new("Physics", 0, PropertyKind.Byte, null, (byte)1, []));
+            var physicalContainer = Place(18, 11, body);
+            body.Add(new("Physics", 0, PropertyKind.Byte, null, (byte)0, []));
+            var staticContainer = Place(19, 11, body);
             body.Add(new("bBlockHavok", 0, PropertyKind.Bool, null, false, []));
             var unblocked = Place(16, 5, body);
 
@@ -85,6 +89,9 @@ internal static class Wave9PropImpulseTests
                 box.Impulse == Vector3.UnitX * 5 && box.HalfExtents == Vector3.One, $"boxes = {forces.Count}");
             check("wave9_prop_reader_requires_physical_ancestry_and_havok_blocking",
                 bodies.Count == 1 && bodies.ContainsKey(14), $"bodies = {bodies.Count}");
+            var (_, containers) = PropDynamicsReader.Read(package, defaults, [physicalContainer, staticContainer]);
+            check("wave9_prop_reader_requires_havok_physics_for_physical_static_mesh_containers",
+                containers.Count == 1 && containers.ContainsKey(18), $"container bodies = {containers.Count}");
 
             ActorPlacementMetadata Place(int id, int classRef, PropertyBag values)
             {
@@ -104,7 +111,7 @@ internal static class Wave9PropImpulseTests
     {
         string[] names = ["None", "HavokForceActor", "HavokForceTypeTriggeredImpulse", "HavokForceBox",
             "PhysicalReactiveActor", "FixtureDebris", "FixtureProps", "Type", "Box", "Mesh",
-            "Impulse", "Height", "Width", "Breadth"];
+            "PhysicalStaticMeshContainer", "FixtureContainer", "Impulse", "Height", "Width", "Breadth"];
         using var stream = File.Create(path);
         using var writer = new BinaryWriter(stream);
         stream.Position = 64;
@@ -118,10 +125,10 @@ internal static class Wave9PropImpulseTests
             writer.Write(0L);
         }
         int exportsStart = (int)stream.Position;
-        for (byte id = 1; id <= 9; id++)
+        for (byte id = 1; id <= 11; id++)
         {
             writer.Write((byte)(id == 7 ? 2 : id == 8 ? 3 : 0));
-            writer.Write((byte)(id == 5 ? 4 : 0)); // FixtureDebris derives from PhysicalReactiveActor.
+            writer.Write((byte)(id == 5 ? 4 : id == 11 ? 10 : 0));
             writer.Write(0L);
             WriteName(id);
             writer.Write(0L);
@@ -141,7 +148,7 @@ internal static class Wave9PropImpulseTests
         writer.Write(0);
         writer.Write(names.Length);
         writer.Write(namesStart);
-        writer.Write(9);
+        writer.Write(11);
         writer.Write(exportsStart);
         writer.Write(0);
         writer.Write(exportsStart);
