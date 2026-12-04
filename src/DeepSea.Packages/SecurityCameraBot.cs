@@ -6,6 +6,7 @@ public sealed record SecurityCameraBot(string PawnClass, string Label, int MeshR
     public IReadOnlyList<SecurityBotLamp> Lamps { get; init; } = [];
     public IReadOnlyDictionary<string, SecurityBotSocket> Sockets { get; init; } = new Dictionary<string, SecurityBotSocket>();
     public string MeshName { get; init; } = "";
+    public SecurityBotGun? Gun { get; init; }
 
     internal static Dictionary<int, SecurityCameraBot> Read(UnrealPackage map, ClassDefaultsReader defaults,
         IReadOnlyList<ActorPlacementMetadata> placements, Func<PackageObjectReference?, int> loadMesh,
@@ -31,6 +32,7 @@ public sealed record SecurityCameraBot(string PawnClass, string Label, int MeshR
             int mesh = loadMesh(meshSource);
             if (mesh == 0) continue;
             string className = pawn.Package.GetFullName(pawn.Index);
+            var sockets = SecurityBotSocket.Read(meshSource.Package, meshSource.Index);
             var bot = new SecurityCameraBot(className, BsmLevelLoader.ResolveClassLabel(defaults, pawn)
                 ?? pawn.Package.GetObjectName(pawn.Index), mesh,
                 props.Properties.GetFloat("AirSpeed") * UnrealCoords.UnitToMeters,
@@ -39,8 +41,9 @@ public sealed record SecurityCameraBot(string PawnClass, string Label, int MeshR
                 props.Properties.GetFloat("CollisionHeight") * 2 * UnrealCoords.UnitToMeters)
             {
                 Lamps = EffectsCatalogReader.ReadSecurityBotLamps(map, defaults, pawn, loadMaterial),
-                Sockets = SecurityBotSocket.Read(meshSource.Package, meshSource.Index),
-                MeshName = meshSource.Package.GetFullName(meshSource.Index)
+                Sockets = sockets,
+                MeshName = meshSource.Package.GetFullName(meshSource.Index),
+                Gun = EffectsCatalogReader.ReadSecurityBotGun(map, defaults, props),
             };
             byPawn.Add(pawn, bot);
             bots.Add(actor.Actor.Index, bot);

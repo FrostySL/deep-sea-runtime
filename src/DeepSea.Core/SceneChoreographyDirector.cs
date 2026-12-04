@@ -8,7 +8,10 @@ public sealed record AiSpawnRequest(long SpawnId, string AiTypeName, EnemyArchet
     public SecurityBotPose? SecurityBotPose { get; init; }
 }
 
-public sealed record SecurityBotPose(float X, float Y, float Z, float Yaw);
+public sealed record SecurityBotPose(float X, float Y, float Z, float Yaw)
+{
+    public SecurityBotAttackSnapshot? Attack { get; init; }
+}
 
 public sealed record ReactiveActorSpawnRequest(long SpawnId, string ActorClassName, string TargetActorLabel,
     string ActorLabel, bool StartsPhysical);
