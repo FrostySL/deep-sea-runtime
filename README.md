@@ -61,6 +61,17 @@ Run these commands from the repository root. Bootstrap downloads the pinned Godo
 ./scripts/test.ps1 -Mode UnitOnly -Configuration Release
 ```
 
+### Linux x64
+
+The same scripts run natively on Linux x64 with [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/install-other-linux) (`pwsh`), the .NET 10 SDK, `curl` and a Vulkan driver. Bootstrap downloads the pinned Linux build of Godot 4.7.2 .NET (`engineLinux` in [toolchain.json](toolchain.json)) and checks its SHA-256. **Vulkan is the Linux default** and `-Driver d3d12` is rejected. Steam installations under `$XDG_DATA_HOME/Steam` (default `~/.local/share/Steam`) and `~/.steam/steam` are discovered automatically. Otherwise, set `DEEPSEA_ORIGINAL_ROOT`. The cache defaults to `$XDG_DATA_HOME/DeepSeaRuntime/cache`. Linux paths are case-sensitive, so `DEEPSEA_ORIGINAL_ROOT` must name the folder that contains `Content/Maps` with exactly that spelling. The window check (`verify-window.ps1`) and Windows packaging remain Windows-only.
+
+```sh
+pwsh ./scripts/bootstrap.ps1
+pwsh ./scripts/build.ps1
+pwsh ./scripts/test.ps1 -Mode UnitOnly -Configuration Release
+DEEPSEA_ORIGINAL_ROOT=/path/to/BioShock pwsh ./scripts/play.ps1
+```
+
 Starting the player without game arguments opens the launcher. It looks for the original BioShock (2007) PC game on Steam. You can also choose the folder containing `Content/Maps`. **Play Welcome** becomes available when the required files pass the checks. The launcher remembers your folders and texture choice in `user://launcher.cfg`.
 
 The command-line tools also discover Steam installations automatically. To select an installation explicitly, set its variable in the same PowerShell session.
@@ -69,7 +80,7 @@ The command-line tools also discover Steam installations automatically. To selec
 | --- | --- |
 | `DEEPSEA_ORIGINAL_ROOT` | Original PC installation for the campaign and data-backed checks. |
 | `DEEPSEA_REMASTERED_ROOT` | Optional Remastered installation containing `ContentBaked/pc/BulkContent` for the texture overlay. |
-| `DEEPSEA_CACHE_ROOT` | Writable directory for generated data, separate from either installation. Defaults to `%LOCALAPPDATA%\DeepSeaRuntime\cache` on Windows. |
+| `DEEPSEA_CACHE_ROOT` | Writable directory for generated data, separate from either installation. Defaults to `%LOCALAPPDATA%\DeepSeaRuntime\cache` on Windows and `$XDG_DATA_HOME/DeepSeaRuntime/cache` (default `~/.local/share/...`) on Linux. |
 
 ```powershell
 $env:DEEPSEA_ORIGINAL_ROOT = Read-Host 'Original game installation folder'

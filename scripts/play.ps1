@@ -7,9 +7,10 @@ param(
     [string]$Screenshot = '',
     [int]$SmokeFrames = 0,
     [int]$Landmark = -1,
-    [ValidateSet('d3d12', 'vulkan')][string]$Driver = 'd3d12'
+    [ValidateSet('d3d12', 'vulkan')][string]$Driver = ''
 )
 . "$PSScriptRoot/common.ps1"
+if (-not $Driver) { $Driver = $DefaultRenderingDriver }
 Push-Location $RepoRoot
 try {
     Assert-Toolchain

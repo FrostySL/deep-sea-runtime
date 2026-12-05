@@ -11,7 +11,7 @@ try {
             New-Item -ItemType Directory -Force -Path $GodotDownloadDir | Out-Null
             $archivePath = Join-Path $GodotDownloadDir $Package.file
             if (-not (Test-Path -LiteralPath $archivePath)) {
-                Invoke-Checked curl.exe @('-fL', '--retry', '2', '-o', $archivePath, $Package.url)
+                Invoke-Checked $(if ($IsLinuxHost) { 'curl' } else { 'curl.exe' }) @('-fL', '--retry', '2', '-o', $archivePath, $Package.url)
             }
         }
         $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
@@ -22,9 +22,11 @@ try {
     }
 
     if (-not (Test-Path -LiteralPath $GodotConsole)) {
-        $engineArchive = Get-PinnedArchive $pins.engine
+        $engineArchive = Get-PinnedArchive $(if ($IsLinuxHost) { $pins.engineLinux } else { $pins.engine })
         Expand-Archive -LiteralPath $engineArchive -DestinationPath (Join-Path $GodotDownloadDir '4.7.2') -Force
     }
+    # Expand-Archive does not keep Unix permissions, so restore the executable bit (also after an interrupted run).
+    if ($IsLinuxHost -and (Test-Path -LiteralPath $GodotConsole)) { Invoke-Checked chmod @('+x', $GodotConsole) }
     if ($ExportTemplates) {
         $templateArchive = Get-PinnedArchive $pins.templates
         $templateDir = Join-Path $GodotDownloadDir 'templates'
