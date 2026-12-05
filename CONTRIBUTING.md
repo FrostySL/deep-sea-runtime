@@ -21,7 +21,7 @@ Open a draft when you want feedback on work in progress. The policy check can re
 
 Count additions **plus** deletions. The limits apply to bug fixes, features and maintenance. Give each independently useful and testable change its own PR. If one fix addresses several reports with the same cause, put one issue in the related-issue field, link the others in the description, and show evidence for each report.
 
-## Clean-room contributions
+## Source provenance and independent contributions
 
 Submit work you have the right to license under GPL version 3 only. Identify the source, license and required notices of third-party material. Treat installed games as read-only. Keep proprietary source, decompiler output, game files, extracted assets, SDK binaries and generated caches out of commits and attachments. Create synthetic test inputs from scratch. Direct questions about the origin of code or assets to the maintainer privately. [Reporting policy](SECURITY.md)
 
