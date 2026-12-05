@@ -12,16 +12,16 @@ if (-not $env:NUGET_PACKAGES) { $env:NUGET_PACKAGES = Join-Path $ToolchainScratc
 $GodotDownloadDir = Join-Path $RepoRoot 'artifacts/tools/godot'
 $SharedGodotDir = Join-Path $RepoRoot 'local/tools/godot'
 # Windows and Linux x64 use different pinned Godot .NET archives (toolchain.json: engine, engineLinux).
-# $IsLinux and $IsMacOS exist only in PowerShell 6+; they are $null (false) in Windows PowerShell 5.1,
-# which play.cmd falls back to.
-$IsLinuxHost = [bool]$IsLinux
-if ($IsMacOS) {
-    throw 'The scripts support Windows x64 and Linux x64.'
+# $IsLinux and $IsMacOS exist only in PowerShell 6+. Windows PowerShell 5.1 (the play.cmd fallback) lacks
+# them, so read them without tripping Set-StrictMode.
+$IsLinuxHost = [bool](Get-Variable IsLinux -ValueOnly -ErrorAction Ignore)
+# Other hosts can still run the .NET-only commands; Assert-Toolchain and bootstrap reject them.
+$UnsupportedHost = if (Get-Variable IsMacOS -ValueOnly -ErrorAction Ignore) {
+    'The Godot scripts support Windows x64 and Linux x64.'
+} elseif ($IsLinuxHost -and [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {
+    'Linux support covers x64 only.'
 }
 if ($IsLinuxHost) {
-    if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {
-        throw 'Linux support covers x64 only.'
-    }
     $enginePath = '4.7.2/Godot_v4.7.2-stable_mono_linux_x86_64/Godot_v4.7.2-stable_mono_linux.x86_64'
 } else {
     $enginePath = '4.7.2/Godot_v4.7.2-stable_mono_win64/Godot_v4.7.2-stable_mono_win64_console.exe'
@@ -44,6 +44,7 @@ function Assert-DotnetSdk {
 
 function Assert-Toolchain {
     Assert-DotnetSdk
+    if ($UnsupportedHost) { throw $UnsupportedHost }
     if (-not (Test-Path -LiteralPath $GodotConsole)) {
         throw 'Godot 4.7.2 .NET was not found. Run ./scripts/bootstrap.ps1 first.'
     }
