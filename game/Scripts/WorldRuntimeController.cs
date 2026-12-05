@@ -20,6 +20,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public Vector3 SlideOffset { get; }
         public AnimationPlayer? AnimPlayer { get; }
         public NativeRigPlayer? NativeRig { get; }
+        public ScriptedDoorPlayback? ScriptedPlayback { get; }
         public string? OpenClipName { get; }
         public string? CloseClipName { get; }
         public List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)> SplitLeaves { get; }
@@ -34,11 +35,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             StandardMaterial3D statusMat, Vector3 localCenter, Vector3 slideOffset,
             AnimationPlayer? animPlayer = null, string? openClipName = null, string? closeClipName = null,
             List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)>? splitLeaves = null,
-            NativeRigPlayer? nativeRig = null)
+            NativeRigPlayer? nativeRig = null, ScriptedDoorPlayback? scriptedPlayback = null)
         {
             Data = data; Root = root; Panel = panel; Collider = collider; StatusMat = statusMat;
             LocalCenter = localCenter; SlideOffset = slideOffset;
             AnimPlayer = animPlayer; NativeRig = nativeRig; OpenClipName = openClipName; CloseClipName = closeClipName;
+            ScriptedPlayback = scriptedPlayback;
             SplitLeaves = splitLeaves ?? new();
             Locked = data.InitiallyLocked;
         }
@@ -938,6 +940,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _startedSequenceIdsThisAction.Add(seq.SequenceId);
         if (!seq.IsFirstPersonHands)
         {
+            DoorState? door = seq.ActorRef != 0
+                ? _doorsByRef.GetValueOrDefault(seq.ActorRef)
+                : _doorsByLabel.GetValueOrDefault(seq.ActorLabel);
+            if (door?.ScriptedPlayback?.TryStart(seq) == true)
+            {
+                if (door.ScriptedPlayback.DestinationOpen is bool open)
+                    door.Open = open;
+                return;
+            }
+
             var targets = new List<SetpieceRigState>();
             if (seq.ActorRef != 0 && _setpiecesByRef.TryGetValue(seq.ActorRef, out var byRef))
                 targets.Add(byRef);
@@ -1192,6 +1204,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnCutsceneSequenceStopped(ActiveSequenceActor seq)
     {
+        DoorState? door = seq.ActorRef != 0
+            ? _doorsByRef.GetValueOrDefault(seq.ActorRef)
+            : _doorsByLabel.GetValueOrDefault(seq.ActorLabel);
+        door?.ScriptedPlayback?.Stop(seq);
         foreach (var sp in _setpieces)
         {
             if (sp.ActiveSequence?.SequenceId == seq.SequenceId)
@@ -1675,9 +1691,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             var splitLeaves = new List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)>();
 
             SkeletalMeshData? doorLevelMesh = d.SkeletalMeshRef > 0 ? _level.SkeletalMeshes.GetValueOrDefault(d.SkeletalMeshRef) : null;
-            var createdNativeDoor = !isLoadRoomDoor && d.MeshReference is { } doorMeshSource
+            var createdNativeDoor = d.MeshReference is { } doorMeshSource
                 ? NativeRigPlayer.TryCreate(doorMeshSource, _level, _matFactory, doorLevelMesh, d.MaterialOverrideRefs,
-                    allowMeshless: d.Attachments.Count > 0, castShadows: true, resolveRagdollPair: true,
+                    allowMeshless: !isLoadRoomDoor && d.Attachments.Count > 0, castShadows: true, resolveRagdollPair: true,
                     name: $"NativeDoor_{d.Label}")
                 : null;
             if (createdNativeDoor is null && !isLoadRoomDoor)
@@ -1701,7 +1717,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 bool hasLeafAabb = false;
                 var mountedLeafNodes = new List<(string Socket, Node3D Holder)>();
 
-                foreach (var att in d.Attachments)
+                // Load-room attachments are collision proxies for the skinned door and lever.
+                foreach (var att in isLoadRoomDoor ? Array.Empty<ActorAttachment>() : d.Attachments)
                 {
                     ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
                         ? sm
@@ -1959,7 +1976,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             _runtimeRoot.AddChild(root);
 
             var st = new DoorState(d, root, panel, col, statusMat, boxCenter, slideOffset,
-                doorAnimPlayer, openClipName, closeClipName, splitLeaves, nativeDoorRig);
+                doorAnimPlayer, openClipName, closeClipName, splitLeaves, nativeDoorRig,
+                isLoadRoomDoor && nativeDoorRig is not null ? new ScriptedDoorPlayback(nativeDoorRig) : null);
             _doors.Add(st);
             _level.SkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var diagnosticMesh);
             int doorMaterialRef = diagnosticMesh?.Sections.FirstOrDefault()?.MaterialRef ?? 0;
@@ -2248,6 +2266,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var d in _doors)
         {
             d.NativeRig?.Advance(dt);
+            if (d.ScriptedPlayback is { } playback)
+            {
+                bool canPass = playback.CanPass(d.Open);
+                d.Collider.Disabled = canPass;
+                d.OpenFraction = canPass ? 1f : 0f;
+                if (playback.CompletedSequence is { } sequence)
+                    CutsceneDirector.CompleteSequence(sequence);
+                continue;
+            }
+
             float target = d.Open ? 1f : 0f;
             if (MathF.Abs(d.OpenFraction - target) > 0.001f)
             {
@@ -2735,6 +2763,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private void SetDoorOpen(DoorState d, bool open)
     {
         if (d.Open == open) return;
+        if (d.ScriptedPlayback?.Active is { } sequence)
+        {
+            if (!sequence.Loop) return;
+            CutsceneDirector.CompleteSequence(sequence);
+        }
         d.Open = open;
         if (d.UsesSkeletalAnim && d.NativeRig is { } nativeDoor)
         {
@@ -3198,10 +3231,25 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         return false;
     }
 
-    public double? GetExpectedWorldActionDuration(WorldActionRequest request) =>
-        request.ActionClass == "ActionWaitForQuestLogToFinish" && !StoryDirector.IsWorldActionComplete(request)
-            ? _activeRadioLogDuration
-            : CutsceneDirector.GetExpectedHandActionDuration(request);
+    public double? GetExpectedWorldActionDuration(WorldActionRequest request)
+    {
+        if (request.ActionClass == "ActionWaitForQuestLogToFinish" && !StoryDirector.IsWorldActionComplete(request))
+            return _activeRadioLogDuration;
+
+        if (request.ActionClass == "ActionPlayAnimation" &&
+            _sequenceWaits.TryGetValue((request.ScriptRef, request.ActionRef), out var wait) &&
+            ReferenceEquals(wait.Request, request))
+        {
+            var duration = _doors.Select(door => door.ScriptedPlayback)
+                .Where(playback => playback?.Active is { } sequence && wait.SequenceIds.Contains(sequence.SequenceId))
+                .Select(playback => playback!.ExpectedDuration)
+                .DefaultIfEmpty(0)
+                .Max();
+            if (duration > 0) return duration;
+        }
+
+        return CutsceneDirector.GetExpectedHandActionDuration(request);
+    }
 
     public bool IsWorldActionComplete(WorldActionRequest request)
     {
@@ -3345,6 +3393,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var d in _doors)
         {
             SetDoorLocked(d, !unlocked.Contains(d.Data.Label));
+            d.ScriptedPlayback?.Reset();
             d.Open = opened.Contains(d.Data.Label);
             d.OpenFraction = d.Open ? 1f : 0f;
             if (d.UsesSkeletalAnim && d.NativeRig is { } nativeDoor && !string.IsNullOrEmpty(d.OpenClipName))
