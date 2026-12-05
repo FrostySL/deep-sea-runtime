@@ -1,6 +1,6 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Report a security, clean-room or copyright concern privately
+  - name: Report a security, source-provenance or copyright concern privately
     url: https://github.com/FrostySL/deep-sea-runtime/security/advisories/new
     about: Send the maintainer a confidential report through GitHub Private Vulnerability Reporting.
   - name: Start a gameplay fork
