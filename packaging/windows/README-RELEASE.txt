@@ -30,7 +30,7 @@ result with the SHA-256 supplied by the distributor.
     certutil -hashfile DeepSeaRuntime-windows-x64.zip SHA256
 
 Source for this build: @SOURCE@
-Copyright (c) 2026 FrostySL. Deep Sea Runtime is an independent, clean-room
+Copyright (c) 2026 FrostySL. Deep Sea Runtime is an independent open-source
 engine reimplementation licensed under GPL-3.0-only. See LICENSE and the
 notices folder for the terms covering this engine and its dependencies.
 You supply all commercial game data. BioShock and its assets belong to their
