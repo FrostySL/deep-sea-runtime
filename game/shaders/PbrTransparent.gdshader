@@ -27,6 +27,7 @@ uniform vec4 emissive_color : source_color = vec4(1.0);
 uniform float emissive_energy = 0.0;
 uniform float base_roughness = 0.16;
 uniform float base_metallic = 0.12;
+uniform float base_specular = 0.45;
 uniform float opacity_scale = 0.85;
 
 float pick_ch(vec4 c, int ch) {
@@ -52,7 +53,7 @@ void fragment() {
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, UV), gloss_mask_ch) : 1.0;
     ROUGHNESS = clamp(mix(0.65, base_roughness, spec_m * gloss_m), 0.06, 0.90);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.85);
-    SPECULAR = clamp(0.45 + 0.45 * spec_m, 0.30, 0.95);
+    SPECULAR = clamp(base_specular + base_specular * spec_m, 0.08, 0.95);
 
     if (has_emissive && emissive_energy > 0.001) {
         float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;

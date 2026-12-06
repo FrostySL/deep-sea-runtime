@@ -110,12 +110,35 @@ public sealed class GodotMaterialFactory
     {
         var mat = new ShaderMaterial { Shader = _projector35mmShader };
         mat.SetShaderParameter("has_slide_tex", false);
+        mat.SetShaderParameter("has_mask_tex", false);
         mat.SetShaderParameter("lamp_on", 0f);
         mat.SetShaderParameter("shutter_open", 0f);
         mat.SetShaderParameter("flash_white", 0f);
         mat.SetShaderParameter("time_sec", 0f);
         mat.SetShaderParameter("invert_v", false);
         return mat;
+    }
+
+    public ImageTexture? GetOrResolveEmissiveMaskByMaterialName(string materialName, BsmLevelData level)
+    {
+        if (string.IsNullOrWhiteSpace(materialName) || level is null)
+            return null;
+
+        string normalized = NormalizeObjectLookupName(materialName);
+        if (normalized.Length == 0)
+            return null;
+        string leaf = ExtractLeafName(normalized);
+
+        foreach (var mat in level.Materials.Values)
+        {
+            if (mat.EmissiveMaskRef > 0 &&
+                (string.Equals(mat.FullName, normalized, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ExtractLeafName(mat.FullName), leaf, StringComparison.OrdinalIgnoreCase)))
+            {
+                return GetTexture(mat.EmissiveMaskRef, level);
+            }
+        }
+        return null;
     }
 
     public ImageTexture? GetOrResolveTextureByName(string materialOrTextureName, BsmLevelData level)
@@ -277,7 +300,9 @@ public sealed class GodotMaterialFactory
 
     private Material BuildPbrMaterial(ResolvedMaterial m, BsmLevelData level)
     {
-        bool isGlass = m.ShaderKind == MaterialShaderKind.Glass;
+        bool isGlass = m.ShaderKind == MaterialShaderKind.Glass ||
+                       (m.BlendMode == MaterialBlendMode.Transparent &&
+                        m.SurfaceType is "ThickGlass" or "ThinGlass" or "ExteriorGlass" or "Glass");
 
         if (m.BlendMode == MaterialBlendMode.Modulate)
         {
@@ -387,9 +412,16 @@ public sealed class GodotMaterialFactory
 
         if (isGlass)
         {
-            mat.SetShaderParameter("base_roughness", 0.08f);
-            mat.SetShaderParameter("base_metallic", 0.10f);
-            mat.SetShaderParameter("opacity_scale", 0.55f);
+            // Transparent glass that reuses a DXT1 diffuse grime map's RGB channel as opacity
+            // (e.g. ThickGlass window panes) needs a lower opacity scale so the clear pane center
+            // stays optically clear instead of tinting the view opaque.
+            bool selfChannelGlassMask = m.OpacityTextureRef > 0 &&
+                                        m.OpacityTextureRef == m.AlbedoTextureRef &&
+                                        m.OpacityChannel != 0;
+            mat.SetShaderParameter("base_roughness", selfChannelGlassMask ? 0.14f : 0.08f);
+            mat.SetShaderParameter("base_metallic", 0.06f);
+            mat.SetShaderParameter("base_specular", selfChannelGlassMask ? 0.18f : 0.40f);
+            mat.SetShaderParameter("opacity_scale", selfChannelGlassMask ? 0.24f : 0.45f);
         }
         else if (looksMatteTextileOrStone && !looksWetOrPolishedStone)
         {

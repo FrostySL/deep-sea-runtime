@@ -171,39 +171,71 @@ public partial class PlayerController : CharacterBody3D
             GlobalPosition += delta;
     }
 
-    public void ApplyVehicleSocketCarry(Vector3 socketWorldPos, bool snap, float maxLocalOffsetMeters = 1.05f)
+    public void ApplyVehicleSocketCarry(
+        Vector3 socketWorldPos,
+        bool snap,
+        float? socketWorldYawRadians = null,
+        float yawDeltaRadians = 0f,
+        float maxLocalOffsetMeters = 1.05f)
     {
         if (Noclip || _cutscenePhysicsDisabled ||
             !float.IsFinite(socketWorldPos.X) || !float.IsFinite(socketWorldPos.Y) || !float.IsFinite(socketWorldPos.Z))
             return;
 
+        // UE2 pawn sockets mark the pawn's capsule center; PlayerController's origin is at the feet.
+        Vector3 anchorFeetPos = socketWorldPos - Vector3.Up * (Profile.StandingHeightMeters * 0.5f);
+
         if (snap)
         {
-            GlobalPosition = socketWorldPos;
+            GlobalPosition = anchorFeetPos;
             Velocity = Vector3.Zero;
-            _lastVehicleAnchor = socketWorldPos;
+            _lastVehicleAnchor = anchorFeetPos;
+            if (socketWorldYawRadians is { } initialYaw && float.IsFinite(initialYaw))
+            {
+                _yaw = initialYaw;
+                _pitch = 0f;
+                ApplyLook();
+            }
             return;
         }
 
+        bool hasYawDelta = float.IsFinite(yawDeltaRadians) && MathF.Abs(yawDeltaRadians) > 1e-6f;
         if (_lastVehicleAnchor is { } lastAnchor)
         {
-            Vector3 delta = socketWorldPos - lastAnchor;
-            if (delta.LengthSquared() > 1e-10f)
-                GlobalPosition += delta;
+            Vector3 localOffset = GlobalPosition - lastAnchor;
+            if (hasYawDelta && (localOffset.X != 0f || localOffset.Z != 0f))
+            {
+                (float sinYaw, float cosYaw) = MathF.SinCos(yawDeltaRadians);
+                localOffset = new Vector3(
+                    cosYaw * localOffset.X + sinYaw * localOffset.Z,
+                    localOffset.Y,
+                    -sinYaw * localOffset.X + cosYaw * localOffset.Z);
+            }
+            GlobalPosition = anchorFeetPos + localOffset;
         }
-        _lastVehicleAnchor = socketWorldPos;
+        else
+        {
+            GlobalPosition = anchorFeetPos;
+        }
+        _lastVehicleAnchor = anchorFeetPos;
+
+        if (hasYawDelta)
+        {
+            _yaw += yawDeltaRadians;
+            ApplyLook();
+        }
 
         if (!MovementDisabled && float.IsFinite(maxLocalOffsetMeters) && maxLocalOffsetMeters > 0f)
         {
             Vector3 pos = GlobalPosition;
-            float dx = pos.X - socketWorldPos.X;
-            float dz = pos.Z - socketWorldPos.Z;
+            float dx = pos.X - anchorFeetPos.X;
+            float dz = pos.Z - anchorFeetPos.Z;
             float distSq = dx * dx + dz * dz;
             float maxSq = maxLocalOffsetMeters * maxLocalOffsetMeters;
             if (distSq > maxSq && distSq > 1e-10f)
             {
                 float scale = maxLocalOffsetMeters / MathF.Sqrt(distSq);
-                GlobalPosition = new Vector3(socketWorldPos.X + dx * scale, pos.Y, socketWorldPos.Z + dz * scale);
+                GlobalPosition = new Vector3(anchorFeetPos.X + dx * scale, pos.Y, anchorFeetPos.Z + dz * scale);
             }
         }
     }

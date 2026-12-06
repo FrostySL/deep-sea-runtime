@@ -390,12 +390,18 @@ public partial class DeepSeaApp : Node3D
         _worldRuntime.ForcedPlayerMoveRequested += req =>
         {
             var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel, req.MarkerBoneName);
-            if ((string.IsNullOrEmpty(req.MarkerBoneName) || req.MarkerBoneName.Equals("None", StringComparison.OrdinalIgnoreCase)) &&
+            bool hasBone = !string.IsNullOrWhiteSpace(req.MarkerBoneName) &&
+                           !req.MarkerBoneName.Equals("None", StringComparison.OrdinalIgnoreCase);
+            bool isFreeMarker = !hasBone &&
                 data.MarkersByLabel.TryGetValue(req.MarkerLabel, out var marker) &&
-                marker.ClassName.Equals("Marker", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(marker.AttachTag))
+                marker.ClassName.Equals("Marker", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(marker.AttachTag);
+            if (hasBone || isFreeMarker)
             {
-                // A free pawn destination is the capsule center. The controller's origin is at the feet.
-                float height = _player.IsCrouching ? _player.Profile.CrouchHeightMeters : _player.Profile.StandingHeightMeters;
+                // A UE2 pawn destination (free marker or vehicle player socket) is the capsule center;
+                // the CharacterBody3D origin is at the feet.
+                float height = hasBone
+                    ? _player.Profile.StandingHeightMeters
+                    : (_player.IsCrouching ? _player.Profile.CrouchHeightMeters : _player.Profile.StandingHeightMeters);
                 pos.Y -= height * 0.5f;
             }
             _player.Teleport(pos, yaw);
@@ -584,7 +590,8 @@ public partial class DeepSeaApp : Node3D
                     _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
                         _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
                         _player.Noclip ? null : _player.CollisionCenter,
-                        (socketPos, snap) => _player.ApplyVehicleSocketCarry(socketPos, snap));
+                        (socketPos, socketYaw, yawDelta, snap) =>
+                            _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
                     _binkOverlay?.Advance(dtStep, syncFastForward: true);
                     _builtLevel.AdvanceRotatingLights(dtStep);
                     if (_lightingMode != 2)
@@ -1366,7 +1373,8 @@ public partial class DeepSeaApp : Node3D
         _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
             _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
             _player.Noclip ? null : _player.CollisionCenter,
-            (socketPos, snap) => _player.ApplyVehicleSocketCarry(socketPos, snap));
+            (socketPos, socketYaw, yawDelta, snap) =>
+                _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
         _player.AdvanceCameraEffects(dt);
         FlushDueInjectedEvents();
         _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState,

@@ -71,6 +71,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public bool IsAnimPlaying => NativeRig?.IsPlaying == true || Player?.IsPlaying() == true;
         public Basis BaseBasis { get; }
         public float BaseYawRadians { get; }
+        public System.Numerics.Vector3 SpawnPosition { get; }
         public bool IsChildAttachment { get; }
         public bool IsAmbientLoop { get; }
         public bool IsWildlife { get; init; }
@@ -97,7 +98,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             ActorExportRef = actorExportRef; Label = label; ClassName = className; MeshHint = meshHint;
             Root = root; Rig = rig; NativeSkeleton = nativeSkeleton; Player = player;
-            BaseBasis = baseBasis; BaseYawRadians = baseYawRadians; IsChildAttachment = isChildAttachment;
+            BaseBasis = baseBasis; BaseYawRadians = baseYawRadians;
+            SpawnPosition = new System.Numerics.Vector3(root.Position.X, root.Position.Y, root.Position.Z);
+            IsChildAttachment = isChildAttachment;
             IsAmbientLoop = isAmbientLoop;
             ScriptedSteps = scriptedSteps ?? Array.Empty<ScriptedSequenceStep>();
         }
@@ -241,7 +244,22 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private bool _playerOnFloor = true;
     private readonly List<MeshInstance3D> _highlightedMeshes = new();
     private ShaderMaterial? _highlightOutlineMat;
-    private readonly List<ShaderMaterial> _projectorMaterials = new();
+    private sealed class ProjectorSurfaceBinding
+    {
+        public MeshInstance3D Instance { get; }
+        public int SurfaceSlot { get; }
+        public ShaderMaterial Material { get; }
+        public bool OverrideActive { get; set; }
+
+        public ProjectorSurfaceBinding(MeshInstance3D instance, int surfaceSlot, ShaderMaterial material)
+        {
+            Instance = instance;
+            SurfaceSlot = surfaceSlot;
+            Material = material;
+        }
+    }
+
+    private readonly List<ProjectorSurfaceBinding> _projectorBindings = new();
     private string? _lastProjectorSlideKey;
     private readonly Dictionary<int, List<(MeshInstance3D Instance, int SurfaceIndex, bool ForceTwoSided)>> _dynamicMaterialTargets = new();
     private readonly Dictionary<string, List<int>> _materialSequenceRefsByKey = new(StringComparer.OrdinalIgnoreCase);
@@ -1310,6 +1328,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 {
                     if (string.IsNullOrWhiteSpace(seq.ClipName) && sp.ScriptedSteps.Count > 0)
                     {
+                        // Do not restart an in-progress non-looping scripted root-motion track from mid-flight;
+                        // re-anchoring to the moved position would stack root-motion displacement.
+                        if (sp.ActiveSequence is not null &&
+                            sp.ScriptedStepIndex >= 0 && sp.ScriptedStepIndex < sp.ScriptedSteps.Count &&
+                            sp.ActiveRootMotion is { Loop: false, IsFinished: false })
+                        {
+                            CutsceneDirector.CompleteSequence(seq);
+                            continue;
+                        }
                         sp.Root.Visible = true;
                         sp.ActiveSequence = seq;
                         sp.ActiveRootMotion = null;
@@ -1323,6 +1350,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         ? spNative.ResolveClipName(seq.ClipName, allowPartial: !sp.UseExactClipNames)
                         : null;
                     if (resolvedNative is null) continue;
+
+                    if (!seq.Loop && sp.ActiveRootMotion is { Loop: false, IsFinished: false } activeRm &&
+                        (activeRm.Track.ClipName.Equals(seq.ClipName, StringComparison.OrdinalIgnoreCase) ||
+                         activeRm.Track.ClipName.Equals(resolvedNative, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        CutsceneDirector.CompleteSequence(seq);
+                        continue;
+                    }
 
                     sp.Root.Visible = true;
                     sp.ScriptedStepIndex = -1;
@@ -1343,7 +1378,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     if (!sp.IsChildAttachment &&
                         (TryGetRootMotionTrack(seq.ClipName) ?? TryGetRootMotionTrack(resolvedNative)) is { } nativeTrack)
                     {
-                        var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+                        var origin = ResolveRootMotionOrigin(sp, nativeTrack);
                         sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, nativeTrack,
                             seq.AnimationRate, seq.Loop, seq.HoldFinalPose);
                     }
@@ -1522,7 +1557,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (!sp.IsChildAttachment &&
                 (TryGetRootMotionTrack(step.AnimationName) ?? TryGetRootMotionTrack(resolvedNativeStep)) is { } stepTrack)
             {
-                var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+                var origin = sp.ScriptedStepIndex == 0
+                    ? sp.SpawnPosition
+                    : new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
                 sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, stepTrack,
                     step.Rate > 0.001f ? step.Rate : 1f, step.Loop, holdFinalPose: !step.Loop);
             }
@@ -1541,7 +1578,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (!sp.IsChildAttachment &&
                 (TryGetRootMotionTrack(step.AnimationName) ?? TryGetRootMotionTrack(resolved)) is { } stepTrack)
             {
-                var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+                var origin = sp.ScriptedStepIndex == 0
+                    ? sp.SpawnPosition
+                    : new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
                 sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, stepTrack,
                     step.Rate > 0.001f ? step.Rate : 1f, step.Loop, holdFinalPose: !step.Loop);
             }
@@ -1755,10 +1794,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             if (!string.IsNullOrWhiteSpace(boneName) && !boneName.Equals("None", StringComparison.OrdinalIgnoreCase) &&
                 ResolveNativeRigByLabel(label) is { } boneRig &&
-                boneRig.TryGetBoneWorldPosition(boneName, out var bonePos))
+                boneRig.TryGetBoneWorldTransform(boneName, out var boneXform))
             {
-                float rigYaw = GodotObject.IsInstanceValid(boneRig.Root) ? boneRig.Root.GlobalRotation.Y : 0f;
-                return (bonePos, rigYaw);
+                float socketYaw = ExtractSocketForwardYaw(boneXform,
+                    GodotObject.IsInstanceValid(boneRig.Root) ? boneRig.Root.GlobalRotation.Y : 0f);
+                return (boneXform.Origin, socketYaw);
             }
             if (_liveMarkerPositions.TryGetValue(label, out var mpos))
                 return (mpos, _liveMarkerYaws.GetValueOrDefault(label, 0f));
@@ -2662,7 +2702,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Rid? playerFloorRid = null,
         bool playerOnFloor = true,
         Vector3? playerCollisionCenter = null,
-        Action<Vector3, bool>? carryVehicleSocket = null)
+        Action<Vector3, float, float, bool>? carryVehicleSocket = null)
     {
         _lastPlayerPos = playerPos;
         _playerOnFloor = playerOnFloor;
@@ -2844,11 +2884,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         if (VehicleDirector.IsAttachedToVehicle &&
             ResolveNativeRigByLabel(VehicleDirector.TargetActorLabel) is { } vehicleRig &&
-            vehicleRig.TryGetBoneWorldPosition(VehicleDirector.MarkerBoneName ?? "PlayerSocket", out var socketPos))
+            vehicleRig.TryGetBoneWorldTransform(VehicleDirector.MarkerBoneName ?? "PlayerSocket", out var socketXform))
         {
+            var socketPos = socketXform.Origin;
+            float socketYaw = ExtractSocketForwardYaw(socketXform,
+                GodotObject.IsInstanceValid(vehicleRig.Root) ? vehicleRig.Root.GlobalRotation.Y : 0f);
             bool snap = VehicleDirector.HasPendingTeleportSnap;
-            if (VehicleDirector.ComputeStepCarry(ToCore(playerPos), ToCore(socketPos), out _, out _))
-                carryVehicleSocket?.Invoke(socketPos, snap);
+            if (VehicleDirector.ComputeStepCarry(ToCore(playerPos), ToCore(socketPos), socketYaw, out _, out _, out float yawDelta))
+                carryVehicleSocket?.Invoke(socketPos, socketYaw, yawDelta, snap);
         }
 
         foreach (var d in _doors)
@@ -4476,44 +4519,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _dynamicMaterialTargets.Clear();
         _materialSequenceRefsByKey.Clear();
         _materialSwitchRefsByKey.Clear();
-        _projectorMaterials.Clear();
+        _projectorBindings.Clear();
+        _lastProjectorSlideKey = null;
 
-        // 1) Attach Projector35mmMaterial onto any SlideShowScreen labeled attachments or standalone screen actors.
-        foreach (var sp in _setpieces)
-        {
-            if (sp.NativeRig is { } nr)
-            {
-                var attached = nr.GetLabeledAttachments("SlideShowScreen");
-                if (attached.Count > 0)
-                {
-                    var projMat = _matFactory.CreateProjector35mmMaterial();
-                    if (nr.ApplyMaterialOverrideToLabeledSubtree("SlideShowScreen", -1, projMat))
-                        _projectorMaterials.Add(projMat);
-                }
-            }
-        }
-        if (_level.ActorsByLabel.TryGetValue("SlideShowScreen", out var screenRefs))
-        {
-            foreach (int r in screenRefs)
-            {
-                if (!_actorNodes.TryGetValue(r, out var nodes)) continue;
-                foreach (var n in nodes)
-                {
-                    var meshes = new List<MeshInstance3D>(2);
-                    CollectMeshes(n, meshes);
-                    if (meshes.Count == 0) continue;
-                    var projMat = _matFactory.CreateProjector35mmMaterial();
-                    foreach (var mi in meshes)
-                    {
-                        if (mi.Mesh is null) continue;
-                        int count = mi.Mesh.GetSurfaceCount();
-                        for (int s = 0; s < count; s++)
-                            mi.SetSurfaceOverrideMaterial(s, projMat);
-                    }
-                    _projectorMaterials.Add(projMat);
-                }
-            }
-        }
+        // Projector screen surfaces are bound lazily using the exact authored SkinIndex from
+        // ActionChangeSkinAtIndex so multi-surface frames (e.g. surface 0 Art-Deco surround) keep
+        // their native material while only the slide canvas surface receives the 35mm shader.
         UpdateProjector35mmVisuals();
 
         // 2) Index surfaces using MaterialSequence / MaterialSwitch for live runtime frame and switch updates.
@@ -4600,43 +4611,127 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ScanSceneDynamicMaterialTargets(child, materialLookup);
     }
 
-    private void UpdateProjector35mmVisuals()
+    private void BindProjectorSurface(string targetLabel, int skinIndex)
     {
-        if (_projectorMaterials.Count == 0)
+        if (string.IsNullOrWhiteSpace(targetLabel) || skinIndex < 0)
             return;
 
+        var candidates = new List<MeshInstance3D>(4);
+        foreach (var sp in _setpieces)
+        {
+            if (sp.NativeRig is not { } nr) continue;
+            foreach (var root in nr.GetLabeledAttachments(targetLabel))
+                CollectMeshes(root, candidates);
+        }
+        if (_level.ActorsByLabel.TryGetValue(targetLabel, out var screenRefs))
+        {
+            foreach (int r in screenRefs)
+            {
+                if (!_actorNodes.TryGetValue(r, out var nodes)) continue;
+                foreach (var n in nodes)
+                    CollectMeshes(n, candidates);
+            }
+        }
+        if (_dynamicNodesByLabel.TryGetValue(targetLabel, out var dynNodes))
+        {
+            foreach (var n in dynNodes)
+                CollectMeshes(n, candidates);
+        }
+
+        bool addedAny = false;
+        foreach (var mi in candidates)
+        {
+            if (!GodotObject.IsInstanceValid(mi) || mi.Mesh is null) continue;
+            int surfaceCount = mi.Mesh.GetSurfaceCount();
+            if (skinIndex >= surfaceCount) continue;
+
+            bool alreadyBound = false;
+            for (int i = 0; i < _projectorBindings.Count; i++)
+            {
+                if (ReferenceEquals(_projectorBindings[i].Instance, mi) && _projectorBindings[i].SurfaceSlot == skinIndex)
+                {
+                    alreadyBound = true;
+                    break;
+                }
+            }
+            if (alreadyBound) continue;
+
+            var projMat = _matFactory.CreateProjector35mmMaterial();
+            _projectorBindings.Add(new ProjectorSurfaceBinding(mi, skinIndex, projMat));
+            addedAny = true;
+        }
+
+        if (addedAny)
+            _lastProjectorSlideKey = null;
+    }
+
+    private void UpdateProjector35mmVisuals()
+    {
+        if (_projectorBindings.Count == 0)
+            return;
+
+        bool lampIsOn = MaterialDirector.IsProjectorLampOn;
         string? slideKey = MaterialDirector.ActiveSlideKey;
         bool slideChanged = !string.Equals(_lastProjectorSlideKey, slideKey, StringComparison.OrdinalIgnoreCase);
         ImageTexture? slideTex = null;
+        ImageTexture? maskTex = null;
         if (slideChanged)
         {
             _lastProjectorSlideKey = slideKey;
-            slideTex = !string.IsNullOrWhiteSpace(slideKey)
-                ? _matFactory.GetOrResolveTextureByName(slideKey, _level)
-                : null;
+            if (!string.IsNullOrWhiteSpace(slideKey))
+            {
+                slideTex = _matFactory.GetOrResolveTextureByName(slideKey, _level);
+                maskTex = _matFactory.GetOrResolveEmissiveMaskByMaterialName(slideKey, _level);
+            }
         }
 
-        float lampOn = MaterialDirector.IsProjectorLampOn ? 1f : 0f;
+        float lampOn = lampIsOn ? 1f : 0f;
         float shutter = MaterialDirector.ShutterProgress;
         float flash = MaterialDirector.FlashAlpha;
 
-        foreach (var projMat in _projectorMaterials)
+        foreach (var binding in _projectorBindings)
         {
-            if (!GodotObject.IsInstanceValid(projMat)) continue;
-            projMat.SetShaderParameter("lamp_on", lampOn);
-            projMat.SetShaderParameter("shutter_open", shutter);
-            projMat.SetShaderParameter("flash_white", flash);
-            projMat.SetShaderParameter("time_sec", _bobTime);
+            if (!GodotObject.IsInstanceValid(binding.Instance) || !GodotObject.IsInstanceValid(binding.Material))
+                continue;
+
+            if (lampIsOn)
+            {
+                if (!binding.OverrideActive)
+                {
+                    binding.Instance.SetSurfaceOverrideMaterial(binding.SurfaceSlot, binding.Material);
+                    binding.OverrideActive = true;
+                }
+            }
+            else if (binding.OverrideActive)
+            {
+                // Restore the authored default canvas material (e.g. invisible_shader) once the projector lamp shuts off.
+                binding.Instance.SetSurfaceOverrideMaterial(binding.SurfaceSlot, null);
+                binding.OverrideActive = false;
+            }
+
+            binding.Material.SetShaderParameter("lamp_on", lampOn);
+            binding.Material.SetShaderParameter("shutter_open", shutter);
+            binding.Material.SetShaderParameter("flash_white", flash);
+            binding.Material.SetShaderParameter("time_sec", _bobTime);
             if (slideChanged)
             {
                 if (slideTex is not null)
                 {
-                    projMat.SetShaderParameter("slide_tex", slideTex);
-                    projMat.SetShaderParameter("has_slide_tex", true);
+                    binding.Material.SetShaderParameter("slide_tex", slideTex);
+                    binding.Material.SetShaderParameter("has_slide_tex", true);
                 }
                 else
                 {
-                    projMat.SetShaderParameter("has_slide_tex", false);
+                    binding.Material.SetShaderParameter("has_slide_tex", false);
+                }
+                if (maskTex is not null)
+                {
+                    binding.Material.SetShaderParameter("mask_tex", maskTex);
+                    binding.Material.SetShaderParameter("has_mask_tex", true);
+                }
+                else
+                {
+                    binding.Material.SetShaderParameter("has_mask_tex", false);
                 }
             }
         }
@@ -4688,11 +4783,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnSkinOverrideChanged(ActorSkinOverride ch)
     {
-        if (_projectorMaterials.Count > 0 &&
-            (ch.TargetLabel.Contains("SlideShow", StringComparison.OrdinalIgnoreCase) ||
-             ch.TargetLabel.Contains("SlideScreen", StringComparison.OrdinalIgnoreCase) ||
-             ch.TargetLabel.Contains("ProjectorScreen", StringComparison.OrdinalIgnoreCase)))
+        bool isProjectorTarget =
+            ch.TargetLabel.Contains("SlideShow", StringComparison.OrdinalIgnoreCase) ||
+            ch.TargetLabel.Contains("SlideScreen", StringComparison.OrdinalIgnoreCase) ||
+            ch.TargetLabel.Contains("ProjectorScreen", StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrWhiteSpace(ch.MaterialOrTextureRef) &&
+             ch.MaterialOrTextureRef.Contains("IntroSlide", StringComparison.OrdinalIgnoreCase));
+        if (isProjectorTarget)
         {
+            if (!string.IsNullOrWhiteSpace(ch.MaterialOrTextureRef))
+                BindProjectorSurface(ch.TargetLabel, ch.SkinIndex);
             UpdateProjector35mmVisuals();
             return;
         }
@@ -4924,6 +5024,24 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
         return false;
+    }
+
+    private static System.Numerics.Vector3 ResolveRootMotionOrigin(SetpieceRigState sp, RootMotionTrack track)
+    {
+        if (sp.ActiveRootMotion is { } active &&
+            active.Track.ClipName.Equals(track.ClipName, StringComparison.OrdinalIgnoreCase))
+            return active.OriginPosition;
+        return new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+    }
+
+    private static float ExtractSocketForwardYaw(Transform3D socketWorldTransform, float fallbackYaw)
+    {
+        // UE2 sockets use +X as forward; PlayerController's forward is -Z at yaw = 0.
+        Vector3 fwd = socketWorldTransform.Basis.X;
+        float horizSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
+        if (horizSq < 1e-6f || !float.IsFinite(horizSq))
+            return float.IsFinite(fallbackYaw) ? fallbackYaw : 0f;
+        return MathF.Atan2(-fwd.X, -fwd.Z);
     }
 
     private static System.Numerics.Vector3 ToCore(Vector3 v) => new(v.X, v.Y, v.Z);

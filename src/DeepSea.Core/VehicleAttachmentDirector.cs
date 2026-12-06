@@ -9,6 +9,7 @@ namespace DeepSea.Core;
 public sealed class VehicleAttachmentDirector
 {
     private bool _hasAnchorPos;
+    private bool _hasAnchorYaw;
 
     public event Action<bool>? BathysphereModeChanged;
     public event Action<string?, string?>? VehicleAttachmentChanged;
@@ -21,6 +22,7 @@ public sealed class VehicleAttachmentDirector
     public float CurrentPressure { get; private set; }
     public string? CurrentPressureRegion { get; private set; }
     public Vector3 CurrentVehicleAnchorWorldPos { get; private set; }
+    public float CurrentVehicleAnchorWorldYawRadians { get; private set; }
     public bool HasPendingTeleportSnap { get; private set; }
 
     public void AttachToVehicle(string targetActorLabel, string? markerBoneName, bool enableBathysphereMode)
@@ -32,7 +34,9 @@ public sealed class VehicleAttachmentDirector
         IsAttachedToVehicle = true;
         HasPendingTeleportSnap = true;
         _hasAnchorPos = false;
+        _hasAnchorYaw = false;
         CurrentVehicleAnchorWorldPos = Vector3.Zero;
+        CurrentVehicleAnchorWorldYawRadians = 0f;
 
         if (enableBathysphereMode)
             SetBathysphereMode(true);
@@ -50,7 +54,9 @@ public sealed class VehicleAttachmentDirector
         MarkerBoneName = null;
         HasPendingTeleportSnap = false;
         _hasAnchorPos = false;
+        _hasAnchorYaw = false;
         CurrentVehicleAnchorWorldPos = Vector3.Zero;
+        CurrentVehicleAnchorWorldYawRadians = 0f;
         VehicleAttachmentChanged?.Invoke(null, null);
     }
 
@@ -76,30 +82,80 @@ public sealed class VehicleAttachmentDirector
         Vector3 currentPlayerPos,
         Vector3 newSocketWorldPos,
         out Vector3 newPlayerPos,
-        out Vector3 worldDelta)
+        out Vector3 worldDelta) =>
+        ComputeStepCarry(currentPlayerPos, newSocketWorldPos, float.NaN, out newPlayerPos, out worldDelta, out _);
+
+    public bool ComputeStepCarry(
+        Vector3 currentPlayerPos,
+        Vector3 newSocketWorldPos,
+        float newSocketWorldYawRadians,
+        out Vector3 newPlayerPos,
+        out Vector3 worldDelta,
+        out float yawDeltaRadians)
     {
         if (!IsAttachedToVehicle)
         {
             worldDelta = Vector3.Zero;
             newPlayerPos = currentPlayerPos;
+            yawDeltaRadians = 0f;
             return false;
         }
+
+        bool validYaw = float.IsFinite(newSocketWorldYawRadians);
 
         if (HasPendingTeleportSnap || !_hasAnchorPos)
         {
             HasPendingTeleportSnap = false;
             _hasAnchorPos = true;
             CurrentVehicleAnchorWorldPos = newSocketWorldPos;
+            if (validYaw)
+            {
+                CurrentVehicleAnchorWorldYawRadians = NormalizeAngle(newSocketWorldYawRadians);
+                _hasAnchorYaw = true;
+            }
+            else
+            {
+                CurrentVehicleAnchorWorldYawRadians = 0f;
+                _hasAnchorYaw = false;
+            }
             worldDelta = newSocketWorldPos - currentPlayerPos;
             newPlayerPos = newSocketWorldPos;
+            yawDeltaRadians = 0f;
             return true;
         }
 
-        worldDelta = newSocketWorldPos - CurrentVehicleAnchorWorldPos;
+        Vector3 oldAnchorPos = CurrentVehicleAnchorWorldPos;
+        float deltaYaw = 0f;
+        if (validYaw)
+        {
+            if (_hasAnchorYaw)
+                deltaYaw = ShortestAngleDelta(CurrentVehicleAnchorWorldYawRadians, newSocketWorldYawRadians);
+            CurrentVehicleAnchorWorldYawRadians = NormalizeAngle(newSocketWorldYawRadians);
+            _hasAnchorYaw = true;
+        }
+
+        Vector3 localOffset = currentPlayerPos - oldAnchorPos;
+        if (MathF.Abs(deltaYaw) > 1e-6f && (localOffset.X != 0f || localOffset.Z != 0f))
+        {
+            (float sinYaw, float cosYaw) = MathF.SinCos(deltaYaw);
+            localOffset = new Vector3(
+                cosYaw * localOffset.X + sinYaw * localOffset.Z,
+                localOffset.Y,
+                -sinYaw * localOffset.X + cosYaw * localOffset.Z);
+        }
+
         CurrentVehicleAnchorWorldPos = newSocketWorldPos;
-        newPlayerPos = currentPlayerPos + worldDelta;
+        newPlayerPos = newSocketWorldPos + localOffset;
+        worldDelta = newPlayerPos - currentPlayerPos;
+        yawDeltaRadians = deltaYaw;
         return true;
     }
+
+    private static float NormalizeAngle(float radians) =>
+        (float)Math.IEEERemainder(radians, Math.Tau);
+
+    private static float ShortestAngleDelta(float fromRadians, float toRadians) =>
+        (float)Math.IEEERemainder((double)toRadians - fromRadians, Math.Tau);
 
     public bool HandleWorldAction(WorldActionRequest request)
     {
@@ -157,8 +213,10 @@ public sealed class VehicleAttachmentDirector
         CurrentPressure = 0f;
         CurrentPressureRegion = null;
         CurrentVehicleAnchorWorldPos = Vector3.Zero;
+        CurrentVehicleAnchorWorldYawRadians = 0f;
         HasPendingTeleportSnap = false;
         _hasAnchorPos = false;
+        _hasAnchorYaw = false;
 
         if (wasBathysphere)
             BathysphereModeChanged?.Invoke(false);

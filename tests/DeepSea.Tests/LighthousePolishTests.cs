@@ -10,11 +10,14 @@ internal static class LighthousePolishTests
     {
         CheckSpotConeHalfAngleMath(check);
         CheckVisualEffectLightLifetimes(check);
+        CheckVehicleSocketYawCarryAndWraparound(check);
+        CheckProjectorSkinIndexAndShutdown(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
     {
         CheckThreeMapsLightingClassificationAndCones(originalRoot, check);
+        CheckThreeMapsBathysphereTrajectoryScreenAndGlass(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -151,6 +154,199 @@ internal static class LighthousePolishTests
                     hasDimSpot3 && relayOmnisCorrect && spotConesWideEnough && cabinLightOmni && externalBeamsValid,
                     $"dimSpot3={hasDimSpot3}, relayOmnis={relayOmnisCorrect}, cones={spotConesWideEnough}, cabinOmni={cabinLightOmni}, beams={externalBeamsValid}");
             }
+        }
+    }
+
+    private static void CheckVehicleSocketYawCarryAndWraparound(Action<string, bool, string?> check)
+    {
+        var director = new VehicleAttachmentDirector();
+        director.AttachToVehicle("BathyDummy", "PlayerSocket", enableBathysphereMode: true);
+
+        // Initial snap anchors position and heading with zero delta.
+        float startYaw = -MathF.PI * 0.5f;
+        bool snapOk = director.ComputeStepCarry(
+            new Vector3(0f, 0f, 0f),
+            new Vector3(10f, -2f, 5f),
+            startYaw,
+            out var snapPos,
+            out _,
+            out float snapYawDelta);
+
+        // Player steps 1m right (+Z in local +X forward cabin) relative to anchor, then vehicle turns +90 deg left.
+        var offsetPlayerPos = new Vector3(10f, -2f, 6f);
+        float turnedYaw = 0f; // +90 deg left from -pi/2
+        bool turnOk = director.ComputeStepCarry(
+            offsetPlayerPos,
+            new Vector3(20f, -5f, 5f),
+            turnedYaw,
+            out var turnedPos,
+            out _,
+            out float turnYawDelta);
+
+        // Local offset (0, 0, +1) rotated +90 deg around +Y becomes (+1, 0, 0).
+        bool offsetRotated = Vector3.Distance(turnedPos, new Vector3(21f, -5f, 5f)) < 1e-4f;
+        bool yawDeltaExact = MathF.Abs(turnYawDelta - MathF.PI * 0.5f) < 1e-4f;
+
+        // Test shortest-angle wraparound across +/-PI: +170 deg -> -170 deg should be +20 deg, not -340 deg.
+        float yaw170 = 170f * MathF.PI / 180f;
+        float yawNeg170 = -170f * MathF.PI / 180f;
+        director.ComputeStepCarry(turnedPos, new Vector3(20f, -5f, 5f), yaw170, out _, out _, out _);
+        director.ComputeStepCarry(turnedPos, new Vector3(20f, -5f, 5f), yawNeg170, out _, out _, out float wrapDelta);
+        bool wrapExact = MathF.Abs(wrapDelta - (20f * MathF.PI / 180f)) < 1e-4f;
+
+        check("polish_b2_vehicle_socket_yaw_carry_and_wraparound",
+            snapOk && MathF.Abs(snapYawDelta) < 1e-6f && Vector3.Distance(snapPos, new Vector3(10f, -2f, 5f)) < 1e-4f &&
+            turnOk && offsetRotated && yawDeltaExact && wrapExact,
+            $"snap={snapOk}, offsetRot={offsetRotated}, turnDelta={turnYawDelta:F3}, wrapDelta={wrapDelta:F3}");
+    }
+
+    private static void CheckProjectorSkinIndexAndShutdown(Action<string, bool, string?> check)
+    {
+        var director = new MaterialRuntimeDirector();
+        var observed = new List<ActorSkinOverride>();
+        director.SkinOverrideChanged += observed.Add;
+
+        director.HandleWorldAction(new WorldActionRequest(1.0, 1, 10, "ActionChangeSkinAtIndex",
+            new Dictionary<string, object?>
+            {
+                ["TargetLabel"] = "SlideShowScreen",
+                ["Index"] = 1,
+                ["Material_Name"] = "Bat_Bathysphere.IntroSlide1_Shader"
+            }, []));
+        bool slideOnSlot1 = observed.Count == 1 && observed[0].SkinIndex == 1 &&
+                            director.IsProjectorLampOn &&
+                            string.Equals(director.ActiveSlideKey, "Bat_Bathysphere.IntroSlide1_Shader", StringComparison.OrdinalIgnoreCase);
+
+        // Blank skin reset (as authored at end of slideshow) turns projector lamp off cleanly.
+        director.HandleWorldAction(new WorldActionRequest(2.0, 1, 11, "ActionChangeSkinAtIndex",
+            new Dictionary<string, object?>
+            {
+                ["TargetLabel"] = "SlideShowScreen",
+                ["Index"] = 1
+            }, []));
+        bool blankTurnsOff = observed.Count == 2 && observed[1].SkinIndex == 1 &&
+                             string.IsNullOrEmpty(observed[1].MaterialOrTextureRef) &&
+                             !director.IsProjectorLampOn && director.ActiveSlideKey is null;
+
+        check("polish_b2_projector_skin_index_targets_canvas_and_turns_off",
+            slideOnSlot1 && blankTurnsOff,
+            $"slideOnSlot1={slideOnSlot1}, blankTurnsOff={blankTurnsOff}");
+    }
+
+    private static void CheckThreeMapsBathysphereTrajectoryScreenAndGlass(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        foreach (string mapName in new[] { "0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm" })
+        {
+            var level = BsmLevelLoader.LoadMap(Path.Combine(mapsDir, mapName), decodeTextures: false);
+            string key = mapName.Replace(".bsm", "", StringComparison.OrdinalIgnoreCase).Replace('-', '_').ToLowerInvariant();
+
+            var glassMaterials = level.Materials.Values
+                .Where(m => m.ShaderKind == MaterialShaderKind.Glass ||
+                            (m.BlendMode == MaterialBlendMode.Transparent &&
+                             m.SurfaceType is "ThickGlass" or "ThinGlass" or "ExteriorGlass" or "Glass"))
+                .ToList();
+            check($"polish_b2_map_{key}_glass_materials_valid",
+                glassMaterials.Count > 0 && glassMaterials.All(m => m.OpacityChannel is >= 0 and <= 3),
+                $"glassCount={glassMaterials.Count}");
+
+            if (mapName != "0-Lighthouse.bsm")
+                continue;
+
+            var bathy = level.PlacedSkeletalInstances.FirstOrDefault(s =>
+                string.Equals(s.Label, "BathyDummy", StringComparison.OrdinalIgnoreCase));
+            var rmLib = HavokRootMotionReader.ReadFromPackage(level.Package);
+            bool hasTrack = bathy is not null && rmLib.TryGetClip("BathyPath_Full", out var track) && track is not null;
+
+            bool corridorAligned = false;
+            bool yawTurnsThroughCanyon = false;
+            bool screenGeometryAndTimingValid = false;
+            bool windowMatSelfChannelGlass = false;
+
+            if (hasTrack && bathy is not null && rmLib.TryGetClip("BathyPath_Full", out var bathyTrack) && bathyTrack is not null)
+            {
+                Vector3 WorldAt(float sec)
+                {
+                    int idx = Math.Clamp((int)MathF.Round(sec * 30f), 0, bathyTrack.Samples.Count - 1);
+                    return bathy.Position + bathyTrack.Samples[idx].PositionMeters;
+                }
+                float YawDegAt(float sec)
+                {
+                    int idx = Math.Clamp((int)MathF.Round(sec * 30f), 0, bathyTrack.Samples.Count - 1);
+                    return bathyTrack.Samples[idx].YawRadians * 180f / MathF.PI;
+                }
+
+                bool NearTrigger(string label, float sec, float maxDist) =>
+                    level.TriggerZones.FirstOrDefault(z => z.Label.Equals(label, StringComparison.OrdinalIgnoreCase)) is { } tz &&
+                    Vector3.Distance(WorldAt(sec), tz.Center) <= maxDist;
+
+                corridorAligned = NearTrigger("Line02TV", 70f, 12f) &&
+                                  NearTrigger("Line10TV", 120f, 12f) &&
+                                  NearTrigger("LevelEndTV", 150f, 14f) &&
+                                  WorldAt(140f).Y > -265f; // Never stacked down to -331m.
+
+                float yaw70 = YawDegAt(70f);
+                float yaw90 = YawDegAt(90f);
+                float yaw130 = YawDegAt(130f);
+                yawTurnsThroughCanyon = MathF.Abs(yaw90 - yaw70) > 85f && MathF.Abs(yaw130) < 5f;
+
+                // Verify SlideShowScreen attachment has 2 surfaces (frame=0, canvas=1), all slide actions target Index=1,
+                // and BathyScreen bone sits centered near eye height (+0.64m above PlayerSocket) at t=45s and drops < -15m by t=76s.
+                var screenAtt = bathy.Attachments.FirstOrDefault(a =>
+                    string.Equals(a.Label, "SlideShowScreen", StringComparison.OrdinalIgnoreCase));
+                bool twoSurfaces = screenAtt is not null &&
+                                   level.StaticMeshes.TryGetValue(screenAtt.StaticMeshRef, out var screenMesh) &&
+                                   screenMesh.Sections.Length == 2;
+                var slideActions = level.ScriptGraph.Nodes
+                    .Where(n => n.ClassName.Equals("ActionChangeSkinAtIndex", StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(n.Properties.GetValueOrDefault("TargetLabel")?.ToString(), "SlideShowScreen", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                bool allTargetSlot1 = slideActions.Count >= 10 &&
+                                      slideActions.All(n => Convert.ToInt32(n.Properties.GetValueOrDefault("Index") ?? -1) == 1);
+
+                bool boneTimelineOk = false;
+                var rig = HavokRootMotionReader.ReadLocalRig(level.Package, bathy.SkeletalMeshRef);
+                if (rig is not null && rig.TryReadClip("BathyPath_Full", out var localClip) && localClip is not null &&
+                    bathy.MeshReference is { } mref)
+                {
+                    var sockets = SecurityBotSocket.Read(mref.Package, mref.Index);
+                    int screenBone = rig.FindBone("BathyScreen");
+                    if (screenBone >= 0 && sockets.TryGetValue("vehiclescreen", out var scrSock) &&
+                        sockets.TryGetValue("PlayerSocket", out var plrSock))
+                    {
+                        var poses = new HavokLocalPose[rig.Bones.Count];
+                        Vector3 EvalSockOrigin(float tSec)
+                        {
+                            localClip.Sample(tSec, poses);
+                            var p0 = poses[0];
+                            var p3 = poses[screenBone];
+                            Vector3 gPos = Vector3.Transform(p3.PositionMeters, p0.Rotation);
+                            Quaternion gRot = Quaternion.Multiply(p0.Rotation, p3.Rotation);
+                            return gPos + Vector3.Transform(scrSock.Origin * p3.Scale, gRot);
+                        }
+                        var s45 = EvalSockOrigin(45f);
+                        var s76 = EvalSockOrigin(76f);
+                        float eyeY = plrSock.Origin.Y + (ClassicMovementProfile.Instance.EyeHeightStandingMeters -
+                                                         ClassicMovementProfile.Instance.StandingHeightMeters * 0.5f);
+                        // Raw canvas Sec[1] Y is [1.339..2.246] * 0.600 scale above socket origin.
+                        float canvasCenterY = s45.Y + ((1.339f + 2.246f) * 0.5f) * 0.600f;
+                        boneTimelineOk = MathF.Abs(canvasCenterY - eyeY) < 0.12f && s76.Y < -15f;
+                    }
+                }
+                screenGeometryAndTimingValid = twoSurfaces && allTargetSlot1 && boneTimelineOk;
+
+                windowMatSelfChannelGlass = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("Window_Mat", StringComparison.OrdinalIgnoreCase) &&
+                    m.SurfaceType == "ThickGlass" &&
+                    m.BlendMode == MaterialBlendMode.Transparent &&
+                    m.OpacityTextureRef > 0 &&
+                    m.OpacityTextureRef == m.AlbedoTextureRef &&
+                    m.OpacityChannel != 0);
+            }
+
+            check("polish_b2_0_lighthouse_bathysphere_path_screen_and_window",
+                hasTrack && corridorAligned && yawTurnsThroughCanyon && screenGeometryAndTimingValid && windowMatSelfChannelGlass,
+                $"track={hasTrack}, corridor={corridorAligned}, yawTurn={yawTurnsThroughCanyon}, screen={screenGeometryAndTimingValid}, glass={windowMatSelfChannelGlass}");
         }
     }
 }
