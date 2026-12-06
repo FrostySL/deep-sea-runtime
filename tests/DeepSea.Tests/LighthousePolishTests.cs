@@ -12,12 +12,14 @@ internal static class LighthousePolishTests
         CheckVisualEffectLightLifetimes(check);
         CheckVehicleSocketYawCarryAndWraparound(check);
         CheckProjectorSkinIndexAndShutdown(check);
+        CheckPeriodicSoundDeduplicationAndStop(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
     {
         CheckThreeMapsLightingClassificationAndCones(originalRoot, check);
         CheckThreeMapsBathysphereTrajectoryScreenAndGlass(originalRoot, check);
+        CheckThreeMapsSoundLoopSemanticsAndTriggerMaxEnter(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -347,6 +349,119 @@ internal static class LighthousePolishTests
             check("polish_b2_0_lighthouse_bathysphere_path_screen_and_window",
                 hasTrack && corridorAligned && yawTurnsThroughCanyon && screenGeometryAndTimingValid && windowMatSelfChannelGlass,
                 $"track={hasTrack}, corridor={corridorAligned}, yawTurn={yawTurnsThroughCanyon}, screen={screenGeometryAndTimingValid}, glass={windowMatSelfChannelGlass}");
+        }
+    }
+
+    private static void CheckPeriodicSoundDeduplicationAndStop(Action<string, bool, string?> check)
+    {
+        var periodicBinding = new SoundEffectBinding(
+            "choking", "vo_test_choke", ["vo_choke_01", "vo_choke_02", "vo_choke_03"],
+            Volume: 1f, InnerRadiusMeters: 2f, OuterRadiusMeters: 10f, Looping: false, AttachToSource: true)
+        {
+            RepeatIntervalSeconds = new EffectScalarRange(2f, 4f),
+            LoopSoundLimit = 1,
+            Retriggerable = false
+        };
+        var catalog = new EffectsCatalog(
+            new Dictionary<string, IReadOnlyList<SoundEffectBinding>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["choking"] = [periodicBinding]
+            },
+            new Dictionary<string, IReadOnlyList<VisualEffectBinding>>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, IReadOnlyList<ModEffectBinding>>(StringComparer.OrdinalIgnoreCase));
+
+        var dispatched = new List<SoundEffectRequest>();
+        var director = new WorldEffectsDirector(catalog);
+        director.SoundEffectRequested += dispatched.Add;
+
+        var playReq = new WorldActionRequest(0.0, 1, 100, "ActionPlayEffect",
+            new Dictionary<string, object?> { ["EffectTag"] = "choking", ["ActorLabel"] = "Player" }, []);
+        director.HandleWorldAction(playReq);
+        int countAfterFirst = dispatched.Count;
+
+        // Re-triggering while active must NOT stack another choke instance.
+        director.HandleWorldAction(playReq);
+        int countAfterDuplicate = dispatched.Count;
+
+        // Advancing time while LoopSoundLimit==1 clip is still playing must NOT overlap.
+        director.Update(12f);
+        int countWhilePlaying = dispatched.Count;
+
+        // Completing the clip allows the next spaced variation after the repeat interval.
+        director.CompleteSoundEffect(dispatched[0].RequestId);
+        director.Update(5f);
+        int countAfterInterval = dispatched.Count;
+        bool rotatedClip = dispatched.Count >= 2 &&
+                           dispatched[0].CandidateSoundNames[0] == "vo_choke_01" &&
+                           dispatched[1].CandidateSoundNames[0] == "vo_choke_02" &&
+                           dispatched.All(r => !r.Looping);
+
+        // ActionStopEffect cancels the active clip and the periodic timer permanently.
+        var stopReq = new WorldActionRequest(20.0, 2, 101, "ActionStopEffect",
+            new Dictionary<string, object?> { ["EffectTag"] = "choking", ["ActorLabel"] = "Player" }, []);
+        director.HandleWorldAction(stopReq);
+        director.Update(30f);
+        int countAfterStop = dispatched.Count;
+
+        check("polish_b3_periodic_sound_dedup_rotation_and_stop",
+            countAfterFirst == 1 && countAfterDuplicate == 1 && countWhilePlaying == 1 &&
+            countAfterInterval == 2 && rotatedClip && countAfterStop == 2,
+            $"first={countAfterFirst}, dup={countAfterDuplicate}, playing={countWhilePlaying}, interval={countAfterInterval}, rotated={rotatedClip}, afterStop={countAfterStop}");
+    }
+
+    private static void CheckThreeMapsSoundLoopSemanticsAndTriggerMaxEnter(
+        string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        foreach (string mapName in new[] { "0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm" })
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath)) continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+            var catalog = EffectsCatalogReader.Read(level.Package);
+            var allSounds = catalog.SoundEffects.Values.SelectMany(v => v).Distinct().ToList();
+
+            int continuousLoops = allSounds.Count(s => s.Looping && s.RepeatIntervalSeconds.Max <= 0f);
+            int oneShots = allSounds.Count(s => !s.Looping && s.RepeatIntervalSeconds.Max <= 0f);
+            int invalidOverlap = allSounds.Count(s => s.Looping && s.RepeatIntervalSeconds.Max > 0f);
+            bool maxEnterConsistent = level.TriggerZones.All(z => z.MaxEnterCount != 1 || z.TriggerOnlyOnce);
+
+            string tag = mapName.Replace(".bsm", "").Replace("-", "_").ToLowerInvariant();
+            check($"polish_b3_{tag}_sound_loop_and_trigger_semantics",
+                continuousLoops > 0 && oneShots > 0 && invalidOverlap == 0 && maxEnterConsistent,
+                $"loops={continuousLoops}, oneShots={oneShots}, invalidOverlap={invalidOverlap}, maxEnterConsistent={maxEnterConsistent}");
+
+            if (mapName != "0-Lighthouse.bsm")
+                continue;
+
+            var choke = catalog.TryGetSounds("choking")
+                .FirstOrDefault(s => s.SpecName.Contains("choke", StringComparison.OrdinalIgnoreCase));
+            bool chokeOk = choke is not null &&
+                           !choke.Looping &&
+                           !choke.Retriggerable &&
+                           choke.LoopSoundLimit == 1 &&
+                           MathF.Abs(choke.RepeatIntervalSeconds.Min - 2f) < 0.01f &&
+                           MathF.Abs(choke.RepeatIntervalSeconds.Max - 10f) < 0.01f &&
+                           choke.SoundNames.Count == 5;
+
+            var slideLoop = catalog.TryGetSounds("SlideScreenLoop")
+                .FirstOrDefault(s => s.SpecName.Contains("slideLoop", StringComparison.OrdinalIgnoreCase));
+            bool slideLoopOk = slideLoop is not null &&
+                               slideLoop.Looping &&
+                               slideLoop.RepeatIntervalSeconds.Max <= 0f;
+
+            var ryanSpeech = catalog.SoundEffects.Values.SelectMany(v => v)
+                .FirstOrDefault(s => s.SpecName.Contains("BathySpeech", StringComparison.OrdinalIgnoreCase));
+            bool ryanSpeechOk = ryanSpeech is not null && !ryanSpeech.Looping && !ryanSpeech.Retriggerable;
+
+            var fireSpread = level.TriggerZones.FirstOrDefault(z =>
+                z.Label.Equals("FireSpreadTR", StringComparison.OrdinalIgnoreCase));
+            bool fireSpreadOk = fireSpread is not null && fireSpread.MaxEnterCount == 1 && fireSpread.TriggerOnlyOnce;
+
+            check("polish_b3_0_lighthouse_choke_slideloop_speech_and_firespread",
+                chokeOk && slideLoopOk && ryanSpeechOk && fireSpreadOk,
+                $"choke={chokeOk}, slideLoop={slideLoopOk}, ryanSpeech={ryanSpeechOk}, fireSpread={fireSpreadOk}");
         }
     }
 }

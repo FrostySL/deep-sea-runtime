@@ -204,7 +204,10 @@ public sealed record LevelTriggerZone(
     bool TriggerOnlyOnce,
     Vector3 Center,
     Vector3 HalfExtents,
-    float SphereRadius);
+    float SphereRadius)
+{
+    public int MaxEnterCount { get; init; }
+}
 
 public sealed record LevelSoundZone(
     int ActorExportRef,
@@ -2016,27 +2019,37 @@ public static class BsmLevelLoader
         UnrealPackage pkg, ExportEntry exp, string cls, PropertyBag props, string? label, VolumeReader volumeReader)
     {
         var loc = props.GetVector3("Location") ?? Vector3.Zero;
-        bool onlyOnce = props.GetBool("TriggerOnlyOnce", false);
+        int maxEnterCount = Math.Max(0, props.GetInt("MaxEnterCount", 0));
+        bool onlyOnce = props.GetBool("TriggerOnlyOnce", false) || maxEnterCount == 1;
         string effectiveLabel = string.IsNullOrWhiteSpace(label) ? exp.Name : label;
 
         if (cls.Equals("TriggerRadius", StringComparison.OrdinalIgnoreCase))
         {
             float rad = Math.Clamp(props.GetFloat("CollisionRadius", 220f) * UnrealCoords.UnitToMeters, 0.8f, 30f);
             return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce,
-                UnrealCoords.ToGodotPoint(loc), new Vector3(rad, rad, rad), rad);
+                UnrealCoords.ToGodotPoint(loc), new Vector3(rad, rad, rad), rad)
+            {
+                MaxEnterCount = maxEnterCount
+            };
         }
 
         if (volumeReader.TryComputeTransformedBrushBounds(pkg, exp, props, out var center, out var half) &&
             float.IsFinite(center.X) && half.X < 150f && half.Y < 150f && half.Z < 150f)
         {
-            return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce, center, half, 0f);
+            return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce, center, half, 0f)
+            {
+                MaxEnterCount = maxEnterCount
+            };
         }
 
         // Fallback box around Location
         float cr = Math.Clamp(props.GetFloat("CollisionRadius", 180f) * UnrealCoords.UnitToMeters, 1.0f, 20f);
         float ch = Math.Clamp(props.GetFloat("CollisionHeight", 160f) * UnrealCoords.UnitToMeters, 1.0f, 15f);
         return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce,
-            UnrealCoords.ToGodotPoint(loc), new Vector3(cr, ch, cr), 0f);
+            UnrealCoords.ToGodotPoint(loc), new Vector3(cr, ch, cr), 0f)
+        {
+            MaxEnterCount = maxEnterCount
+        };
     }
 
     private static IReadOnlyList<MaterialLightBinding>? ReadMaterialLightBindings(

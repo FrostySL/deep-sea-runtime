@@ -1061,13 +1061,16 @@ public partial class DeepSeaApp : Node3D
                     if (!_mapPanel.Visible) _player.Noclip = !_player.Noclip;
                     break;
                 case Key.Key1:
-                    TrySelectPlayerWeapon(ActiveWeaponKind.Wrench);
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
+                        TrySelectPlayerWeapon(ActiveWeaponKind.Wrench);
                     break;
                 case Key.Key2:
-                    TrySelectPlayerWeapon(ActiveWeaponKind.Pistol);
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
+                        TrySelectPlayerWeapon(ActiveWeaponKind.Pistol);
                     break;
                 case Key.R:
-                    if (_playerState.StartReload())
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
+                        _playerState.StartReload())
                     {
                         _audio.PlaySfx("reload");
                         _player.ViewModel.TriggerReload(_playerState.PistolReloadDuration);
@@ -1075,16 +1078,20 @@ public partial class DeepSeaApp : Node3D
                     }
                     break;
                 case Key.E:
-                    PerformInteract();
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
+                        PerformInteract();
                     break;
                 case Key.Q:
-                    _handProfile.PressPlasmid();
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
+                        _handProfile.PressPlasmid();
                     break;
                 case Key.H:
-                    if (_playerState.UseMedKit()) { _audio.PlaySfx("pickup"); ShowToast("Used First Aid Kit"); }
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
+                        _playerState.UseMedKit()) { _audio.PlaySfx("pickup"); ShowToast("Used First Aid Kit"); }
                     break;
                 case Key.V:
-                    if (_playerState.UseEveHypo()) { _audio.PlaySfx("pickup"); ShowToast("Injected EVE Hypo"); }
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
+                        _playerState.UseEveHypo()) { _audio.PlaySfx("pickup"); ShowToast("Injected EVE Hypo"); }
                     break;
                 case Key.M:
                     _audio.ToggleMute();

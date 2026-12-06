@@ -15,6 +15,9 @@ public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyLi
     public EffectScalarRange DelaySeconds { get; init; }
     public bool IsLocalHandSound { get; init; }
     public int VolumeCategory { get; init; }
+    public EffectScalarRange RepeatIntervalSeconds { get; init; }
+    public int LoopSoundLimit { get; init; }
+    public bool Retriggerable { get; init; } = true;
 }
 
 public sealed record VisualEffectLightBinding(
@@ -537,11 +540,30 @@ public static partial class EffectsCatalogReader
             .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (names.Length == 0) return null;
 
+        bool hasMonoloopProp = properties.Contains("Monoloop");
         var mono = ReadStruct(package, properties, "Monoloop");
         var poly = ReadStruct(package, properties, "Polyloop");
-        bool looping = !properties.GetBool("PlayOnce") &&
-            (properties.GetBool("IsThreePartSound") || HasLoopRange(mono) ||
-                HasLoopRange(ReadStruct(package, poly, "PolyLoopRange")));
+        var polyRange = ReadStruct(package, poly, "PolyLoopRange");
+        int loopSoundLimit = Math.Max(0, poly?.GetInt("LoopSoundLimit", 0) ?? 0);
+        bool playOnce = properties.GetBool("PlayOnce");
+        bool retriggerable = properties.GetBool("Retriggerable", defaults.GetBool("Retriggerable", true));
+
+        // UE2 SoundEffectSpecification defaults Monoloop to (0, 0) (continuous seamless loop) and omits
+        // the struct when unchanged; one-shots explicitly serialize Monoloop=(-1, -1). Positive ranges
+        // specify periodic retrigger delays in seconds rather than a seamless waveform loop.
+        var monoInterval = ReadNonNegativeRange(mono);
+        var polyInterval = ReadNonNegativeRange(polyRange);
+        bool looping = !playOnce &&
+            (properties.GetBool("IsThreePartSound") ||
+             !hasMonoloopProp ||
+             IsContinuousLoopRange(monoInterval) ||
+             IsContinuousLoopRange(polyInterval));
+        EffectScalarRange repeatInterval = default;
+        if (!playOnce && !looping)
+        {
+            if (monoInterval is { Max: > 0f } mr) repeatInterval = mr;
+            else if (polyInterval is { Max: > 0f } pr) repeatInterval = pr;
+        }
         float volumePercent = properties.GetFloat("Volume", properties.GetInt("Volume", 100));
         float Radius(string name) =>
             Math.Max(0f, Number(properties, name, Number(defaults, name))) * UnrealCoords.UnitToMeters;
@@ -553,7 +575,10 @@ public static partial class EffectsCatalogReader
         {
             IsLocal = properties.GetBool("Local", defaults.GetBool("Local")),
             DelaySeconds = delay is null ? default : new(Number(delay, "Min"), Number(delay, "Max")),
-            VolumeCategory = properties.GetInt("VolumeCategory", defaults.GetInt("VolumeCategory", 0))
+            VolumeCategory = properties.GetInt("VolumeCategory", defaults.GetInt("VolumeCategory", 0)),
+            RepeatIntervalSeconds = repeatInterval,
+            LoopSoundLimit = loopSoundLimit,
+            Retriggerable = retriggerable
         };
     }
 
@@ -644,8 +669,19 @@ public static partial class EffectsCatalogReader
     }
 
     // Negative endpoints are the native disabled-loop sentinel.
-    private static bool HasLoopRange(PropertyBag? range) =>
-        range is not null && Math.Max(Number(range, "Min", -1f), Number(range, "Max", -1f)) >= 0f;
+    private static EffectScalarRange? ReadNonNegativeRange(PropertyBag? range)
+    {
+        if (range is null) return null;
+        float min = Number(range, "Min", -1f);
+        float max = Number(range, "Max", -1f);
+        if (Math.Max(min, max) < 0f) return null;
+        float lo = Math.Max(0f, min);
+        float hi = Math.Max(lo, max);
+        return new EffectScalarRange(lo, hi);
+    }
+
+    private static bool IsContinuousLoopRange(EffectScalarRange? range) =>
+        range is { Min: <= 0f, Max: <= 0f };
 
     private static float Number(PropertyBag properties, string name, float fallback = 0f)
     {

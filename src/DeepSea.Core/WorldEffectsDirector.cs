@@ -79,8 +79,23 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
     Func<SoundEffectRequest, EffectPlaybackStart?, Task>? playSound = null,
     IReadOnlyDictionary<string, EffectEmitterTemplate>? effectEmitters = null)
 {
+    private sealed class PeriodicSoundState(
+        string tag, int actorRef, string actorLabel, SoundEffectBinding binding,
+        bool voice, float nextDelaySeconds, long lastRequestId)
+    {
+        public string Tag { get; } = tag;
+        public int ActorRef { get; } = actorRef;
+        public string ActorLabel { get; } = actorLabel;
+        public SoundEffectBinding Binding { get; } = binding;
+        public bool Voice { get; } = voice;
+        public float DelayRemaining { get; set; } = nextDelaySeconds;
+        public long LastRequestId { get; set; } = lastRequestId;
+        public int PlayIndex { get; set; } = 1;
+    }
+
     private readonly Dictionary<long, ActiveVisualEffect> _visuals = [];
     private readonly Dictionary<long, SoundEffectRequest> _sounds = [];
+    private readonly List<PeriodicSoundState> _periodicSounds = [];
     private readonly List<ActiveCameraEffect> _cameraEffects = [];
     private readonly ConditionalWeakTable<WorldActionRequest, EffectPlaybackStart> _effectStarts = new();
     private readonly List<WorldActionRequest> _pendingStarts = [];
@@ -307,17 +322,80 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         EffectPlaybackStart? start = null)
     {
         if (binding.SoundNames.Count == 0) return Task.CompletedTask;
-        var sound = new SoundEffectRequest(++_lastSoundId, tag, binding.SpecName, binding.SoundNames,
+
+        bool preventDuplicate = !binding.Retriggerable || binding.Looping || binding.LoopSoundLimit == 1;
+        if (preventDuplicate && HasActiveSoundInstance(tag, binding.SpecName, actorRef, label))
+            return Task.CompletedTask;
+
+        bool isPeriodic = !binding.Looping && binding.RepeatIntervalSeconds.Max > 0f;
+        var playback = DispatchSoundRequest(tag, actorRef, label, binding, voice, clipOffset: 0, start, out long requestId);
+        if (isPeriodic)
+        {
+            float nextDelay = ComputePeriodicDelay(binding.RepeatIntervalSeconds, binding.SpecName, 1);
+            _periodicSounds.Add(new PeriodicSoundState(tag, actorRef, label, binding, voice, nextDelay, requestId));
+        }
+        return playback;
+    }
+
+    private bool HasActiveSoundInstance(string tag, string specName, int actorRef, string label)
+    {
+        foreach (var active in _sounds.Values)
+        {
+            if (SameName(active.Tag, tag) && SameName(active.SpecName, specName) &&
+                active.ActorRef == actorRef && SameName(active.ActorLabel, label))
+                return true;
+        }
+        foreach (var periodic in _periodicSounds)
+        {
+            if (SameName(periodic.Tag, tag) && SameName(periodic.Binding.SpecName, specName) &&
+                periodic.ActorRef == actorRef && SameName(periodic.ActorLabel, label))
+                return true;
+        }
+        return false;
+    }
+
+    private Task DispatchSoundRequest(
+        string tag, int actorRef, string label, SoundEffectBinding binding, bool voice,
+        int clipOffset, EffectPlaybackStart? start, out long requestId)
+    {
+        IReadOnlyList<string> candidates = RotateCandidates(binding.SoundNames, clipOffset);
+        var sound = new SoundEffectRequest(++_lastSoundId, tag, binding.SpecName, candidates,
             actorRef, label, binding.Volume, binding.InnerRadiusMeters, binding.OuterRadiusMeters,
             binding.Looping, voice || IsVoice(binding.SpecName) || binding.SoundNames.Any(IsVoice))
         {
             AttachToSource = binding.AttachToSource,
             IsLocal = binding.IsLocal,
-            DelaySeconds = binding.DelaySeconds
+            DelaySeconds = clipOffset == 0 ? binding.DelaySeconds : default
         };
+        requestId = sound.RequestId;
         _sounds.Add(sound.RequestId, sound);
         SoundEffectRequested?.Invoke(sound);
         return playSound?.Invoke(sound, start) ?? Task.CompletedTask;
+    }
+
+    private static IReadOnlyList<string> RotateCandidates(IReadOnlyList<string> names, int offset)
+    {
+        if (names.Count <= 1 || offset <= 0)
+            return names;
+        int shift = offset % names.Count;
+        if (shift == 0)
+            return names;
+        var rotated = new string[names.Count];
+        for (int i = 0; i < names.Count; i++)
+            rotated[i] = names[(i + shift) % names.Count];
+        return rotated;
+    }
+
+    private static float ComputePeriodicDelay(EffectScalarRange range, string specName, int step)
+    {
+        float min = MathF.Max(0.25f, range.Min);
+        float max = MathF.Max(min, range.Max);
+        if (max - min <= 1e-4f)
+            return min;
+        uint hash = (uint)StringComparer.OrdinalIgnoreCase.GetHashCode(specName ?? "");
+        hash = unchecked(hash * 2654435761u + (uint)step * 2246822519u);
+        float frac = (hash & 0xFFFFu) / 65535f;
+        return min + (max - min) * frac;
     }
 
     /// <summary>Releases a request after the audio host finishes playback or fails to resolve a clip.</summary>
@@ -354,6 +432,9 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
              (SameName(tag, effect.Tag) || SameName(tag, effect.SpecName)))).ToArray();
         var stoppedSounds = _sounds.Values.Where(sound => (!speechOnly || sound.IsVoiceOrSpeech) &&
             Matches(sound.Tag, sound.SpecName, sound.ActorRef, sound.ActorLabel)).ToArray();
+        _periodicSounds.RemoveAll(periodic =>
+            (!speechOnly || periodic.Voice || IsVoice(periodic.Binding.SpecName)) &&
+            Matches(periodic.Tag, periodic.Binding.SpecName, periodic.ActorRef, periodic.ActorLabel));
         if (!speechOnly)
             _cameraEffects.RemoveAll(effect => Matches(effect.Tag, effect.SpecName, effect.ActorRef, effect.ActorLabel));
 
@@ -414,6 +495,23 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             }
             else
                 _visuals[id] = effect with { ElapsedSeconds = elapsed };
+        }
+
+        for (int i = 0; i < _periodicSounds.Count; i++)
+        {
+            var periodic = _periodicSounds[i];
+            if (periodic.Binding.LoopSoundLimit == 1 && _sounds.ContainsKey(periodic.LastRequestId))
+                continue;
+            periodic.DelayRemaining -= dt;
+            if (periodic.DelayRemaining <= 0f)
+            {
+                DispatchSoundRequest(periodic.Tag, periodic.ActorRef, periodic.ActorLabel,
+                    periodic.Binding, periodic.Voice, periodic.PlayIndex, start: null, out long nextReqId);
+                periodic.LastRequestId = nextReqId;
+                periodic.PlayIndex++;
+                periodic.DelayRemaining = ComputePeriodicDelay(
+                    periodic.Binding.RepeatIntervalSeconds, periodic.Binding.SpecName, periodic.PlayIndex);
+            }
         }
 
         for (int i = _cameraEffects.Count - 1; i >= 0; i--)
@@ -480,6 +578,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         var sounds = _sounds.Values.ToArray();
         _visuals.Clear();
         _sounds.Clear();
+        _periodicSounds.Clear();
         _pendingStarts.Clear();
         _effectStarts.Clear();
         _cameraEffects.Clear();

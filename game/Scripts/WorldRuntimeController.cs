@@ -231,6 +231,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly HashSet<int> _insideTriggers = new();
     private readonly HashSet<int> _triggerRefs = new();
     private readonly HashSet<string> _triggeredOnce = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, int> _triggerEnterCounts = new();
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
 
     private string _activeSoundZone = "";
@@ -2958,10 +2959,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             if (VolumeDirector.IsTriggerDisabled(tz.ActorExportRef)) continue;
             if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label)) continue;
+            if (tz.MaxEnterCount > 0 && _triggerEnterCounts.GetValueOrDefault(tz.ActorExportRef) >= tz.MaxEnterCount) continue;
 
-            bool inside = IsPlayerInsideTrigger(tz, playerPos, playerCollisionCenter);
+            bool wasInside = _insideTriggers.Contains(tz.ActorExportRef);
+            bool inside = IsPlayerInsideTrigger(tz, playerPos, playerCollisionCenter, exitMarginMeters: wasInside ? 0.35f : 0f);
             if (inside && _insideTriggers.Add(tz.ActorExportRef))
             {
+                _triggerEnterCounts[tz.ActorExportRef] = _triggerEnterCounts.GetValueOrDefault(tz.ActorExportRef) + 1;
                 if (tz.TriggerOnlyOnce) _triggeredOnce.Add(tz.Label);
                 ScriptRuntime.PublishMessage("MessageTriggerVolumeEnter", tz.Label, tz.ActorExportRef);
                 ScriptRuntime.PublishMessage("MessageTriggerRadiusEnter", tz.Label, tz.ActorExportRef);
@@ -2974,20 +2978,25 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private static bool IsPlayerInsideTrigger(LevelTriggerZone trigger, Vector3 feet, Vector3? collisionCenter) =>
-        IsInsideTrigger(trigger, feet) ||
-        (trigger.SphereRadius <= 0f && collisionCenter is { } center && IsInsideTrigger(trigger, center));
+    private static bool IsPlayerInsideTrigger(
+        LevelTriggerZone trigger, Vector3 feet, Vector3? collisionCenter, float exitMarginMeters = 0f) =>
+        IsInsideTrigger(trigger, feet, exitMarginMeters) ||
+        (trigger.SphereRadius <= 0f && collisionCenter is { } center && IsInsideTrigger(trigger, center, exitMarginMeters));
 
-    private static bool IsInsideTrigger(LevelTriggerZone trigger, Vector3 position)
+    private static bool IsInsideTrigger(LevelTriggerZone trigger, Vector3 position, float marginMeters = 0f)
     {
         var center = ToGodot(trigger.Center);
         if (trigger.SphereRadius > 0f)
-            return position.DistanceSquaredTo(center) <= trigger.SphereRadius * trigger.SphereRadius;
+        {
+            float r = trigger.SphereRadius + MathF.Max(0f, marginMeters);
+            return position.DistanceSquaredTo(center) <= r * r;
+        }
 
         var half = ToGodot(trigger.HalfExtents);
-        return MathF.Abs(position.X - center.X) <= half.X &&
-               MathF.Abs(position.Y - center.Y) <= half.Y &&
-               MathF.Abs(position.Z - center.Z) <= half.Z;
+        float m = MathF.Max(0f, marginMeters);
+        return MathF.Abs(position.X - center.X) <= half.X + m &&
+               MathF.Abs(position.Y - center.Y) <= half.Y + m &&
+               MathF.Abs(position.Z - center.Z) <= half.Z + m;
     }
 
     public bool TryQueryWaterAt(Vector3 playerPos, out float surfaceY) =>
@@ -3156,6 +3165,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var p in _interactables)
         {
             if (p.Collected || !p.Root.Visible || !p.Root.IsVisibleInTree()) continue;
+            if (p.Data.Kind == InteractableKind.Switch && p.Activated) continue;
             if (!PickupAim.TryGetScore(p.Aim, p.Root.GlobalPosition, camPos, camForward, out float score)) continue;
             if (score < bestScore) { bestScore = score; bestPickup = p; bestDoor = null; }
         }
@@ -3419,7 +3429,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             // Priority 1: Shocking a DoorSwitch (e.g. LoungeDoorControl!) unlocks its linked door immediately
             foreach (var p in _interactables)
             {
-                if (p.Data.Kind == InteractableKind.Switch && p.Root.GlobalPosition.DistanceTo(hitPos) < 3.8f)
+                if (p.Data.Kind == InteractableKind.Switch && !p.Activated && p.Root.GlobalPosition.DistanceTo(hitPos) < 3.8f)
                 {
                     ActivateSwitch(p, viaShock: true);
                     return;
@@ -3443,7 +3453,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         foreach (var p in _interactables)
         {
-            if (p.Data.Kind == InteractableKind.Switch && p.Root.GlobalPosition.DistanceTo(hitPos) < 2.5f)
+            if (p.Data.Kind == InteractableKind.Switch && !p.Activated && p.Root.GlobalPosition.DistanceTo(hitPos) < 2.5f)
             {
                 ActivateSwitch(p, viaShock: false);
                 return;
@@ -3521,7 +3531,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void ActivateSwitch(PickupState sw, bool viaShock)
     {
+        if (sw.Activated)
+            return;
         sw.Activated = true;
+        ClearLookHighlight();
         _audio.PlaySfx(viaShock ? "electro_bolt" : "switch");
         PublishObjectUsed(sw.Data.Label, sw.Data.ClassName, sw.Data.ActorExportRef, viaShock ? "Shocked" : "Used");
         if (viaShock)
@@ -3752,6 +3765,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             case "ActionSetProperty":
                 {
                     HandleLightSetProperty(req);
+                    HandleSwitchSetProperty(req);
                     break;
                 }
 
@@ -4451,6 +4465,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var p in _interactables)
         {
             p.Collected = collected.Contains(p.Data.Label);
+            if (p.Data.Kind == InteractableKind.Switch)
+                p.Activated = false;
             p.Root.Visible = !p.Collected && p.InitiallyHiddenPickupMesh is null;
             if (_actorNodes.TryGetValue(p.Data.ActorExportRef, out var nodes))
                 foreach (var node in nodes)
@@ -4461,8 +4477,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         SetCollisionShapesDisabledRecursive(body, false);
                 }
         }
+        _insideTriggers.Clear();
+        _triggerEnterCounts.Clear();
         _triggeredOnce.Clear();
         foreach (var t in save.TriggeredOnceZones) _triggeredOnce.Add(t);
+        foreach (var tz in _level.TriggerZones)
+        {
+            if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label))
+                _triggerEnterCounts[tz.ActorExportRef] = Math.Max(1, tz.MaxEnterCount);
+        }
         if (save.ScriptSnapshot is not null)
             ScriptRuntime.RestoreSnapshot(save.ScriptSnapshot);
         if (save.MoverSnapshot is not null)
@@ -4962,6 +4985,57 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         int? directRef = req.TargetActorRefs.Count > 0 ? req.TargetActorRefs[0] : null;
         if (label is not null || directRef is not null)
             OnActorStateLightChanged(new ActorLightChange(new ActorStateTarget(label, directRef), lightChange));
+    }
+
+    private void HandleSwitchSetProperty(WorldActionRequest req)
+    {
+        string? prop = req.Args.TryGetValue("Property", out var pr) ? pr?.ToString()
+                     : (req.Args.TryGetValue("PropertyName", out var prn) ? prn?.ToString() : null);
+        if (string.IsNullOrWhiteSpace(prop) ||
+            (!prop.Equals("bShowHudElements", StringComparison.OrdinalIgnoreCase) &&
+             !prop.Equals("bCanBeUsed", StringComparison.OrdinalIgnoreCase) &&
+             !prop.Equals("CanBeUsed", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        object? rawVal = req.Args.TryGetValue("NewValue", out var nv) ? nv
+                       : (req.Args.TryGetValue("Value", out var v) ? v : null);
+        if (rawVal is null)
+            return;
+
+        bool parsedBool;
+        if (rawVal is bool b) parsedBool = b;
+        else if (bool.TryParse(rawVal.ToString()?.Trim(), out bool bp)) parsedBool = bp;
+        else if (int.TryParse(rawVal.ToString()?.Trim(), out int ip)) parsedBool = ip != 0;
+        else return;
+
+        string? label = null;
+        foreach (string key in new[] { "Object", "Target", "TargetLabel", "ActorLabel", "Actor", "Label" })
+        {
+            if (req.Args.TryGetValue(key, out var raw) && raw is string s &&
+                !string.IsNullOrWhiteSpace(s) && !s.Equals("None", StringComparison.OrdinalIgnoreCase))
+            {
+                label = s.Trim();
+                break;
+            }
+        }
+        int? directRef = req.TargetActorRefs.Count > 0 ? req.TargetActorRefs[0] : null;
+        if (label is null && directRef is null)
+            return;
+
+        foreach (var p in _interactables)
+        {
+            if (p.Data.Kind != InteractableKind.Switch)
+                continue;
+            bool match = (directRef is int r && p.Data.ActorExportRef == r) ||
+                         (label is not null && p.Data.Label.Equals(label, StringComparison.OrdinalIgnoreCase));
+            if (!match)
+                continue;
+            p.Activated = !parsedBool;
+            if (p.Activated)
+                ClearLookHighlight();
+        }
     }
 
     private bool TryResolveAudioSyncedSpeechSubtitle(
