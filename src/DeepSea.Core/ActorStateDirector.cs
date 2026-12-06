@@ -59,6 +59,7 @@ public sealed record ActorVisibilityChange(ActorStateTarget Target, bool IsHidde
 public sealed record ActorLightChange(ActorStateTarget Target, ActorLightProperties Properties);
 public sealed record ActorCameraSpotlightChange(ActorStateTarget Target, bool SpotlightOn);
 public sealed record ActorCollisionChange(ActorStateTarget Target, ActorCollisionProperties Properties);
+public sealed record ActorPropertyChange(ActorStateTarget Target, string PropertyName, object? Value);
 
 public sealed record ActorState(
     ActorStateTarget Target,
@@ -67,7 +68,11 @@ public sealed record ActorState(
     ActorLightProperties? Light = null,
     bool? SpotlightOn = null,
     ActorCollisionProperties? Collision = null,
-    bool? VisionOn = null);
+    bool? VisionOn = null)
+{
+    public bool? Disabled { get; init; }
+    public string? SkinOverride { get; init; }
+}
 
 public sealed record ActorStateSnapshot(IReadOnlyList<ActorState> Actors);
 
@@ -85,6 +90,7 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
     public event Action<ActorCameraSpotlightChange>? CameraSpotlightChanged;
     public event Action<ActorStateTarget, bool>? VisionChanged;
     public event Action<ActorCollisionChange>? CollisionChanged;
+    public event Action<ActorPropertyChange>? PropertyChanged;
 
     public bool HandleWorldAction(WorldActionRequest request)
     {
@@ -97,9 +103,23 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
             "ActionToggleSecurityCameraSpotlight" => ["CameraLabel", "TargetLabel", "Target"],
             "ActionTweakAIVision" => ["AILabel"],
             "ActionChangeCollision" => ["Target", "TargetLabel"],
+            "ActionSetProperty" => ["Object", "Target", "TargetLabel", "Actor", "ActorLabel", "Label"],
             _ => null
         };
         if (targetKeys is null) return false;
+
+        string? setPropertyName = null;
+        if (request.ActionClass == "ActionSetProperty")
+        {
+            setPropertyName = Arg(args, "Property") as string ?? Arg(args, "PropertyName") as string;
+            if (string.IsNullOrWhiteSpace(setPropertyName) ||
+                (!setPropertyName.Equals("Disabled", StringComparison.OrdinalIgnoreCase) &&
+                 !setPropertyName.Equals("bDisabled", StringComparison.OrdinalIgnoreCase) &&
+                 !setPropertyName.Equals("Skins", StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+        }
 
         string? label = targetKeys.Select(key => Arg(args, key) as string).FirstOrDefault(value =>
             !string.IsNullOrWhiteSpace(value) && !value.Equals("None", StringComparison.OrdinalIgnoreCase));
@@ -162,8 +182,53 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
                     CollisionChanged?.Invoke(new(state.Target, collision));
                 }
                 break;
+            case "ActionSetProperty":
+                object? rawValue = Arg(args, "NewValue") ?? Arg(args, "Value");
+                return ApplyPropertyToTargets(targets, setPropertyName!, rawValue);
         }
         return true;
+    }
+
+    public bool SetProperty(string? label, int? actorRef, string propertyName, object? value)
+    {
+        if (string.IsNullOrWhiteSpace(propertyName))
+            return false;
+        int[] refs = actorRef is int r && r > 0 ? [r] : [];
+        if (string.IsNullOrWhiteSpace(label) && refs.Length == 0)
+            return false;
+        return ApplyPropertyToTargets(ResolveTargets(label, refs), propertyName, value);
+    }
+
+    private bool ApplyPropertyToTargets(ActorState[] targets, string propertyName, object? rawValue)
+    {
+        if (propertyName.Equals("Disabled", StringComparison.OrdinalIgnoreCase) ||
+            propertyName.Equals("bDisabled", StringComparison.OrdinalIgnoreCase))
+        {
+            if (ScriptActionArgs.Boolean(rawValue) is not bool disabled)
+                return false;
+
+            foreach (var state in targets)
+            {
+                if (state.IsDestroyed || state.Disabled == disabled) continue;
+                Store(state with { Disabled = disabled });
+                PropertyChanged?.Invoke(new(state.Target, "Disabled", disabled));
+            }
+            return true;
+        }
+
+        if (propertyName.Equals("Skins", StringComparison.OrdinalIgnoreCase))
+        {
+            string? skinValue = rawValue?.ToString();
+            foreach (var state in targets)
+            {
+                if (state.IsDestroyed) continue;
+                Store(state with { SkinOverride = skinValue });
+                PropertyChanged?.Invoke(new(state.Target, "Skins", rawValue));
+            }
+            return true;
+        }
+
+        return false;
     }
 
     public ActorStateSnapshot CaptureSnapshot() => new(_byRef.Values.Concat(_byLabel.Values).ToArray());
@@ -207,7 +272,9 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
                     SpotlightOn = state.SpotlightOn ?? pending.SpotlightOn,
                     VisionOn = state.VisionOn ?? pending.VisionOn,
                     Collision = state.Collision is null ? pending.Collision :
-                        (pending.Collision ?? EmptyCollision).Apply(state.Collision)
+                        (pending.Collision ?? EmptyCollision).Apply(state.Collision),
+                    Disabled = state.Disabled ?? pending.Disabled,
+                    SkinOverride = state.SkinOverride ?? pending.SkinOverride
                 };
                 Store(state);
             }

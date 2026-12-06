@@ -188,6 +188,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private int _nextDynamicActorRef = -100;
     private readonly HashSet<int> _dispatchedWorldActions = new();
     private readonly HashSet<int> _insideTriggers = new();
+    private readonly HashSet<int> _triggerRefs = new();
     private readonly HashSet<string> _triggeredOnce = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
 
@@ -208,6 +209,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public CutsceneDirector CutsceneDirector { get; }
     public SceneChoreographyDirector ChoreographyDirector { get; }
     public ActorStateDirector ActorStateDirector { get; }
+    public VolumeStateDirector VolumeDirector { get; }
+    public AtmosphereDirector AtmosphereDirector { get; }
     public SecurityCameraRig SecurityCameras { get; }
     public RadioLogAndViewTriggerDirector StoryDirector { get; }
     public RootMotionLibrary RootMotionLibrary { get; }
@@ -284,9 +287,24 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             File.Exists(localizedMap) ? new[] { localizedMap } : null, config);
         RootMotionLibrary = HavokRootMotionReader.ReadFromPackage(level.Package);
         CutsceneDirector = new CutsceneDirector(Localization, Directory.Exists(contentDir) ? contentDir : null,
-            RootMotionLibrary.GetAnimationDuration);
+            RootMotionLibrary.GetAnimationDuration, config);
         CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
         CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;
+
+        VolumeDirector = new VolumeStateDirector(level);
+        foreach (var tz in level.TriggerZones)
+            _triggerRefs.Add(tz.ActorExportRef);
+
+        BspModel? bsp = null;
+        try
+        {
+            var link = BspModelReader.ReadLevelLink(level.Package);
+            bsp = BspModelReader.ReadBspModel(level.Package, link.ModelExportRef);
+        }
+        catch
+        {
+        }
+        AtmosphereDirector = new AtmosphereDirector(level, bsp);
 
         ChoreographyDirector = new SceneChoreographyDirector();
         ChoreographyDirector.ReactiveActorSpawnRequested += OnReactiveActorSpawnRequested;
@@ -298,6 +316,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ActorStateDirector.LightChanged += OnActorStateLightChanged;
         ActorStateDirector.CameraSpotlightChanged += OnCameraSpotlightChanged;
         ActorStateDirector.CollisionChanged += OnActorStateCollisionChanged;
+        ActorStateDirector.CollisionChanged += ch => VolumeDirector.ApplyActorCollisionChange(ch);
+        ActorStateDirector.PropertyChanged += OnActorStatePropertyChanged;
 
         var radioLogs = StoryTriggerAndLogReader.ReadRadioLogs(level.Package, classDefaults);
         var viewTriggers = StoryTriggerAndLogReader.ReadViewTriggers(level.Package, classDefaults);
@@ -2130,6 +2150,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
         ScriptRuntime.Advance(dt);
         CutsceneDirector.Update(dt);
+        AtmosphereDirector.Update(dt, ToCore(camPos));
         LatestCameraFeedback = EffectsDirector.Update(dt, _isWaitingForAction);
         EffectsRenderer.Update(dt);
 
@@ -2325,6 +2346,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         foreach (var tz in _level.TriggerZones)
         {
+            if (VolumeDirector.IsTriggerDisabled(tz.ActorExportRef)) continue;
             if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label)) continue;
 
             bool inside = IsPlayerInsideTrigger(tz, playerPos, playerCollisionCenter);
@@ -2357,6 +2379,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                MathF.Abs(position.Y - center.Y) <= half.Y &&
                MathF.Abs(position.Z - center.Z) <= half.Z;
     }
+
+    public bool TryQueryWaterAt(Vector3 playerPos, out float surfaceY) =>
+        VolumeDirector.TryQueryWaterAt(ToCore(playerPos), out surfaceY);
+
+    public float QueryDamagePerSecondAt(Vector3 playerPos) =>
+        VolumeDirector.QueryDamagePerSecondAt(ToCore(playerPos));
 
     public IReadOnlyList<string> GetInsideTriggerLabels(Vector3 playerPos, Vector3? playerCollisionCenter)
     {
@@ -2437,6 +2465,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void UpdateCrosshairPrompt(Vector3 camPos, Vector3 camForward)
     {
+        if (CutsceneDirector.IsPlayerInputLocked)
+        {
+            CurrentPrompt = "";
+            return;
+        }
         var (door, pickup) = FindLookTarget(camPos, camForward);
         if (door is not null)
         {
@@ -2867,6 +2900,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (req.ActionClass == "ActionForcePlayerMove" && choreographyHandled)
             _completedForceMoveRefs.Add(req.ActionRef);
         bool actorStateHandled = ActorStateDirector.HandleWorldAction(req);
+        bool volumeHandled = VolumeDirector.HandleWorldAction(req);
         _propDynamics.HandleWorldAction(req);
         bool storyHandled = StoryDirector.HandleWorldAction(req);
         bool inventoryHandled = (!storyHandled && req.ActionClass == "ActionGiveItemsToPlayer") ||
@@ -2879,7 +2913,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         bool moverHandled = MoverController.HandleWorldAction(req);
         if (moverHandled)
             ObserveMoverCommands();
-        _ = choreographyHandled || actorStateHandled;
+        _ = choreographyHandled || actorStateHandled || volumeHandled;
 
         switch (req.ActionClass)
         {
@@ -2925,6 +2959,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         if (soundName is not null)
                             _audio.TryPlaySchemaSound(soundName);
                     }
+                    break;
+                }
+
+            case "ActionFadeVolumeOverride":
+                {
+                    float targetVol = ReadActionFloat(req.Args, 0f,
+                        "TargetVolume", "Volume", "FadeToVolume", "VolumeOverride");
+                    float duration = ReadActionFloat(req.Args, 1f,
+                        "Duration", "FadeTime", "Time", "DurationSeconds");
+                    _audio.FadeVolumeOverride(targetVol, duration);
                     break;
                 }
 
@@ -3110,6 +3154,53 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             SetCollisionShapesDisabledRecursive(n, d);
     }
 
+    private void OnActorStatePropertyChanged(ActorPropertyChange ch)
+    {
+        if ((!ch.PropertyName.Equals("Disabled", StringComparison.OrdinalIgnoreCase) &&
+             !ch.PropertyName.Equals("bDisabled", StringComparison.OrdinalIgnoreCase)) ||
+            ch.Value is not bool disabled)
+        {
+            return;
+        }
+
+        if (ch.Target.ActorRef is int directRef && _triggerRefs.Contains(directRef))
+            VolumeDirector.SetTriggerDisabled(directRef, disabled);
+
+        if (!string.IsNullOrWhiteSpace(ch.Target.Label))
+        {
+            foreach (int r in ResolveActorsByLabel(ch.Target.Label))
+            {
+                if (_triggerRefs.Contains(r))
+                    VolumeDirector.SetTriggerDisabled(r, disabled);
+            }
+            foreach (var tz in _level.TriggerZones)
+            {
+                if (tz.Label.Equals(ch.Target.Label, StringComparison.OrdinalIgnoreCase) ||
+                    tz.ActorName.Equals(ch.Target.Label, StringComparison.OrdinalIgnoreCase))
+                {
+                    VolumeDirector.SetTriggerDisabled(tz.ActorExportRef, disabled);
+                }
+            }
+        }
+    }
+
+    private static float ReadActionFloat(IReadOnlyDictionary<string, object?> args, float fallback, params string[] keys)
+    {
+        foreach (string key in keys)
+        {
+            if (args.TryGetValue(key, out var raw) && raw is not null &&
+                double.TryParse(Convert.ToString(raw, System.Globalization.CultureInfo.InvariantCulture),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out double d) &&
+                double.IsFinite(d))
+            {
+                return (float)d;
+            }
+        }
+        return fallback;
+    }
+
     private void SetCollisionShapesDisabledRecursive(Node node, bool disabled)
     {
         if (node is CollisionShape3D cs)
@@ -3233,6 +3324,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     public double? GetExpectedWorldActionDuration(WorldActionRequest request)
     {
+        if (request.ActionClass is "ActionPlayMovie" or "ActionPlayBinkMovie" &&
+            CutsceneDirector.GetExpectedMovieDuration(request) is double movieDuration)
+        {
+            return movieDuration;
+        }
+
         if (request.ActionClass == "ActionWaitForQuestLogToFinish" && !StoryDirector.IsWorldActionComplete(request))
             return _activeRadioLogDuration;
 
@@ -3316,7 +3413,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         InventoryDirector.CaptureSnapshot(),
         CutsceneDirector.CaptureHandSnapshot(),
         _propDynamics.CaptureSnapshot(),
-        CaptureSetpiecePoses());
+        CaptureSetpiecePoses())
+    {
+        VolumeSnapshot = VolumeDirector.CaptureSnapshot()
+    };
 
     private List<SetpiecePoseSnapshot> CaptureSetpiecePoses()
     {
@@ -3471,13 +3571,19 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     OnActorStateCollisionChanged(new ActorCollisionChange(st.Target, col));
             }
         }
+        if (save.VolumeSnapshot is not null)
+            VolumeDirector.RestoreSnapshot(save.VolumeSnapshot);
+        else if (save.DisabledTriggers is not null || save.DisabledVolumes is not null || save.EnabledVolumes is not null)
+            VolumeDirector.RestoreDeltaLabels(save.DisabledTriggers, save.DisabledVolumes, save.EnabledVolumes);
         if (save.StorySnapshot is not null)
         {
             ActiveRadioLogSummary = null;
             // The app binds the map's sound sources after restoring the other world state.
             _pendingStoryRestore = save.StorySnapshot;
         }
+        ScriptRuntime.PublishMessage("MessageSavegameRestored", Path.GetFileNameWithoutExtension(_level.MapPath), null);
     }
 
+    private static System.Numerics.Vector3 ToCore(Vector3 v) => new(v.X, v.Y, v.Z);
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 }

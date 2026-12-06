@@ -87,13 +87,18 @@ public sealed record BspSurface(
     int MaterialRef, uint PolyFlags, int BasePoint, int NormalVector,
     int TextureU, int TextureV, int BrushPoly, int ActorRef);
 
+public sealed record BspZone(int ZoneActorRef, ulong Connectivity, ulong Visibility);
+
 public sealed record BspModel(
     int ExportRef,
     Vector3[] Vectors,
     Vector3[] Points,
     BspNode[] Nodes,
     BspSurface[] Surfaces,
-    int[] VertPointIndices);
+    int[] VertPointIndices)
+{
+    public BspZone[]? Zones { get; init; }
+}
 
 public enum BspGroupKind { Architecture, NonSolid, InvisibleCollision }
 
@@ -226,15 +231,58 @@ public static class BspModelReader
             _ = r.ReadInt32(); // iSide
         }
 
-        return new BspModel(modelRef, vectors, points, nodes, surfaces, vertPoints);
+        BspZone[]? zones = null;
+        if (r.Remaining >= 8)
+        {
+            try
+            {
+                _ = r.ReadInt32(); // NumSharedSides
+                int numZones = r.ReadInt32();
+                if (numZones == 0)
+                {
+                    zones = [];
+                }
+                else if (numZones > 0 && numZones <= 256 && r.Remaining >= numZones * 37)
+                {
+                    var parsedZones = new BspZone[numZones];
+                    for (int i = 0; i < numZones; i++)
+                    {
+                        int zoneActorRef = r.ReadCompactIndex();
+                        ulong connectivity = r.ReadUInt64();
+                        ulong visibility = r.ReadUInt64();
+                        r.Skip(20);
+                        parsedZones[i] = new BspZone(zoneActorRef, connectivity, visibility);
+                    }
+                    zones = parsedZones;
+                }
+            }
+            catch (InvalidDataException)
+            {
+                zones = null;
+            }
+        }
+
+        return new BspModel(modelRef, vectors, points, nodes, surfaces, vertPoints)
+        {
+            Zones = zones
+        };
     }
 
     /// <summary>Builds Godot-ready render surfaces and solid collision triangles from BSP.</summary>
     public static (List<BspRenderSurface> RenderSurfaces, Vector3[] SolidCollisionTriangles) BuildGeometry(
-        BspModel model, Func<int, (int Width, int Height)> getMaterialDimensions)
+        BspModel model, Func<int, (int Width, int Height)> getMaterialDimensions) =>
+        BuildGeometryCore(model, getMaterialDimensions, fakeBackdropOnly: false);
+
+    /// <summary>Builds render surfaces exclusively for PF_FakeBackdrop (0x80) skybox cutouts.</summary>
+    public static List<BspRenderSurface> BuildFakeBackdropGeometry(
+        BspModel model, Func<int, (int Width, int Height)> getMaterialDimensions) =>
+        BuildGeometryCore(model, getMaterialDimensions, fakeBackdropOnly: true).RenderSurfaces;
+
+    private static (List<BspRenderSurface> RenderSurfaces, Vector3[] SolidCollisionTriangles) BuildGeometryCore(
+        BspModel model, Func<int, (int Width, int Height)> getMaterialDimensions, bool fakeBackdropOnly)
     {
         var buckets = new Dictionary<(BspGroupKind Group, int MatRef, uint Flags), (List<Vector3> V, List<Vector3> N, List<Vector2> Uv, List<int> Idx)>();
-        var collisionTris = new List<Vector3>(model.Nodes.Length * 6);
+        var collisionTris = fakeBackdropOnly ? null : new List<Vector3>(model.Nodes.Length * 6);
 
         Span<Vector3> polygon = stackalloc Vector3[byte.MaxValue];
         foreach (var node in model.Nodes)
@@ -244,18 +292,28 @@ public static class BspModelReader
                 node.FirstVertex < 0 || node.FirstVertex > model.VertPointIndices.Length - n) continue;
             var surf = model.Surfaces[node.SurfaceIndex];
             uint flags = surf.PolyFlags;
-            // Skip portal, zone, fake-backdrop skybox, and invisible-non-solid helper surfaces
-            if ((flags & (0x04u | 0x80u | 0x04000000u)) != 0) continue;
 
             BspGroupKind group;
-            if ((flags & 1u) != 0)
+            if (fakeBackdropOnly)
             {
-                if ((flags & 8u) != 0) continue;
-                group = BspGroupKind.InvisibleCollision;
+                // PF_FakeBackdrop is 0x80u; exclude PF_Portal (0x04000000u).
+                if ((flags & 0x80u) == 0 || (flags & 0x04000000u) != 0) continue;
+                group = (flags & 8u) != 0 ? BspGroupKind.NonSolid : BspGroupKind.Architecture;
             }
             else
             {
-                group = (flags & 8u) != 0 ? BspGroupKind.NonSolid : BspGroupKind.Architecture;
+                // Skip portal, zone, fake-backdrop skybox, and invisible-non-solid helper surfaces
+                if ((flags & (0x04u | 0x80u | 0x04000000u)) != 0) continue;
+
+                if ((flags & 1u) != 0)
+                {
+                    if ((flags & 8u) != 0) continue;
+                    group = BspGroupKind.InvisibleCollision;
+                }
+                else
+                {
+                    group = (flags & 8u) != 0 ? BspGroupKind.NonSolid : BspGroupKind.Architecture;
+                }
             }
 
             var pointIndices = model.VertPointIndices.AsSpan(node.FirstVertex, n);
@@ -281,7 +339,7 @@ public static class BspModelReader
             if (!float.IsFinite(faceNormal.X)) continue;
             bool flipForCw = Vector3.Dot(polygonNormal, faceNormal) < 0f;
 
-            if (group is BspGroupKind.Architecture or BspGroupKind.InvisibleCollision)
+            if (collisionTris is not null && group is BspGroupKind.Architecture or BspGroupKind.InvisibleCollision)
             {
                 for (int j = 1; j < n - 1; j++)
                 {
@@ -292,7 +350,7 @@ public static class BspModelReader
                 }
             }
 
-            if (group == BspGroupKind.InvisibleCollision) continue;
+            if (!fakeBackdropOnly && group == BspGroupKind.InvisibleCollision) continue;
 
             var (w, h) = getMaterialDimensions(surf.MaterialRef);
             float invW = w > 0 ? 1f / w : 1f / 256f;
@@ -344,7 +402,7 @@ public static class BspModelReader
             renderSurfaces.Add(new BspRenderSurface(group, matRef, flags, b.V.ToArray(), b.N.ToArray(), b.Uv.ToArray(), b.Idx.ToArray()));
         }
 
-        return (renderSurfaces, collisionTris.ToArray());
+        return (renderSurfaces, collisionTris is not null ? collisionTris.ToArray() : []);
     }
 
     private static Vector3 GetClockwiseNormal(ReadOnlySpan<Vector3> polygon)

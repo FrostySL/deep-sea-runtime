@@ -31,7 +31,29 @@ public static class GodotLevelBuilder
         int RenderedMeshInstances,
         int PlacedLights,
         int ShadowedLights,
-        Dictionary<ulong, RaycastColliderMetadata> ColliderMetadata);
+        Dictionary<ulong, RaycastColliderMetadata> ColliderMetadata)
+    {
+        public IReadOnlyDictionary<int, CollisionObject3D> BlockingVolumeBodies { get; init; } =
+            new Dictionary<int, CollisionObject3D>();
+        public IReadOnlyDictionary<int, CollisionShape3D> BlockingVolumeShapes { get; init; } =
+            new Dictionary<int, CollisionShape3D>();
+        public SkyZoneRenderer? SkyZone { get; init; }
+
+        public bool SetBlockingVolumeDisabled(int exportRef, bool disabled)
+        {
+            if (!BlockingVolumeShapes.TryGetValue(exportRef, out var shape) || !GodotObject.IsInstanceValid(shape))
+                return false;
+            shape.Disabled = disabled;
+            return true;
+        }
+
+        public void ApplyAtmosphere(UnrealColor ambientColor, UnrealColor fogColor,
+            float fogDensity = 0.0085f, float fogLength = 38f) =>
+            ApplyZoneAtmosphere(Environment.Environment, ambientColor, fogColor, fogDensity, fogLength);
+
+        public void ApplyAtmosphere(ZoneAtmosphereProfile profile) =>
+            ApplyZoneAtmosphere(Environment.Environment, profile);
+    }
 
     public static BuiltLevel Build(BsmLevelData level)
     {
@@ -183,6 +205,8 @@ public static class GodotLevelBuilder
         int meshInstances = 0;
         var pickupRefs = level.Interactables.Where(item => PickupAim.IsCollectible(item.Kind))
             .Select(item => item.ActorExportRef).ToHashSet();
+        var doorRefs = level.Doors.Select(d => d.ActorExportRef).ToHashSet();
+        var skyInstances = new List<(PlacedMeshInstance Inst, ArrayMesh Mesh)>();
 
         foreach (var inst in level.Instances)
         {
@@ -208,6 +232,15 @@ public static class GodotLevelBuilder
             }
             var sections = layout.Sections;
             if (sections.Length == 0 && layouts[0].Sections.Length == 0) continue;
+
+            if (!pickupRefs.Contains(inst.ActorExportRef) &&
+                !doorRefs.Contains(inst.ActorExportRef) &&
+                SkyZoneRenderer.IsSkyZoneInstance(inst, level.SkyZone))
+            {
+                if (layout.Mesh.GetSurfaceCount() > 0)
+                    skyInstances.Add((inst, layout.Mesh));
+                continue;
+            }
 
             // Scripts can reveal a hidden pickup after its animated counterpart disappears.
             if (inst.Visible || pickupRefs.Contains(inst.ActorExportRef))
@@ -271,6 +304,93 @@ public static class GodotLevelBuilder
             }
         }
 
+        // 4c) Build BlockingVolume colliders on BlockingVolumeLayer (excluded from GameRayMask, active for PlayerCollisionMask)
+        var blockingVolumeBodies = new Dictionary<int, CollisionObject3D>();
+        var blockingVolumeShapes = new Dictionary<int, CollisionShape3D>();
+        var blockingVolumesRoot = new Node3D { Name = "BlockingVolumes" };
+        root.AddChild(blockingVolumesRoot);
+
+        foreach (var vol in level.Volumes)
+        {
+            if (vol.Kind != LevelVolumeKind.Blocking)
+                continue;
+
+            bool initiallyDisabled = vol.InitiallyDisabled || (!vol.BlockPlayers && !vol.BlockActors);
+            Shape3D shape;
+            Vector3 shapePos = Vector3.Zero;
+            if (vol.CollisionTriangles.Length >= 3)
+            {
+                shape = new ConcavePolygonShape3D
+                {
+                    Data = ToGodotVectors(vol.CollisionTriangles),
+                    BackfaceCollision = true
+                };
+            }
+            else
+            {
+                shape = new BoxShape3D
+                {
+                    Size = new Vector3(
+                        MathF.Max(0.1f, vol.HalfExtents.X * 2f),
+                        MathF.Max(0.1f, vol.HalfExtents.Y * 2f),
+                        MathF.Max(0.1f, vol.HalfExtents.Z * 2f))
+                };
+                shapePos = ToGodot(vol.Position);
+            }
+
+            var body = new StaticBody3D
+            {
+                Name = vol.Name,
+                CollisionLayer = ScriptedPropSurfaces.BlockingVolumeLayer,
+                CollisionMask = 0u,
+                InputRayPickable = false
+            };
+            var shapeNode = new CollisionShape3D
+            {
+                Shape = shape,
+                Position = shapePos,
+                Disabled = initiallyDisabled
+            };
+            body.AddChild(shapeNode);
+            blockingVolumesRoot.AddChild(body);
+            blockingVolumeBodies[vol.ExportRef] = body;
+            blockingVolumeShapes[vol.ExportRef] = shapeNode;
+            RegisterNode(vol.ExportRef, body);
+            colliderMetadata.Add(body.GetInstanceId(), new(
+                vol.Label ?? vol.Name,
+                vol.ClassName,
+                vol.ExportRef,
+                vol.Name,
+                0));
+        }
+
+        // 4d) Build SkyZone SubViewport + PF_FakeBackdrop sky portal cutouts
+        SkyZoneRenderer? skyZoneRenderer = null;
+        if (level.SkyZone is { } skyZoneData && skyInstances.Count > 0 && level.Package is not null)
+        {
+            try
+            {
+                var link = BspModelReader.ReadLevelLink(level.Package);
+                var bspModel = BspModelReader.ReadBspModel(level.Package, link.ModelExportRef);
+                var fakeBackdropSurfaces = BspModelReader.BuildFakeBackdropGeometry(bspModel, matRef =>
+                {
+                    if (matRef > 0 && level.Materials.TryGetValue(matRef, out var mat))
+                        return (mat.SourceWidth, mat.SourceHeight);
+                    return (256, 256);
+                });
+                if (fakeBackdropSurfaces.Count > 0)
+                {
+                    skyZoneRenderer = new SkyZoneRenderer();
+                    skyZoneRenderer.Initialize(level, skyZoneData, fakeBackdropSurfaces, skyInstances, matFactory);
+                    root.AddChild(skyZoneRenderer);
+                }
+            }
+            catch (InvalidDataException)
+            {
+                // Synthetic test packages without full BSP data skip sky portal extraction cleanly.
+            }
+        }
+
         // 5) Clustered Forward+ Lighting — place ALL map lights with GPU DistanceFade culling!
         // Only lights within ~38m of the camera shade fragments, so every room has full Rapture lighting at high FPS.
         var lightsRoot = new Node3D { Name = "Lights" };
@@ -287,6 +407,7 @@ public static class GodotLevelBuilder
         foreach (var l in orderedLights)
         {
             if (placedLights >= MaxLights) break;
+            if (SkyZoneRenderer.IsSkyZoneLight(l, level.SkyZone)) continue;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             float range = Math.Clamp(l.RangeMeters * 1.18f, 1.5f, 34f);
             float energy = l.LightType == 0 ? 0f : Math.Clamp(l.Brightness * 1.35f, 0.0f, 4.8f);
@@ -492,23 +613,64 @@ public static class GodotLevelBuilder
 
         return new BuiltLevel(root, worldEnv, fillLight, initial.Position, initial.Yaw, landmarks, actorNodes,
             sharedMeshes, sharedShapes, sharedSkelMeshes, matFactory, wrenchMesh, pistolMesh, meshInstances,
-            placedLights, shadowedLights, colliderMetadata);
+            placedLights, shadowedLights, colliderMetadata)
+        {
+            BlockingVolumeBodies = blockingVolumeBodies,
+            BlockingVolumeShapes = blockingVolumeShapes,
+            SkyZone = skyZoneRenderer
+        };
     }
+
+    public static void ApplyZoneAtmosphere(
+        Godot.Environment? environment,
+        UnrealColor ambientColor,
+        UnrealColor fogColor,
+        float fogDensity = 0.0085f,
+        float fogLength = 38f)
+    {
+        if (environment is null || environment.TonemapMode == Godot.Environment.ToneMapper.Linear)
+            return;
+
+        var ambColor = ClampAmbientColor(ambientColor);
+        var clampedFog = ClampFogColor(fogColor);
+        environment.AmbientLightColor = ambColor;
+        environment.VolumetricFogAlbedo = clampedFog;
+        environment.VolumetricFogEmission = new Color(clampedFog.R * 0.18f, clampedFog.G * 0.22f, clampedFog.B * 0.20f);
+        if (float.IsFinite(fogDensity) && fogDensity > 0f)
+            environment.VolumetricFogDensity = Math.Clamp(fogDensity, 0.002f, 0.03f);
+        if (float.IsFinite(fogLength) && fogLength > 0f)
+            environment.VolumetricFogLength = Math.Clamp(fogLength, 16f, 64f);
+    }
+
+    public static void ApplyZoneAtmosphere(Godot.Environment? environment, ZoneAtmosphereProfile profile)
+    {
+        float fogEnd = profile.DistanceFogEnabled && float.IsFinite(profile.FogEndMeters) && profile.FogEndMeters > 0f
+            ? Math.Clamp(profile.FogEndMeters, 18f, 60f)
+            : 38f;
+        float density = profile.DistanceFogEnabled
+            ? Math.Clamp(0.0085f + Math.Clamp(profile.MaxFogContribution, 0f, 1f) * 0.006f, 0.004f, 0.022f)
+            : 0.0085f;
+        ApplyZoneAtmosphere(environment, profile.AmbientColor, profile.FogColor, density, fogEnd);
+    }
+
+    private static Color ClampAmbientColor(UnrealColor c) => new(
+        Math.Clamp(c.Rf, 0.04f, 0.24f),
+        Math.Clamp(c.Gf, 0.06f, 0.28f),
+        Math.Clamp(c.Bf, 0.06f, 0.30f));
+
+    private static Color ClampFogColor(UnrealColor c) => new(
+        Math.Clamp(c.Rf * 1.1f, 0.04f, 0.22f),
+        Math.Clamp(c.Gf * 1.15f, 0.08f, 0.28f),
+        Math.Clamp(c.Bf * 1.1f, 0.07f, 0.26f));
 
     public static Godot.Environment CreateRemasteredEnvironment(bool enableSdfgi, LevelAtmosphere? atmosphere = null)
     {
         Color ambColor = atmosphere is not null
-            ? new Color(
-                Math.Clamp(atmosphere.AmbientColor.Rf, 0.04f, 0.24f),
-                Math.Clamp(atmosphere.AmbientColor.Gf, 0.06f, 0.28f),
-                Math.Clamp(atmosphere.AmbientColor.Bf, 0.06f, 0.30f))
+            ? ClampAmbientColor(atmosphere.AmbientColor)
             : new Color(0.09f, 0.14f, 0.16f);
 
         Color fogColor = atmosphere is not null
-            ? new Color(
-                Math.Clamp(atmosphere.FogColor.Rf * 1.1f, 0.04f, 0.22f),
-                Math.Clamp(atmosphere.FogColor.Gf * 1.15f, 0.08f, 0.28f),
-                Math.Clamp(atmosphere.FogColor.Bf * 1.1f, 0.07f, 0.26f))
+            ? ClampFogColor(atmosphere.FogColor)
             : new Color(0.08f, 0.14f, 0.13f);
 
         // Very dim underwater reflection sky so polished brass/marble catch subtle dark-teal/amber reflections

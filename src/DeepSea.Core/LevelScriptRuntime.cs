@@ -32,7 +32,10 @@ public sealed record WorldActionRequest(
     IReadOnlyDictionary<string, object?> Args,
     IReadOnlyList<int> TargetActorRefs);
 
-public sealed record ScriptFactHistory(int AssertionCount, double LastAssertedAt);
+public sealed record ScriptFactHistory(int AssertionCount, double LastAssertedAt)
+{
+    public double FirstAssertedAt { get; init; } = LastAssertedAt;
+}
 
 public sealed record ScriptRuntimeSnapshot(
     double TimeSeconds,
@@ -43,6 +46,7 @@ public sealed record ScriptRuntimeSnapshot(
     Dictionary<string, ScriptFactHistory>? FactHistory = null)
 {
     public IReadOnlyList<QuestLogWaitExecutionSnapshot>? QuestLogWaitExecutions { get; init; }
+    public Dictionary<string, object>? ConceptKnowledge { get; init; }
 }
 
 public interface IScriptWorldHost
@@ -228,7 +232,7 @@ public sealed partial class LevelScriptRuntime
         "ActionStartScriptedHandAnimationSequence", "ActionToggleAIAttacking", "ActionToggleAIReactions",
         "ActionTweakAIHearing", "ActionTweakAIVision", "ActionWaitUntilActorHasLanded", "ActionPlayEffectAndWaitForStart",
         "ActionGetProperty", "ActionGetNumAIsInSpawnZone", "ActionGetNumItemsInContainer", "ActionRandomNumber",
-        "ActionFactDuration", "ActionFactTimesAsserted",
+        "ActionFactDuration", "ActionFactTotalDuration", "ActionFactTimesAsserted", "ActionGetConceptKnowledge",
         // World requests for story actions with native inputs that are interpreted by the adapter.
         "ActionApplyScriptedHandAttachment", "ActionForcePlayerMove", "ActionPlayScriptedHandAnimation",
         "ActionRemoveScriptedHandAttachment", "ActionRunConsoleCommand", "ActionSetTipPriority",
@@ -252,6 +256,7 @@ public sealed partial class LevelScriptRuntime
     };
 
     private readonly Dictionary<string, ScriptFactHistory> _facts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, object> _conceptKnowledge = new(StringComparer.OrdinalIgnoreCase);
     private (UnrealPackage Package, ClassDefaultsReader Defaults)? _classScope;
     private readonly Dictionary<int, Execution> _active = new();
     private readonly Dictionary<int, Queue<MessageContext>> _queued = new();
@@ -553,7 +558,10 @@ public sealed partial class LevelScriptRuntime
         new HashSet<string>(_facts.Keys, StringComparer.OrdinalIgnoreCase),
         new Dictionary<string, ScriptFactHistory>(_facts, StringComparer.OrdinalIgnoreCase))
     {
-        QuestLogWaitExecutions = CaptureQuestLogWaitExecutions()
+        QuestLogWaitExecutions = CaptureQuestLogWaitExecutions(),
+        ConceptKnowledge = _conceptKnowledge.Count > 0
+            ? new Dictionary<string, object>(_conceptKnowledge, StringComparer.OrdinalIgnoreCase)
+            : null
     };
 
     public void RestoreSnapshot(ScriptRuntimeSnapshot snapshot)
@@ -572,6 +580,21 @@ public sealed partial class LevelScriptRuntime
         {
             foreach (string fact in snapshot.Facts)
                 _facts[fact] = snapshot.FactHistory?.GetValueOrDefault(fact) ?? new ScriptFactHistory(1, TimeSeconds);
+        }
+        _conceptKnowledge.Clear();
+        if (snapshot.ConceptKnowledge is not null)
+        {
+            foreach (var (name, value) in snapshot.ConceptKnowledge)
+            {
+                if (value is null) continue;
+                object scalar = value is JsonElement json ? RestoreScalar(json) : value;
+                if (scalar is int or long or float)
+                    _conceptKnowledge[name] = scalar;
+                else if (ScriptActionArgs.TryNumber(scalar, out double num))
+                    _conceptKnowledge[name] = (float)num;
+                else if (ScriptActionArgs.Boolean(scalar) is bool b)
+                    _conceptKnowledge[name] = b ? 1f : 0f;
+            }
         }
         _active.Clear();
         _queued.Clear();
@@ -771,12 +794,55 @@ public sealed partial class LevelScriptRuntime
                     {
                         if (node.ClassName == "ActionAssertFact")
                         {
-                            int count = _facts.GetValueOrDefault(fact)?.AssertionCount ?? 0;
-                            _facts[fact] = new ScriptFactHistory(count == int.MaxValue ? count : count + 1, TimeSeconds);
+                            var existing = _facts.GetValueOrDefault(fact);
+                            int count = existing?.AssertionCount ?? 0;
+                            double first = existing?.FirstAssertedAt ?? TimeSeconds;
+                            _facts[fact] = new ScriptFactHistory(count == int.MaxValue ? count : count + 1, TimeSeconds)
+                            {
+                                FirstAssertedAt = first
+                            };
                         }
                         else _facts.Remove(fact);
                     }
                     break;
+
+                case "ActionSetConceptKnowledge":
+                    {
+                        string? concept = ScriptActionArgs.Text(p, "Concept", "ConceptName", "Concept_Name");
+                        if (concept is not null)
+                        {
+                            object stored = 0f;
+                            bool found = false;
+                            foreach (string key in new[] { "KnowledgeLevel", "Value", "Knowledge", "NewValue" })
+                            {
+                                if (!p.TryGetValue(key, out var rawVal) || rawVal is null)
+                                    continue;
+                                if (rawVal is int i)
+                                {
+                                    stored = i;
+                                    found = true;
+                                    break;
+                                }
+                                if (ScriptActionArgs.TryNumber(rawVal, out double num))
+                                {
+                                    stored = rawVal is string && int.TryParse(rawVal.ToString()?.Trim(),
+                                        NumberStyles.Integer, CultureInfo.InvariantCulture, out int iv)
+                                        ? iv
+                                        : (float)num;
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            if (!found && p.TryGetValue("bKnows", out var rawKnows) &&
+                                ScriptActionArgs.Boolean(rawKnows) is bool bKnows)
+                            {
+                                stored = bKnows ? 1f : 0f;
+                            }
+                            _conceptKnowledge[concept] = stored;
+                        }
+                        _host.OnWorldAction(CreateWorldRequest(scriptRef, node, p));
+                        break;
+                    }
 
                 case "ActionGetLevelLabel":
                 case "ActionGetMessageValue":
@@ -786,7 +852,9 @@ public sealed partial class LevelScriptRuntime
                 case "ActionGetNumItemsInContainer":
                 case "ActionRandomNumber":
                 case "ActionFactDuration":
+                case "ActionFactTotalDuration":
                 case "ActionFactTimesAsserted":
+                case "ActionGetConceptKnowledge":
                     if (TryResolveValue(node.ClassName, p, execution.Message, out var result))
                         SetResult(p, result);
                     break;
@@ -800,6 +868,8 @@ public sealed partial class LevelScriptRuntime
                 case "ActionPlayScriptedHandAnimation":
                 case "ActionStopScriptedHandAnimationSequence":
                 case "ActionForcePlayerMove":
+                case "ActionPlayMovie":
+                case "ActionPlayBinkMovie":
                     {
                         var request = CreateWorldRequest(scriptRef, node, p);
                         _host.OnWorldAction(request);
@@ -820,10 +890,20 @@ public sealed partial class LevelScriptRuntime
                         if (!IsCurrent(scriptRef, execution)) return;
                         bool questLog = node.ClassName == "ActionWaitForQuestLogToFinish";
                         bool shortWait = node.ClassName == "ActionWaitForGoal";
+                        bool movie = node.ClassName is "ActionPlayMovie" or "ActionPlayBinkMovie";
                         double defaultTimeout = shortWait || questLog ? 0.25 : 5;
-                        if ((waitFlag is not null || questLog) && _host.GetExpectedWorldActionDuration(request) is double expected &&
+                        if (movie)
+                        {
+                            double? expected = _host.GetExpectedWorldActionDuration(request);
+                            defaultTimeout = expected is double d && double.IsFinite(d) && d > 0
+                                ? Math.Clamp(d + 5.0, 5.0, 300.0)
+                                : 120.0;
+                        }
+                        else if ((waitFlag is not null || questLog) && _host.GetExpectedWorldActionDuration(request) is double expected &&
                             double.IsFinite(expected) && expected > 0)
+                        {
                             defaultTimeout = Math.Max(defaultTimeout, expected + (questLog ? 1 : 0.1));
+                        }
                         double timeout = node.ClassName == "ActionCinematicFadeView"
                             ? CutsceneDirector.GetFadeWaitDuration(request.Args)
                             : Math.Clamp(ScriptActionArgs.Number(p, defaultTimeout,
@@ -1246,11 +1326,21 @@ public sealed partial class LevelScriptRuntime
                 value = (float)(minimum + Random.Shared.NextDouble() * (maximum - minimum));
                 return true;
             case "ActionFactDuration":
+            case "ActionFactTotalDuration":
             case "ActionFactTimesAsserted":
                 var fact = FindFact(args);
-                value = actionClass == "ActionFactDuration"
-                    ? (object)(fact is null ? 0d : TimeSeconds - fact.LastAssertedAt)
-                    : fact?.AssertionCount ?? 0;
+                value = actionClass switch
+                {
+                    "ActionFactDuration" => (object)(fact is null ? 0d : TimeSeconds - fact.LastAssertedAt),
+                    "ActionFactTotalDuration" => (object)(fact is null ? 0d : TimeSeconds - fact.FirstAssertedAt),
+                    _ => fact?.AssertionCount ?? 0
+                };
+                return true;
+            case "ActionGetConceptKnowledge":
+                string? conceptKey = ScriptActionArgs.Text(args, "Concept", "ConceptName", "Concept_Name");
+                value = conceptKey is not null && _conceptKnowledge.TryGetValue(conceptKey, out var knowledge)
+                    ? knowledge
+                    : 0f;
                 return true;
         }
         value = null;

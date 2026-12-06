@@ -452,7 +452,8 @@ public sealed class LevelTimelineSimulator(
             AdvanceWorld(Runtime.TimeSeconds);
             if (request.ActionClass == "ActionPlayEffectAndWaitForStart")
                 return ReferenceEquals(_startedEffect, request);
-            if (request.ActionClass == "ActionCinematicFadeView")
+            if (request.ActionClass == "ActionCinematicFadeView" ||
+                request.ActionClass is "ActionPlayMovie" or "ActionPlayBinkMovie")
                 return _cutscenes.IsWorldActionComplete(request);
             if (request.ActionClass is "ActionForcePlayerMove" or "ActionWaitUntilActorHasLanded")
                 return ReferenceEquals(_completedImmediateAction, request);

@@ -31,6 +31,7 @@ public sealed record PawnPhysicsChangeRequest(string TargetLabel, IReadOnlyList<
 {
     public bool DisablePhysics { get; init; }
     public bool EnableRootMotionWhenPhysicsDisabled { get; init; }
+    public bool? ExplicitEnableRootMotionWhenPhysicsDisabled { get; init; }
     public bool PhysicsDisabled => DisablePhysics || string.Equals(PhysicsMode, "PHYS_None", StringComparison.OrdinalIgnoreCase);
 }
 
@@ -250,11 +251,13 @@ public sealed class SceneChoreographyDirector
         string? target = ScriptActionArgs.Text(args, "Target", "TargetLabel");
         if (target is null && request.TargetActorRefs.Count == 0) return false;
 
+        bool? explicitRootMotion = ReadBoolean(args, "EnableRootMotionWhenPhysicsDisabled");
         var change = new PawnPhysicsChangeRequest(target ?? "", CopyActorRefs(request),
             ScriptActionArgs.Text(args, "NewPhysics", "Physics"))
         {
             DisablePhysics = ReadBoolean(args, "DisablePhysics") ?? false,
-            EnableRootMotionWhenPhysicsDisabled = ReadBoolean(args, "EnableRootMotionWhenPhysicsDisabled") ?? false
+            EnableRootMotionWhenPhysicsDisabled = explicitRootMotion ?? false,
+            ExplicitEnableRootMotionWhenPhysicsDisabled = explicitRootMotion
         };
         if (string.Equals(target, "Player", StringComparison.OrdinalIgnoreCase))
             PlayerPhysics = change.DisablePhysics ? change : null;

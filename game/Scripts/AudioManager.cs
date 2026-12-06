@@ -12,6 +12,10 @@ namespace DeepSea.Game;
 /// </summary>
 public partial class AudioManager : Node
 {
+    private const string MasterBusName = "Master";
+    private const string WorldReverbBusName = "WorldReverb";
+    private const string RadioBusName = "Radio";
+
     private FsbAudioCatalog? _catalog;
     private EmbeddedSoundIndex? _embeddedSounds;
     private AudioStreamPlayer _musicPlayer = null!;
@@ -46,6 +50,13 @@ public partial class AudioManager : Node
     private bool _recordingMovie;
     private readonly List<Task> _pendingDecodes = new();
     private bool _exiting;
+    private bool _busesInitialized;
+    private float _masterLinearVolume = 1f;
+    private float _fadeStartLinearVolume = 1f;
+    private float _fadeTargetLinearVolume = 1f;
+    private float _fadeDurationSeconds;
+    private float _fadeElapsedSeconds;
+    private bool _volumeFadeActive;
 
     public string CurrentMusicName { get; private set; } = "None";
     public string CurrentAmbientName { get; private set; } = "None";
@@ -68,6 +79,7 @@ public partial class AudioManager : Node
         _musicPlayer.Finished += OnMusicFinished;
         _ambientPlayer.Finished += () => { if (!_exiting && !_muted && _ambientPlayer.Stream is not null) _ambientPlayer.Play(); };
 
+        EnsureAudioBuses();
         BuildProceduralSfx();
     }
 
@@ -98,6 +110,7 @@ public partial class AudioManager : Node
 
     public override void _Process(double delta)
     {
+        UpdateVolumeFade(delta);
         _voiceChannel.UpdateScenePlayback(delta, !_recordingMovie);
         foreach (var channel in _worldSfxPlayers) channel.UpdateScenePlayback(delta, !_recordingMovie);
         foreach (var sound in _sceneSounds.Values) sound.Channel.UpdateScenePlayback(delta, !_recordingMovie);
@@ -172,8 +185,21 @@ public partial class AudioManager : Node
         _currentMusicKey = "";
         _musicIndex = 0;
         _diaryIndex = 0;
+        CurrentMusicName = "None";
+        CurrentAmbientName = "None";
         _embeddedStreamCache.Clear();
         StopWorldChannels();
+        if (_musicPlayer is not null)
+        {
+            _musicPlayer.Stop();
+            _musicPlayer.Stream = null;
+        }
+        if (_ambientPlayer is not null)
+        {
+            _ambientPlayer.Stop();
+            _ambientPlayer.Stream = null;
+        }
+        ResetAudioBusesAndFades();
 
         _embeddedSounds = new EmbeddedSoundIndex();
         if (!string.IsNullOrWhiteSpace(localizedMapPath) && File.Exists(localizedMapPath))
@@ -186,10 +212,175 @@ public partial class AudioManager : Node
         _chapterDiaries = _catalog.GetAudioDiariesForChapter(_currentChapter);
 
         var ambList = _catalog.GetTracksForChapter(_currentChapter, music: false);
-        if (ambList.Count > 0)
+        if (ambList.Count > 0 && string.IsNullOrEmpty(_currentAmbientKey))
             PlayAmbientSample(ambList[0]);
-        if (_chapterMusic.Count > 0)
-            PlayMusicSample(_chapterMusic[0]);
+    }
+
+    public void FadeVolumeOverride(float targetLinearVolume, float durationSeconds)
+    {
+        EnsureAudioBuses();
+        float clampedTarget = float.IsFinite(targetLinearVolume) ? Math.Clamp(targetLinearVolume, 0f, 1f) : 1f;
+        float safeDuration = float.IsFinite(durationSeconds) ? Math.Max(0f, durationSeconds) : 0f;
+
+        if (safeDuration <= 0.0001f)
+        {
+            _volumeFadeActive = false;
+            _masterLinearVolume = clampedTarget;
+            _fadeStartLinearVolume = clampedTarget;
+            _fadeTargetLinearVolume = clampedTarget;
+            _fadeDurationSeconds = 0f;
+            _fadeElapsedSeconds = 0f;
+            ApplyMasterVolumeOverride();
+            return;
+        }
+
+        _fadeStartLinearVolume = _masterLinearVolume;
+        _fadeTargetLinearVolume = clampedTarget;
+        _fadeDurationSeconds = safeDuration;
+        _fadeElapsedSeconds = 0f;
+        _volumeFadeActive = true;
+    }
+
+    private void UpdateVolumeFade(double delta)
+    {
+        if (!_volumeFadeActive) return;
+        float dt = delta > 0.0 && double.IsFinite(delta) ? (float)delta : 0f;
+        _fadeElapsedSeconds += dt;
+        float t = _fadeDurationSeconds > 0f ? Math.Clamp(_fadeElapsedSeconds / _fadeDurationSeconds, 0f, 1f) : 1f;
+        _masterLinearVolume = Mathf.Lerp(_fadeStartLinearVolume, _fadeTargetLinearVolume, t);
+        ApplyMasterVolumeOverride();
+        if (t >= 1f)
+            _volumeFadeActive = false;
+    }
+
+    private void ApplyMasterVolumeOverride()
+    {
+        int masterIdx = AudioServer.GetBusIndex(MasterBusName);
+        if (masterIdx < 0) return;
+        float db = _masterLinearVolume <= 0.0001f ? -80f : Mathf.LinearToDb(_masterLinearVolume);
+        AudioServer.SetBusVolumeDb(masterIdx, db);
+    }
+
+    private void EnsureAudioBuses()
+    {
+        if (!_busesInitialized)
+        {
+            EnsureWorldReverbBus();
+            EnsureRadioBus();
+            _busesInitialized = true;
+            return;
+        }
+
+        if (AudioServer.GetBusIndex(WorldReverbBusName) < 0)
+            EnsureWorldReverbBus();
+        if (AudioServer.GetBusIndex(RadioBusName) < 0)
+            EnsureRadioBus();
+    }
+
+    private void ResetAudioBusesAndFades()
+    {
+        EnsureAudioBuses();
+
+        _volumeFadeActive = false;
+        _masterLinearVolume = 1f;
+        _fadeStartLinearVolume = 1f;
+        _fadeTargetLinearVolume = 1f;
+        _fadeDurationSeconds = 0f;
+        _fadeElapsedSeconds = 0f;
+
+        int masterIdx = AudioServer.GetBusIndex(MasterBusName);
+        if (masterIdx >= 0) AudioServer.SetBusVolumeDb(masterIdx, 0f);
+
+        int reverbIdx = AudioServer.GetBusIndex(WorldReverbBusName);
+        if (reverbIdx >= 0)
+        {
+            AudioServer.SetBusVolumeDb(reverbIdx, 0f);
+            int effectCount = AudioServer.GetBusEffectCount(reverbIdx);
+            for (int i = 0; i < effectCount; i++)
+                AudioServer.SetBusEffectEnabled(reverbIdx, i, false);
+        }
+
+        int radioIdx = AudioServer.GetBusIndex(RadioBusName);
+        if (radioIdx >= 0)
+            AudioServer.SetBusVolumeDb(radioIdx, 0f);
+    }
+
+    private static int EnsureBus(string busName, string sendTo)
+    {
+        int idx = AudioServer.GetBusIndex(busName);
+        if (idx < 0)
+        {
+            idx = AudioServer.BusCount;
+            AudioServer.AddBus(idx);
+            AudioServer.SetBusName(idx, busName);
+        }
+        AudioServer.SetBusSend(idx, sendTo);
+        return idx;
+    }
+
+    private static void EnsureWorldReverbBus()
+    {
+        int idx = EnsureBus(WorldReverbBusName, MasterBusName);
+        bool hasReverb = false;
+        bool hasLowPass = false;
+        int count = AudioServer.GetBusEffectCount(idx);
+        for (int i = 0; i < count; i++)
+        {
+            var effect = AudioServer.GetBusEffect(idx, i);
+            if (effect is AudioEffectReverb) hasReverb = true;
+            else if (effect is AudioEffectLowPassFilter) hasLowPass = true;
+        }
+
+        if (!hasReverb)
+        {
+            int effectIdx = AudioServer.GetBusEffectCount(idx);
+            AudioServer.AddBusEffect(idx, new AudioEffectReverb
+            {
+                RoomSize = 0.5f,
+                Damping = 0.5f,
+                Spread = 0.8f,
+                Dry = 1.0f,
+                Wet = 0.35f
+            }, effectIdx);
+            AudioServer.SetBusEffectEnabled(idx, effectIdx, false);
+        }
+
+        if (!hasLowPass)
+        {
+            int effectIdx = AudioServer.GetBusEffectCount(idx);
+            AudioServer.AddBusEffect(idx, new AudioEffectLowPassFilter
+            {
+                CutoffHz = 800f,
+                Resonance = 0.5f
+            }, effectIdx);
+            AudioServer.SetBusEffectEnabled(idx, effectIdx, false);
+        }
+    }
+
+    private static void EnsureRadioBus()
+    {
+        int idx = EnsureBus(RadioBusName, MasterBusName);
+        bool hasBandPass = false;
+        int count = AudioServer.GetBusEffectCount(idx);
+        for (int i = 0; i < count; i++)
+        {
+            if (AudioServer.GetBusEffect(idx, i) is AudioEffectBandPassFilter)
+            {
+                hasBandPass = true;
+                break;
+            }
+        }
+
+        if (!hasBandPass)
+        {
+            int effectIdx = AudioServer.GetBusEffectCount(idx);
+            AudioServer.AddBusEffect(idx, new AudioEffectBandPassFilter
+            {
+                CutoffHz = 1650f,
+                Resonance = 0.8f
+            }, effectIdx);
+            AudioServer.SetBusEffectEnabled(idx, effectIdx, true);
+        }
     }
 
     public bool TryPlayWorldSound(SoundEffectRequest request, Func<Vector3?> locateSource, EffectPlaybackStart? start,

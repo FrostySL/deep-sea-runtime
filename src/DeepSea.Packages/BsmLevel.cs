@@ -300,6 +300,9 @@ public sealed record BsmLevelData(
     public IReadOnlyDictionary<string, LevelActorMarker> MarkersByLabel { get; init; } =
         new Dictionary<string, LevelActorMarker>(StringComparer.OrdinalIgnoreCase);
     public LevelAtmosphere? Atmosphere { get; init; }
+    public IReadOnlyList<LevelVolume> Volumes { get; init; } = [];
+    public IReadOnlyList<ZoneAtmosphereProfile> Zones { get; init; } = [];
+    public SkyZoneInfoData? SkyZone { get; init; }
 
     public LevelPlayerStart? SelectPrimaryPlayerStart() =>
         PlayerStarts.Find(start => start.Enabled && !start.IsBacktrack) ??
@@ -768,6 +771,11 @@ public static class BsmLevelLoader
 
         var actorSet = GetPlacedActorRefs(pkg, link).ToArray();
         LevelAtmosphere? atmosphere = null;
+        var volumes = new List<LevelVolume>(64);
+        var zones = new List<ZoneAtmosphereProfile>(32);
+        SkyZoneInfoData? skyZone = null;
+        var volumeReader = new VolumeReader(defaults);
+        var zoneNumberByActor = VolumeReader.BuildZoneNumberMap(bspModel);
 
         foreach (int actorRef in actorSet)
         {
@@ -780,31 +788,9 @@ public static class BsmLevelLoader
             if (cls.Contains("Script", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            if (cls.Equals("ZoneInfo", StringComparison.OrdinalIgnoreCase))
-            {
-                if (atmosphere is null)
-                {
-                    try
-                    {
-                        var zprops = PropertyReader.ReadObjectProperties(pkg, exp, out _, isActor: true);
-                        var amb = zprops.GetColor("CurrentAmbientColorHigh") ?? zprops.GetColor("NormalPressureAmbientColorHigh");
-                        var fog = zprops.GetColor("DistanceFogColor") ?? zprops.GetColor("NormalDistanceFogColor");
-                        if (amb is not null || fog is not null)
-                        {
-                            atmosphere = new LevelAtmosphere(
-                                amb ?? new UnrealColor(28, 42, 50, 255),
-                                fog ?? new UnrealColor(20, 32, 30, 255),
-                                zprops.GetFloat("MaxFogContribution", 0.016f));
-                        }
-                    }
-                    catch { }
-                }
-                continue;
-            }
-
             // Skip obvious non-render/non-interactive helper actors for fast map loading
             if (cls is "Model" or "Polys" or "Brush" or "Level" or "LevelInfo"
-                or "VisualFXProxyReactiveActor" or "BlockingVolume" or "PhysicsVolume")
+                or "VisualFXProxyReactiveActor")
                 continue;
 
             PropertyBag props;
@@ -822,6 +808,32 @@ public static class BsmLevelLoader
             if (actorInfo is null) RegisterLabel(actorLabel, exp.Index);
             if (!exp.Name.Equals(actorLabel, StringComparison.OrdinalIgnoreCase))
                 RegisterLabel(exp.Name, exp.Index);
+
+            if (cls.Equals("SkyZoneInfo", StringComparison.OrdinalIgnoreCase) ||
+                defaults.IsDerivedFrom(pkg, exp.ClassIndex, "SkyZoneInfo"))
+            {
+                skyZone ??= volumeReader.ReadSkyZoneInfo(pkg, exp, props);
+                continue;
+            }
+
+            if (cls.Equals("ZoneInfo", StringComparison.OrdinalIgnoreCase) ||
+                defaults.IsDerivedFrom(pkg, exp.ClassIndex, "ZoneInfo"))
+            {
+                if (atmosphere is null)
+                {
+                    var amb = props.GetColor("CurrentAmbientColorHigh") ?? props.GetColor("NormalPressureAmbientColorHigh");
+                    var fog = props.GetColor("DistanceFogColor") ?? props.GetColor("NormalDistanceFogColor");
+                    if (amb is not null || fog is not null)
+                    {
+                        atmosphere = new LevelAtmosphere(
+                            amb ?? new UnrealColor(28, 42, 50, 255),
+                            fog ?? new UnrealColor(20, 32, 30, 255),
+                            props.GetFloat("MaxFogContribution", 0.016f));
+                    }
+                }
+                zones.Add(volumeReader.ReadZoneInfo(pkg, exp, props, zoneNumberByActor.GetValueOrDefault(exp.Index, -1)));
+                continue;
+            }
 
             if (cls is "PathNode" or "NavigationPoint")
             {
@@ -864,6 +876,15 @@ public static class BsmLevelLoader
             {
                 var tz = TryBuildTriggerZone(pkg, exp, cls, props, actorLabel);
                 if (tz is not null) triggerZones.Add(tz);
+                continue;
+            }
+
+            if (defaults.IsDerivedFrom(pkg, exp.ClassIndex, "Volume") ||
+                cls is "PhysicsVolume" or "FluidVolume" or "BlockingVolume" or "ShockDamageVolume"
+                    or "CascadingWaterVolume" or "PathBlockingVolume" or "Volume")
+            {
+                if (volumeReader.TryReadVolume(pkg, exp, props, actorLabel) is { } vol)
+                    volumes.Add(vol);
                 continue;
             }
 
@@ -1238,7 +1259,10 @@ public static class BsmLevelLoader
             PlayerHandEffectMaterials = handEffectMaterials,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),
             MarkersByLabel = markers,
-            Atmosphere = atmosphere
+            Atmosphere = atmosphere,
+            Volumes = volumes,
+            Zones = zones,
+            SkyZone = skyZone
         };
 
         LevelDoor WithDoorMetadata(LevelDoor door, ActorPlacementMetadata info)

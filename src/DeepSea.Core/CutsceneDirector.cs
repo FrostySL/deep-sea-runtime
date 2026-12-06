@@ -40,19 +40,22 @@ public sealed class CutsceneDirector
 
     private readonly LocalizationReader? _localization;
     private readonly Func<string, float?>? _getHandClipDuration;
+    private readonly ConfigIniArchive? _config;
     private readonly Dictionary<string, string> _movies = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(int Ref, string Label, SequenceChannel Channel), Sequence> _sequences = new();
     private readonly Queue<CutsceneCue> _subtitles = new();
     private readonly Queue<CutsceneCue> _tips = new();
     private readonly HashSet<string> _inputContexts = new(StringComparer.OrdinalIgnoreCase);
     private Fade? _fade;
+    private WorldActionRequest? _pendingMovieRequest;
     private long _nextSequenceId;
 
     public CutsceneDirector(LocalizationReader? localization = null, string? contentDirectory = null,
-        Func<string, float?>? getHandClipDuration = null)
+        Func<string, float?>? getHandClipDuration = null, ConfigIniArchive? config = null)
     {
         _localization = localization;
         _getHandClipDuration = getHandClipDuration;
+        _config = config;
         if (contentDirectory is not null)
             foreach (string path in DiscoverMovies(contentDirectory))
                 _movies.TryAdd(Path.GetFileNameWithoutExtension(path), path);
@@ -79,6 +82,8 @@ public sealed class CutsceneDirector
     public CutsceneCue? ActiveTrainingTip { get; private set; }
     public CutsceneObjective? CurrentObjective { get; private set; }
     public string? PendingMoviePath { get; private set; }
+    public GuiMovieConfig? PendingMovieConfig { get; private set; }
+    public WorldActionRequest? PendingMovieRequest => _pendingMovieRequest;
     public IReadOnlyList<ActiveSequenceActor> ActiveSequenceActors => _sequences.Values.Select(value => value.Actor).ToArray();
 
     public CutsceneHudSnapshot CaptureHudSnapshot() => new(
@@ -124,12 +129,10 @@ public sealed class CutsceneDirector
 
     public bool RequestMovie(string name)
     {
-        string key = Path.GetFileName(name);
-        if (Path.GetExtension(key).Equals(".bik", StringComparison.OrdinalIgnoreCase))
-            key = Path.GetFileNameWithoutExtension(key);
-        if (!_movies.TryGetValue(key, out var path)) return false;
+        if (!TryResolveMovie(name, out string path, out var movieConfig)) return false;
         if (PendingMoviePath is not null) return false;
         PendingMoviePath = path;
+        PendingMovieConfig = movieConfig;
         MovieRequested?.Invoke(path);
         return true;
     }
@@ -138,7 +141,50 @@ public sealed class CutsceneDirector
     {
         if (PendingMoviePath is null || !PendingMoviePath.Equals(path, StringComparison.Ordinal)) return false;
         PendingMoviePath = null;
+        PendingMovieConfig = null;
+        _pendingMovieRequest = null;
         return true;
+    }
+
+    public double? GetExpectedMovieDuration(string name)
+    {
+        if (!TryResolveMovie(name, out string path, out _))
+            return null;
+
+        var header = BinkHeaderReader.TryRead(path);
+        return header is { DurationSeconds: > 0 } ? header.DurationSeconds : null;
+    }
+
+    public double? GetExpectedMovieDuration(WorldActionRequest request)
+    {
+        if (request.ActionClass is not ("ActionPlayMovie" or "ActionPlayBinkMovie"))
+            return null;
+        return ScriptActionArgs.Text(request.Args, "Movie", "MovieName", "Path") is { } movie
+            ? GetExpectedMovieDuration(movie)
+            : null;
+    }
+
+    private bool TryResolveMovie(string name, out string path, out GuiMovieConfig? movieConfig)
+    {
+        path = "";
+        movieConfig = null;
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+
+        movieConfig = _config?.TryGetGuiMovieConfig(name);
+        if (movieConfig is not null && TryLookupMovieKey(movieConfig.BackgroundMovie, out path))
+            return true;
+
+        return TryLookupMovieKey(name, out path);
+    }
+
+    private bool TryLookupMovieKey(string rawName, out string path)
+    {
+        string normalized = rawName.Trim().Replace('\\', '/');
+        string key = Path.GetFileName(normalized);
+        if (Path.GetExtension(key).Equals(".bik", StringComparison.OrdinalIgnoreCase))
+            key = Path.GetFileNameWithoutExtension(key);
+        return _movies.TryGetValue(key, out path!);
     }
 
     public bool HandleWorldAction(WorldActionRequest request)
@@ -221,14 +267,26 @@ public sealed class CutsceneDirector
                 }
             case "ActionPlayMovie":
             case "ActionPlayBinkMovie":
-                return ScriptActionArgs.Text(args, "Movie", "MovieName", "Path") is { } movie && RequestMovie(movie);
+                if (ScriptActionArgs.Text(args, "Movie", "MovieName", "Path") is { } movie && RequestMovie(movie))
+                {
+                    if (PendingMoviePath is not null)
+                        _pendingMovieRequest = request;
+                    return true;
+                }
+                return false;
             default:
                 return false;
         }
     }
 
-    public bool IsWorldActionComplete(WorldActionRequest request) =>
-        request.ActionClass == "ActionCinematicFadeView" && !ReferenceEquals(_fade?.Request, request);
+    public bool IsWorldActionComplete(WorldActionRequest request)
+    {
+        if (request.ActionClass == "ActionCinematicFadeView")
+            return !ReferenceEquals(_fade?.Request, request);
+        if (request.ActionClass is "ActionPlayMovie" or "ActionPlayBinkMovie")
+            return PendingMoviePath is null || !ReferenceEquals(_pendingMovieRequest, request);
+        return false;
+    }
 
     public double? GetExpectedHandActionDuration(WorldActionRequest request)
     {
@@ -318,6 +376,8 @@ public sealed class CutsceneDirector
         ActiveSubtitle = null;
         ActiveTrainingTip = null;
         PendingMoviePath = null;
+        PendingMovieConfig = null;
+        _pendingMovieRequest = null;
         ResetPlayerRestrictions();
         _fade = null;
         FadeAlpha = 0;

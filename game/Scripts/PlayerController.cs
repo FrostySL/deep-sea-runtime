@@ -19,6 +19,8 @@ public partial class PlayerController : CharacterBody3D
     public float Yaw => _yaw;
     public float Pitch => _pitch;
     public bool IsMoving { get; private set; }
+    public bool IsInWater => _inWater;
+    public float WaterSurfaceY => _waterSurfaceY;
     public Rid? LastFloorRid { get; private set; }
     internal Vector3 CollisionCenter => _collider.GlobalPosition;
     public event Action? FootstepTriggered;
@@ -27,6 +29,9 @@ public partial class PlayerController : CharacterBody3D
     private CollisionShape3D _collider = null!;
     private CapsuleShape3D _capsule = null!;
     private bool _crouching;
+    private bool _inWater;
+    private float _waterSurfaceY;
+    private float _waterTime;
     private float _yaw;
     private float _pitch;
     private float _stepAccum;
@@ -67,14 +72,32 @@ public partial class PlayerController : CharacterBody3D
         ViewModel = new WeaponViewModel { Name = "WeaponViewModel" };
         Camera.AddChild(ViewModel);
 
+        CollisionMask = ScriptedPropSurfaces.PlayerCollisionMask;
         FloorMaxAngle = Mathf.DegToRad(48f);
         FloorSnapLength = 0.35f;
+    }
+
+    public void UpdateWaterImmersion(bool inWater, float waterSurfaceY, float delta)
+    {
+        _inWater = inWater && float.IsFinite(waterSurfaceY);
+        if (_inWater)
+        {
+            _waterSurfaceY = waterSurfaceY;
+            if (float.IsFinite(delta) && delta > 0f)
+                _waterTime += delta;
+        }
+        else
+        {
+            _waterTime = 0f;
+        }
     }
 
     public void Teleport(Vector3 position, float yawRadians, float pitchRadians = 0f)
     {
         ClearCameraEffects();
         _stepEyeOffset = 0f;
+        _inWater = false;
+        _waterTime = 0f;
         GlobalPosition = position;
         Velocity = Vector3.Zero;
         LastFloorRid = null;
@@ -202,8 +225,29 @@ public partial class PlayerController : CharacterBody3D
             : (Basis * new Vector3(moveInput.X, 0f, moveInput.Y)).Normalized();
         bool wantJump = _hasScriptedMove ? _scriptedJump : Input.IsKeyPressed(Key.Space);
         Vector3 vel = Velocity;
+        float eyeHeight = _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters;
+        float waterFeetY = _waterSurfaceY - eyeHeight + 0.06f;
+        bool swimming = _inWater && !(IsOnFloor() && GlobalPosition.Y >= waterFeetY - 0.10f);
 
-        if (IsOnFloor())
+        if (swimming)
+        {
+            float swimSpeed = moveSpeed * 0.72f;
+            float waveBob = MathF.Sin(_waterTime * 2.1f) * 0.045f + MathF.Sin(_waterTime * 1.3f + 0.7f) * 0.025f;
+            float desiredY = waterFeetY + waveBob;
+            float dragLerp = Math.Clamp(dt * 5.5f, 0f, 1f);
+            vel.X = Mathf.Lerp(vel.X, wishDir.X * swimSpeed, dragLerp);
+            vel.Z = Mathf.Lerp(vel.Z, wishDir.Z * swimSpeed, dragLerp);
+            if (wantJump && GlobalPosition.Y >= waterFeetY - 0.35f)
+            {
+                vel.Y = MathF.Max(vel.Y, 3.6f);
+            }
+            else
+            {
+                float depthError = desiredY - GlobalPosition.Y;
+                vel.Y = Mathf.Lerp(vel.Y, Math.Clamp(depthError * 4.5f, -3.0f, 4.5f), Math.Clamp(dt * 6.0f, 0f, 1f));
+            }
+        }
+        else if (IsOnFloor())
         {
             vel.X = wishDir.X * moveSpeed;
             vel.Z = wishDir.Z * moveSpeed;
@@ -224,8 +268,8 @@ public partial class PlayerController : CharacterBody3D
         MoveAndSlide();
 
         float slideY = GlobalPosition.Y;
-        if (wasOnFloor && !wantJump && wishDir.LengthSquared() > 1e-4f)
-            TryStepUp(prevPos, wishDir, moveSpeed, dt);
+        if ((wasOnFloor || swimming) && !wantJump && wishDir.LengthSquared() > 1e-4f)
+            TryStepUp(prevPos, wishDir, swimming ? moveSpeed * 0.72f : moveSpeed, dt);
 
         if (wantJump)
             SetStepEyeOffset(0f);
@@ -250,7 +294,7 @@ public partial class PlayerController : CharacterBody3D
         }
 
         float horizSpeed = new Vector2(Velocity.X, Velocity.Z).Length();
-        IsMoving = IsOnFloor() && horizSpeed > 0.4f;
+        IsMoving = !swimming && IsOnFloor() && horizSpeed > 0.4f;
         if (IsMoving)
         {
             _stepAccum += dt;

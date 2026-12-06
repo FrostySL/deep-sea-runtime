@@ -26,18 +26,22 @@ public partial class PlayerController
     private bool _cameraUsesPawnCenter;
     private bool _cutscenePhysicsDisabled;
     private bool _allowCutsceneMotion;
+    private bool _allowCameraAnimationMotion;
 
     public void ResetCutscenePhysics()
     {
         ClearCameraEffects();
-        _cutscenePhysicsDisabled = _allowCutsceneMotion = false;
+        _cutscenePhysicsDisabled = _allowCutsceneMotion = _allowCameraAnimationMotion = false;
+        _inWater = false;
+        _waterTime = 0f;
     }
 
     public void SetCutscenePhysics(PawnPhysicsChangeRequest change)
     {
         _cutscenePhysicsDisabled = change.DisablePhysics;
         _allowCutsceneMotion = change.DisablePhysics && change.EnableRootMotionWhenPhysicsDisabled;
-        if (!_allowCutsceneMotion) ClearCameraEffects();
+        _allowCameraAnimationMotion = change.DisablePhysics && change.ExplicitEnableRootMotionWhenPhysicsDisabled != false;
+        if (!_allowCameraAnimationMotion) ClearCameraEffects();
         Velocity = Vector3.Zero;
         LastFloorRid = null;
     }
@@ -48,7 +52,7 @@ public partial class PlayerController
         if (effect.CameraAnimation is not { } settings ||
             !effect.ActorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase)) return;
         IPlayerCameraAnimation? clip = null;
-        if (_allowCutsceneMotion)
+        if (_allowCutsceneMotion || _allowCameraAnimationMotion)
             clip = library.TryGetCameraClip(settings.ClipName, out var native)
                 ? new PackageCameraAnimation(native) : CookedCameraAnimation.TryLoad(loader, settings.ClipName);
         if (clip is null ||
