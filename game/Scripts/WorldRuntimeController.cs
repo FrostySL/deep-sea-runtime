@@ -46,16 +46,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private sealed class MoverVisual
-    {
-        public LevelMover Definition { get; }
-        public List<(Node3D Node, System.Numerics.Vector3 ScaleUe, Vector3 InitialOffsetFromBase)> Nodes { get; } = new();
-        public List<Node3D> AttachedFollowers { get; } = new();
-        public List<string> AttachedMarkerKeys { get; } = new();
-        public HashSet<Rid> BodyRids { get; } = new();
-        public MoverVisual(LevelMover definition) => Definition = definition;
-    }
-
     private sealed class SetpieceRigState
     {
         public int ActorExportRef { get; }
@@ -167,8 +157,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly List<PickupState> _interactables = new();
     private readonly List<DestructibleState> _destructibles = new();
     private readonly HashSet<int> _completedForceMoveRefs = new();
-    private readonly Dictionary<int, MoverVisual> _moversByRef = new();
-    private readonly Dictionary<Rid, int> _moverRefByBodyRid = new();
+    private readonly MoverRuntimeHost _movers;
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -180,7 +169,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<string, RootMotionTrack?> _rootMotionTrackCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
-    private readonly Dictionary<int, MoverState> _lastMoverStates = new();
     private readonly List<long> _startedSequenceIdsThisAction = new();
     private readonly Predicate<WorldActionRequest> _isWaitingForAction;
     private readonly Dictionary<(int ScriptRef, int ActionRef), (WorldActionRequest Request, long[] SequenceIds)> _sequenceWaits = new();
@@ -226,7 +214,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public int SetpieceAttachmentCount { get; private set; }
     public int AliveSpawnCount { get; private set; }
     public int AnimatedSetpieceCount => _setpieces.Count;
-    public int MoverCount => _moversByRef.Count;
+    public int MoverCount => _movers.Count;
     public int InteractableCount => _interactables.Count;
 
     public event Action<string>? LevelChangeRequested;
@@ -331,9 +319,18 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         InitializeAnimatedLights();
 
         var movers = ScriptableMoverReader.Read(level.Package, classDefaults);
-        MoverController = new MoverControllerCore(movers);
-        BuildMovers(movers);
-        var propSurfaces = new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _moversByRef.ContainsKey);
+        _movers = new MoverRuntimeHost(
+            level,
+            movers,
+            _runtimeRoot,
+            _actorNodes,
+            _sharedStaticMeshes,
+            _dynamicColliderMetadata,
+            _liveMarkerPositions,
+            actorRef => _setpiecesByRef.TryGetValue(actorRef, out var sp) ? sp.Root : null);
+        _movers.TagMoved += (tag, delta) => MoverTagMoved?.Invoke(tag, delta);
+        MoverController = _movers.Controller;
+        var propSurfaces = new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _movers.ContainsActor);
         // Build the detached surfaces during load. Their collision layers become active
         // when the first scripted force requests them.
         if (level.PropForces.Count > 0 && level.PhysicalProps.Count > 0)
@@ -345,7 +342,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
                 sourceRef is int actorRef ? $"Source export {actorRef}" : "");
-        MoverController.MoverReachedKey += OnMoverReachedKey;
+        _movers.BindScriptRuntime(ScriptRuntime);
     }
 
     internal void RecordToast(string message) =>
@@ -1493,152 +1490,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ShowToast($"Triggered MessageLevelStarted on {_level.MapName} ({FiredScriptActions} actions)");
     }
 
-    private void BuildMovers(IReadOnlyList<LevelMover> movers)
-    {
-        var moversByTag = new Dictionary<string, MoverVisual>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var m in movers)
-        {
-            var mv = new MoverVisual(m);
-            if (_actorNodes.TryGetValue(m.ActorExportRef, out var existingNodes))
-            {
-                foreach (var n in existingNodes)
-                {
-                    var b = n.Basis;
-                    var scaleUe = new System.Numerics.Vector3(
-                        MathF.Max(1e-3f, b.Column0.Length()),
-                        MathF.Max(1e-3f, b.Column2.Length()),
-                        MathF.Max(1e-3f, b.Column1.Length()));
-                    mv.Nodes.Add((n, scaleUe, n.Position - ToGodot(m.BasePositionMeters)));
-                    if (n is StaticBody3D sb)
-                    {
-                        var rid = sb.GetRid();
-                        mv.BodyRids.Add(rid);
-                        _moverRefByBodyRid[rid] = m.ActorExportRef;
-                        _dynamicColliderMetadata.TryAdd(sb.GetInstanceId(),
-                            new(m.Label, m.ClassName, m.ActorExportRef, null, 0, m.StaticMeshRef));
-                    }
-                }
-            }
-            else if (m.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(m.StaticMeshRef, out var mesh))
-            {
-                var (_, bx, by, bz) = UnrealCoords.ComputeActorTransform(
-                    System.Numerics.Vector3.Zero, m.BaseRotation, 1f, System.Numerics.Vector3.One, System.Numerics.Vector3.Zero);
-                var basis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
-                if (MathF.Abs(basis.Determinant()) < 1e-6f) basis = Basis.Identity;
-                var xform = new Transform3D(basis, ToGodot(m.BasePositionMeters));
-
-                var mi = new MeshInstance3D { Name = $"Mover_{m.Label}", Mesh = mesh, Transform = xform };
-                _runtimeRoot.AddChild(mi);
-                mv.Nodes.Add((mi, System.Numerics.Vector3.One, Vector3.Zero));
-                if (!_actorNodes.TryGetValue(m.ActorExportRef, out var list))
-                    _actorNodes[m.ActorExportRef] = list = new List<Node3D>(2);
-                list.Add(mi);
-            }
-            _moversByRef[m.ActorExportRef] = mv;
-            if (MoverController.TryGetState(m.ActorExportRef, out var initState))
-                _lastMoverStates[m.ActorExportRef] = initState;
-
-            if (!string.IsNullOrWhiteSpace(m.Tag)) moversByTag.TryAdd(m.Tag, mv);
-            if (!string.IsNullOrWhiteSpace(m.Label)) moversByTag.TryAdd(m.Label, mv);
-            if (!string.IsNullOrWhiteSpace(m.ActorName)) moversByTag.TryAdd(m.ActorName, mv);
-        }
-
-        // Reparent followers to the moving actor identified by their AttachTag.
-        void AttachFollowerNode(MoverVisual mv, Node3D node)
-        {
-            if (mv.Nodes.Any(entry => ReferenceEquals(entry.Node, node))) return;
-            if (!mv.AttachedFollowers.Contains(node))
-                mv.AttachedFollowers.Add(node);
-        }
-
-        foreach (var sk in _level.PlacedSkeletalInstances)
-        {
-            if (string.IsNullOrWhiteSpace(sk.AttachTag) || !moversByTag.TryGetValue(sk.AttachTag, out var mv)) continue;
-            if (_setpiecesByRef.TryGetValue(sk.ActorExportRef, out var sp))
-                AttachFollowerNode(mv, sp.Root);
-            if (_actorNodes.TryGetValue(sk.ActorExportRef, out var nodes))
-                foreach (var n in nodes) AttachFollowerNode(mv, n);
-        }
-
-        foreach (var inst in _level.Instances)
-        {
-            if (string.IsNullOrWhiteSpace(inst.AttachTag) || !moversByTag.TryGetValue(inst.AttachTag, out var mv)) continue;
-            if (_actorNodes.TryGetValue(inst.ActorExportRef, out var nodes))
-                foreach (var n in nodes) AttachFollowerNode(mv, n);
-        }
-
-        foreach (var (key, marker) in _level.MarkersByLabel)
-        {
-            if (string.IsNullOrWhiteSpace(marker.AttachTag) || !moversByTag.TryGetValue(marker.AttachTag, out var mv)) continue;
-            if (!mv.AttachedMarkerKeys.Contains(key))
-                mv.AttachedMarkerKeys.Add(key);
-            if (_actorNodes.TryGetValue(marker.ActorExportRef, out var nodes))
-                foreach (var n in nodes) AttachFollowerNode(mv, n);
-        }
-    }
-
-    private void ObserveMoverCommands()
-    {
-        foreach (var (actorRef, previous) in _lastMoverStates.ToArray())
-        {
-            if (!MoverController.TryGetState(actorRef, out var pose) || !pose.IsMoving ||
-                pose.TargetKeyIndex == previous.TargetKeyIndex)
-                continue;
-            _lastMoverStates[actorRef] = pose;
-            if (pose.TargetKeyIndex < previous.TargetKeyIndex)
-                ScriptRuntime.PublishMessage("MessageMoverClosing", pose.Label, actorRef,
-                    new Dictionary<string, object?> { ["KeyIndex"] = pose.TargetKeyIndex });
-        }
-    }
-
-    private void OnMoverReachedKey(int actorRef, string label, int keyIndex)
-    {
-        if (MoverController.TryGetState(actorRef, out var pose))
-            _lastMoverStates[actorRef] = pose;
-        string msg = keyIndex == 0 ? "MessageMoverClosed" : "MessageMoverOpened";
-        ScriptRuntime.PublishMessage(msg, label, actorRef, new Dictionary<string, object?> { ["KeyIndex"] = keyIndex });
-        ScriptRuntime.PublishMessage("MessageMoverReachedKey", label, actorRef, new Dictionary<string, object?> { ["KeyIndex"] = keyIndex });
-    }
-
-    public bool TryBumpMover(Rid bodyRid)
-    {
-        if (_moverRefByBodyRid.TryGetValue(bodyRid, out int actorRef))
-        {
-            bool bumped = MoverController.Bump(actorRef);
-            if (bumped) ObserveMoverCommands();
-            return bumped;
-        }
-        return false;
-    }
-
-    private void ApplyMoverPose(MoverVisual mv, MoverState state)
-    {
-        _lastMoverStates[state.ActorExportRef] = state;
-        foreach (var (node, scaleUe, offsetFromBase) in mv.Nodes)
-        {
-            if (!GodotObject.IsInstanceValid(node)) continue;
-            var (_, bx, by, bz) = UnrealCoords.ComputeActorTransform(
-                System.Numerics.Vector3.Zero, state.Rotation, 1f, scaleUe, System.Numerics.Vector3.Zero);
-            var basis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
-            if (MathF.Abs(basis.Determinant()) > 1e-6f)
-                node.Basis = basis;
-            node.Position = ToGodot(state.Position) + offsetFromBase;
-        }
-
-        if (state.FrameDeltaMeters != System.Numerics.Vector3.Zero)
-        {
-            var deltaG = ToGodot(state.FrameDeltaMeters);
-            foreach (var follower in mv.AttachedFollowers)
-                if (GodotObject.IsInstanceValid(follower))
-                    follower.GlobalPosition += deltaG;
-            foreach (string mkey in mv.AttachedMarkerKeys)
-                if (_liveMarkerPositions.TryGetValue(mkey, out var mp))
-                    _liveMarkerPositions[mkey] = mp + deltaG;
-            if (!string.IsNullOrWhiteSpace(mv.Definition.Tag))
-                MoverTagMoved?.Invoke(mv.Definition.Tag, deltaG);
-        }
-    }
+    public bool TryBumpMover(Rid bodyRid) => _movers.TryBump(bodyRid);
 
     private void BuildDoors()
     {
@@ -2242,26 +2094,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
 
-        var movedMovers = MoverController.Advance(dt);
-        foreach (var ms in movedMovers)
-        {
-            if (!_moversByRef.TryGetValue(ms.ActorExportRef, out var mv)) continue;
-            ApplyMoverPose(mv, ms);
-
-            if (carryPlayer is not null && ms.FrameDeltaMeters != System.Numerics.Vector3.Zero)
-            {
-                bool standingOn = playerFloorRid is Rid fr && mv.BodyRids.Contains(fr);
-                if (!standingOn)
-                {
-                    var mPos = ToGodot(ms.Position);
-                    float horizDist = new Vector2(playerPos.X - mPos.X, playerPos.Z - mPos.Z).Length();
-                    float dy = playerPos.Y - mPos.Y;
-                    standingOn = horizDist < 3.2f && dy >= -1.2f && dy <= 3.0f;
-                }
-                if (standingOn)
-                    carryPlayer(ToGodot(ms.FrameDeltaMeters));
-            }
-        }
+        _movers.Advance(dt, playerPos, playerFloorRid, carryPlayer);
 
         foreach (var d in _doors)
         {
@@ -2876,9 +2709,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             : false;
         bool effectsHandled = EffectsDirector.HandleWorldAction(req);
 
-        bool moverHandled = MoverController.HandleWorldAction(req);
-        if (moverHandled)
-            ObserveMoverCommands();
+        bool moverHandled = _movers.HandleWorldAction(req);
         _ = choreographyHandled || actorStateHandled;
 
         switch (req.ActionClass)
@@ -3438,12 +3269,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (save.ScriptSnapshot is not null)
             ScriptRuntime.RestoreSnapshot(save.ScriptSnapshot);
         if (save.MoverSnapshot is not null)
-        {
-            MoverController.RestoreSnapshot(save.MoverSnapshot);
-            foreach (var (actorRef, mv) in _moversByRef)
-                if (MoverController.TryGetState(actorRef, out var ms))
-                    ApplyMoverPose(mv, ms);
-        }
+            _movers.RestoreSnapshot(save.MoverSnapshot);
         _propDynamics.RestoreSnapshot(save.ScriptedProps);
         if (save.ChoreographySnapshot is not null)
             ChoreographyDirector.RestoreSnapshot(save.ChoreographySnapshot);
