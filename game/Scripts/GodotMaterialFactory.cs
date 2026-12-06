@@ -14,6 +14,7 @@ public sealed class GodotMaterialFactory
     private readonly Dictionary<int, ImageTexture?> _textureCache = new();
     private readonly Dictionary<(int MaterialRef, bool ForceTwoSided), Material> _materialCache = new();
     private readonly Dictionary<(int MaterialRef, MaterialBlendMode Blend), Material> _firstPersonEffectMaterials = new();
+    private readonly Dictionary<string, int> _namedTextureRefCache = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Shader _pbrOpaque;
     private readonly Shader _pbrOpaque2S;
@@ -24,8 +25,12 @@ public sealed class GodotMaterialFactory
     private readonly Shader _waterShader;
     private readonly Shader _beamShader;
     private readonly Shader _refractionShader;
+    private readonly Shader _highlightOutlineShader;
+    private readonly Shader _projector35mmShader;
     internal const string FacingColorEmissionMeta = "facing_color_emission";
     private ImageTexture? _emissionWhite;
+    private ShaderMaterial? _highlightOutlineMaterial;
+    private BsmLevelData? _namedCacheLevel;
 
     public int DirectVramDxtCount { get; private set; }
     public int CpuFallbackTextureCount { get; private set; }
@@ -41,6 +46,8 @@ public sealed class GodotMaterialFactory
         _waterShader = GD.Load<Shader>("res://shaders/Water.gdshader");
         _beamShader = GD.Load<Shader>("res://shaders/LightBeam.gdshader");
         _refractionShader = GD.Load<Shader>("res://shaders/Refraction.gdshader");
+        _highlightOutlineShader = GD.Load<Shader>("res://shaders/HighlightOutline.gdshader");
+        _projector35mmShader = GD.Load<Shader>("res://shaders/Projector35mm.gdshader");
     }
 
     public static bool IsHiddenEditorMaterial(ResolvedMaterial m) =>
@@ -85,6 +92,121 @@ public sealed class GodotMaterialFactory
         if (source is ShaderMaterial shaderMat)
             return (ShaderMaterial)shaderMat.Duplicate(false);
         return (Material)source.Duplicate(false);
+    }
+
+    public ShaderMaterial CreateHighlightOutlineMaterial()
+    {
+        if (_highlightOutlineMaterial is not null && GodotObject.IsInstanceValid(_highlightOutlineMaterial))
+            return _highlightOutlineMaterial;
+
+        var mat = new ShaderMaterial { Shader = _highlightOutlineShader };
+        mat.SetShaderParameter("outline_color", new Color(1.0f, 0.82f, 0.38f, 1.0f));
+        mat.SetShaderParameter("highlight_intensity", 1.0f);
+        mat.SetShaderParameter("rim_power", 2.6f);
+        return _highlightOutlineMaterial = mat;
+    }
+
+    public ShaderMaterial CreateProjector35mmMaterial()
+    {
+        var mat = new ShaderMaterial { Shader = _projector35mmShader };
+        mat.SetShaderParameter("has_slide_tex", false);
+        mat.SetShaderParameter("lamp_on", 0f);
+        mat.SetShaderParameter("shutter_open", 0f);
+        mat.SetShaderParameter("flash_white", 0f);
+        mat.SetShaderParameter("time_sec", 0f);
+        mat.SetShaderParameter("invert_v", false);
+        return mat;
+    }
+
+    public ImageTexture? GetOrResolveTextureByName(string materialOrTextureName, BsmLevelData level)
+    {
+        if (string.IsNullOrWhiteSpace(materialOrTextureName) || level is null)
+            return null;
+
+        if (!ReferenceEquals(_namedCacheLevel, level))
+        {
+            _namedTextureRefCache.Clear();
+            _namedCacheLevel = level;
+        }
+
+        string normalized = NormalizeObjectLookupName(materialOrTextureName);
+        if (normalized.Length == 0)
+            return null;
+
+        if (_namedTextureRefCache.TryGetValue(normalized, out int cachedTexRef))
+            return cachedTexRef > 0 ? GetTexture(cachedTexRef, level) : null;
+
+        int resolvedTexRef = FindTextureRefByName(normalized, level);
+        _namedTextureRefCache[normalized] = resolvedTexRef;
+        return resolvedTexRef > 0 ? GetTexture(resolvedTexRef, level) : null;
+    }
+
+    private static int FindTextureRefByName(string normalized, BsmLevelData level)
+    {
+        string leaf = ExtractLeafName(normalized);
+
+        // 1) Exact FullName match in decoded textures
+        foreach (var (texRef, tex) in level.Textures)
+        {
+            if (string.Equals(tex.FullName, normalized, StringComparison.OrdinalIgnoreCase))
+                return texRef;
+        }
+
+        // 2) Exact FullName match in resolved materials
+        foreach (var mat in level.Materials.Values)
+        {
+            if (!string.Equals(mat.FullName, normalized, StringComparison.OrdinalIgnoreCase))
+                continue;
+            int matTex = PickMaterialTextureRef(mat);
+            if (matTex > 0)
+                return matTex;
+        }
+
+        // 3) Leaf name match in decoded textures
+        foreach (var (texRef, tex) in level.Textures)
+        {
+            if (string.Equals(ExtractLeafName(tex.FullName), leaf, StringComparison.OrdinalIgnoreCase))
+                return texRef;
+        }
+
+        // 4) Leaf name match in resolved materials
+        foreach (var mat in level.Materials.Values)
+        {
+            if (!string.Equals(ExtractLeafName(mat.FullName), leaf, StringComparison.OrdinalIgnoreCase))
+                continue;
+            int matTex = PickMaterialTextureRef(mat);
+            if (matTex > 0)
+                return matTex;
+        }
+
+        return 0;
+    }
+
+    private static int PickMaterialTextureRef(ResolvedMaterial m)
+    {
+        if (m.AlbedoTextureRef > 0) return m.AlbedoTextureRef;
+        if (m.EmissionTextureRef > 0) return m.EmissionTextureRef;
+        if (m.OpacityTextureRef > 0) return m.OpacityTextureRef;
+        return 0;
+    }
+
+    private static string NormalizeObjectLookupName(string raw)
+    {
+        string trimmed = raw.Trim();
+        int quoteStart = trimmed.IndexOf('\'');
+        if (quoteStart >= 0)
+        {
+            int quoteEnd = trimmed.LastIndexOf('\'');
+            if (quoteEnd > quoteStart + 1)
+                trimmed = trimmed[(quoteStart + 1)..quoteEnd].Trim();
+        }
+        return trimmed;
+    }
+
+    private static string ExtractLeafName(string name)
+    {
+        int dot = name.LastIndexOf('.');
+        return dot >= 0 && dot + 1 < name.Length ? name[(dot + 1)..] : name;
     }
 
     internal Material GetFirstPersonEffect(int materialRef, BsmLevelData level, MaterialBlendMode? emitterBlend)

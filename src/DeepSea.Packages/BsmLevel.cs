@@ -119,7 +119,11 @@ public sealed record ActorAttachment(
     int SkeletalMeshRef,
     string SocketName,
     Vector3 LocationOffsetMeters,
-    UnrealRotator RotationOffset);
+    UnrealRotator RotationOffset)
+{
+    public string? Label { get; init; }
+    public bool ShouldCollide { get; init; }
+}
 
 /// <summary>Mesh and skin keys in the level dictionaries for a scripted hand attachment class.</summary>
 public sealed record ScriptedHandAttachmentVisual(
@@ -307,6 +311,7 @@ public sealed record BsmLevelData(
         new Dictionary<PackageObjectReference, int>();
     /// <summary>Class-triggered visual spawns with mesh keys in this level's mesh dictionaries.</summary>
     public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
+    public IReadOnlyList<AliveVisualSpawnBinding> SpawnedVisualSpawnBindings { get; init; } = [];
     public IReadOnlyDictionary<string, LevelActorMarker> MarkersByLabel { get; init; } =
         new Dictionary<string, LevelActorMarker>(StringComparer.OrdinalIgnoreCase);
     public LevelAtmosphere? Atmosphere { get; init; }
@@ -340,7 +345,8 @@ public static class BsmLevelLoader
     private static readonly string[] SceneDefaultFields =
     [
         "ScriptedSequence", "AnimSequence", "DefaultAnim", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
-        "LootSlot", "FriendlyName", "UseVerbText", "StartingPose", "bPlayOnStartup"
+        "LootSlot", "FriendlyName", "UseVerbText", "StartingPose", "bPlayOnStartup",
+        "Location", "Rotation", "DrawScale", "DrawScale3D", "PrePivot"
     ];
 
     private sealed record EnemyArchetype(string Name, PackageObjectReference Pawn, PropertyBag Properties);
@@ -1099,12 +1105,29 @@ public static class BsmLevelLoader
         }
 
         var cameraBots = SecurityCameraBot.Read(pkg, defaults, placement, LoadSkeletalMesh, LoadMeshMaterial);
-        var aliveVisualSpawns = aliveBindings
-            .Select(binding => binding with
+        var aliveVisualSpawns = aliveBindings.Select(ResolveSpawnBinding).ToArray();
+        var spawnedVisualSpawns = EffectsCatalogReader.ReadSpawnedVisualSpawns(pkg, defaults)
+            .Select(ResolveSpawnBinding).ToArray();
+
+        // Preload script-referenced swap/switch materials (e.g. ActionChangeSkinAtIndex, ActionSetMaterialSwitchIndex)
+        foreach (var node in scriptGraph.Nodes)
+        {
+            if (node.Properties.TryGetValue("Material", out var matObj) && matObj is int matRef && matRef > 0)
+                LoadMeshMaterial(pkg, matRef);
+        }
+
+        AliveVisualSpawnBinding ResolveSpawnBinding(AliveVisualSpawnBinding binding)
+        {
+            IReadOnlyList<int>? skinMaterialRefs = binding.DefaultSkinReferences is { Count: > 0 } skinRefs
+                ? skinRefs.Select(s => s.Index != 0 ? Math.Max(0, LoadMeshMaterial(s.Package, s.Index)) : 0).ToArray()
+                : binding.DefaultSkinMaterialRefs;
+            return binding with
             {
                 SkeletalMeshRef = LoadSkeletalMesh(binding.SkeletalMeshReference),
-                StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference)
-            }).ToArray();
+                StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference),
+                DefaultSkinMaterialRefs = skinMaterialRefs
+            };
+        }
 
         Vector3? ReadVisualOrigin(ActorPlacementMetadata info, PackageObjectReference mesh, string? attachTag, string? tag)
         {
@@ -1290,6 +1313,7 @@ public static class BsmLevelLoader
             PlayerHandEffectNotifies = handNotifies,
             PlayerHandEffectMaterials = handEffectMaterials,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),
+            SpawnedVisualSpawnBindings = Array.AsReadOnly(spawnedVisualSpawns),
             MarkersByLabel = markers,
             Atmosphere = atmosphere,
             Volumes = volumes,
@@ -1554,9 +1578,17 @@ public static class BsmLevelLoader
                     skeletalRef = LoadSkeletalMesh(defaults.ResolveExport(new(owner, skeletalRef), pkg));
                     if (staticRef == 0 && skeletalRef == 0) continue;
 
+                    string? attachLabel = ReadCleanName(entry, "Label") ??
+                                          ReadCleanName(entry, "Tag") ??
+                                          ReadCleanName(entry, "Group");
+                    bool shouldCollide = entry.GetBool("ShouldCollide", false);
                     attachments.Add(new ActorAttachment(staticRef, skeletalRef, socket,
                         UnrealCoords.ToGodotPoint(entry.GetVector3("AttachLocationOffset") ?? Vector3.Zero),
-                        entry.GetRotator("AttachRotationOffset") ?? default));
+                        entry.GetRotator("AttachRotationOffset") ?? default)
+                    {
+                        Label = attachLabel,
+                        ShouldCollide = shouldCollide
+                    });
                 }
             }
         }

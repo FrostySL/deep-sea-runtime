@@ -541,6 +541,29 @@ public sealed class CutsceneDirector
         SequenceStopped?.Invoke(actor);
     }
 
+    public void ShowTimedSubtitle(
+        string text,
+        float audioDurationSeconds = 0f,
+        float minimumSeconds = 2.8f,
+        float fallbackSeconds = 4.5f)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        float safeMin = float.IsFinite(minimumSeconds) ? Math.Max(0.1f, minimumSeconds) : 2.8f;
+        float safeFallback = float.IsFinite(fallbackSeconds) ? Math.Max(safeMin, fallbackSeconds) : Math.Max(safeMin, 4.5f);
+        float duration = float.IsFinite(audioDurationSeconds) && audioDurationSeconds > 0f
+            ? Math.Max(safeMin, audioDurationSeconds)
+            : safeFallback;
+
+        var cue = new CutsceneCue("", text.Trim(), duration)
+        {
+            FadeOutSeconds = Math.Min(duration, 0.25f)
+        };
+        ActiveSubtitle = cue;
+        _subtitles.Clear();
+    }
+
     private bool QueueCue(IReadOnlyDictionary<string, object?> args, bool isSubtitle)
     {
         string? key = isSubtitle

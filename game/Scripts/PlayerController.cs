@@ -49,6 +49,7 @@ public partial class PlayerController : CharacterBody3D
     private float _stepEyeOffset;
     private bool _hasScriptedMove;
     private Vector3 _scriptedWorldHorizontalDir;
+    private Vector3? _lastVehicleAnchor;
     private bool _scriptedJump;
     private bool _scriptedCrouch;
     private const float MouseSensitivity = 0.0022f;
@@ -128,6 +129,7 @@ public partial class PlayerController : CharacterBody3D
         _pendingWaveDip = false;
         _waterWaveDipCooldown = 0f;
         _currentWetness = 0f;
+        _lastVehicleAnchor = null;
         GlobalPosition = position;
         Velocity = Vector3.Zero;
         LastFloorRid = null;
@@ -167,6 +169,48 @@ public partial class PlayerController : CharacterBody3D
     {
         if (!Noclip && !_cutscenePhysicsDisabled && delta.LengthSquared() > 1e-10f)
             GlobalPosition += delta;
+    }
+
+    public void ApplyVehicleSocketCarry(Vector3 socketWorldPos, bool snap, float maxLocalOffsetMeters = 1.05f)
+    {
+        if (Noclip || _cutscenePhysicsDisabled ||
+            !float.IsFinite(socketWorldPos.X) || !float.IsFinite(socketWorldPos.Y) || !float.IsFinite(socketWorldPos.Z))
+            return;
+
+        if (snap)
+        {
+            GlobalPosition = socketWorldPos;
+            Velocity = Vector3.Zero;
+            _lastVehicleAnchor = socketWorldPos;
+            return;
+        }
+
+        if (_lastVehicleAnchor is { } lastAnchor)
+        {
+            Vector3 delta = socketWorldPos - lastAnchor;
+            if (delta.LengthSquared() > 1e-10f)
+                GlobalPosition += delta;
+        }
+        _lastVehicleAnchor = socketWorldPos;
+
+        if (!MovementDisabled && float.IsFinite(maxLocalOffsetMeters) && maxLocalOffsetMeters > 0f)
+        {
+            Vector3 pos = GlobalPosition;
+            float dx = pos.X - socketWorldPos.X;
+            float dz = pos.Z - socketWorldPos.Z;
+            float distSq = dx * dx + dz * dz;
+            float maxSq = maxLocalOffsetMeters * maxLocalOffsetMeters;
+            if (distSq > maxSq && distSq > 1e-10f)
+            {
+                float scale = maxLocalOffsetMeters / MathF.Sqrt(distSq);
+                GlobalPosition = new Vector3(socketWorldPos.X + dx * scale, pos.Y, socketWorldPos.Z + dz * scale);
+            }
+        }
+    }
+
+    public void ResetVehicleAnchor()
+    {
+        _lastVehicleAnchor = null;
     }
 
     public void ApplyCameraFeedback(Vector3 shakeOffsetMeters, float shakeRollRadians)

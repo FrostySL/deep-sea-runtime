@@ -224,7 +224,7 @@ public sealed partial class LevelScriptRuntime
         "ActionPlaySound", "ActionPlaySchema", "ActionPlayBinkMovie",
         "ActionMoveMover", "ActionSetMoverKeyframe", "ActionTriggerEvent", "ActionTrigger",
         "ActionSendMessage", "ActionSendTriggerMessage",
-        "ActionApplyImpulse", "ActionChangePawnPhysics", "ActionChangePressure", "ActionClearTrainingMessage",
+        "ActionApplyImpulse", "ActionChangePawnPhysics", "ActionChangePressure", "ActionChangeSkinAtIndex", "ActionClearTrainingMessage",
         "ActionDisableOrEnableConcept", "ActionDisablePlayerMovement", "ActionEnableOrDisableDamageVolume",
         "ActionEnableOrDisableLevelSaving", "ActionEnableOrDisableTrainingMessages", "ActionFadeVolumeOverride",
         "ActionFreezeHavokActor", "ActionMuteAI", "ActionSetHUDDisplayState", "ActionSetMaterialSwitchIndex",
@@ -1160,6 +1160,40 @@ public sealed partial class LevelScriptRuntime
 
         switch (actionClass)
         {
+            case "ActionChangeSkinAtIndex":
+                Alias("TargetLabel", "Target", "ActorLabel", "Object", "Actor", "Label");
+                Alias("Index", "SkinIndex", "MaterialIndex", "SlotIndex");
+                if (properties.GetValueOrDefault("Material") is int skinMatRef && skinMatRef > 0)
+                {
+                    Add("MaterialRef", skinMatRef);
+                    if (!properties.ContainsKey("Material_Name") &&
+                        !properties.ContainsKey("Skin_Name") &&
+                        !properties.ContainsKey("Texture_Name"))
+                    {
+                        Add("Material_Name", $"#{skinMatRef}");
+                    }
+                }
+                break;
+            case "ActionSetMaterialSwitchIndex":
+                Alias("Index", "SwitchIndex", "MaterialIndex", "SkinIndex", "Value");
+                Alias("TargetLabel", "Target", "Object", "MaterialLabel");
+                if (properties.GetValueOrDefault("Material") is int switchMatRef && switchMatRef > 0)
+                {
+                    Add("MaterialRef", switchMatRef);
+                    if (!properties.ContainsKey("Material_Name") && !properties.ContainsKey("MaterialLabel"))
+                        Add("MaterialLabel", $"#{switchMatRef}");
+                }
+                break;
+            case "ActionEnableBathysphereModeForPlayer":
+                Alias("EnableBathysphereMode", "BathysphereMode", "bEnableBathysphereMode", "bEnable", "Enable", "Enabled");
+                break;
+            case "ActionChangePressure":
+                Alias("DesiredPressure", "Pressure", "TargetPressure", "NewPressure");
+                break;
+            case "ActionForcePlayerMove":
+                Alias("MarkerLabel", "DestinationLabel", "TargetActorLabel", "TargetLabel", "Target");
+                Alias("MarkerBoneName", "MarkerBone", "BoneName", "SocketName");
+                break;
             case "ActionSetProperty":
                 Alias("Object", "Target", "TargetLabel", "Actor", "ActorLabel");
                 Alias("Property", "PropertyName");

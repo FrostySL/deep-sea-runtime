@@ -315,6 +315,7 @@ public partial class DeepSeaApp : Node3D
         _binkOverlay?.StopAndCleanup();
         _waterPostFx?.Reset();
         _player.ResetCutscenePhysics();
+        _player.ResetVehicleAnchor();
         if (_builtLevel is not null)
         {
             _worldRuntime?.EffectsRenderer.Clear();
@@ -374,9 +375,14 @@ public partial class DeepSeaApp : Node3D
         _enemyManager.EnemyDied += (lbl, aref, cls, inst) => _worldRuntime?.NotifyEnemyDied(lbl, aref, cls, inst);
         _worldRuntime.ActorVisibilityChanged += _enemyManager.OnActorVisibilityChanged;
         _worldRuntime.MoverTagMoved += _enemyManager.OnMoverTagMoved;
+        _worldRuntime.VehicleDirector.VehicleAttachmentChanged += (target, _) =>
+        {
+            if (target is null)
+                _player.ResetVehicleAnchor();
+        };
         _worldRuntime.ForcedPlayerMoveRequested += req =>
         {
-            var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel);
+            var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel, req.MarkerBoneName);
             if ((string.IsNullOrEmpty(req.MarkerBoneName) || req.MarkerBoneName.Equals("None", StringComparison.OrdinalIgnoreCase)) &&
                 data.MarkersByLabel.TryGetValue(req.MarkerLabel, out var marker) &&
                 marker.ClassName.Equals("Marker", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(marker.AttachTag))
@@ -569,7 +575,8 @@ public partial class DeepSeaApp : Node3D
                     rem -= dtStep;
                     _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
                         _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
-                        _player.Noclip ? null : _player.CollisionCenter);
+                        _player.Noclip ? null : _player.CollisionCenter,
+                        (socketPos, snap) => _player.ApplyVehicleSocketCarry(socketPos, snap));
                     _binkOverlay?.Advance(dtStep, syncFastForward: true);
                     _builtLevel.AdvanceRotatingLights(dtStep);
                     if (_lightingMode != 2)
@@ -762,8 +769,9 @@ public partial class DeepSeaApp : Node3D
         _promptLabel = new Label
         {
             AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 0.5f, AnchorBottom = 0.5f,
-            OffsetLeft = -340, OffsetRight = 340, OffsetTop = 26, OffsetBottom = 56,
+            OffsetLeft = -340, OffsetRight = 340, OffsetTop = 24, OffsetBottom = 84,
             HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
         _promptLabel.AddThemeFontSizeOverride("font_size", 17);
@@ -1348,7 +1356,8 @@ public partial class DeepSeaApp : Node3D
         _handProfile.Advance(dt);
         _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
             _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
-            _player.Noclip ? null : _player.CollisionCenter);
+            _player.Noclip ? null : _player.CollisionCenter,
+            (socketPos, snap) => _player.ApplyVehicleSocketCarry(socketPos, snap));
         _player.AdvanceCameraEffects(dt);
         FlushDueInjectedEvents();
         _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState);

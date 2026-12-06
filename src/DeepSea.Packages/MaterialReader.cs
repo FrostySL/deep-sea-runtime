@@ -3,6 +3,8 @@ namespace DeepSea.Packages;
 public enum MaterialBlendMode { Opaque, Cutout, Transparent, Additive, Modulate, Translucent }
 public enum MaterialShaderKind { Standard, Fluid, LightBeam, Glass, Facing, Plant }
 
+public sealed record MaterialSequenceFrame(int MaterialRef, float DurationSeconds, byte Action);
+
 public sealed record ResolvedMaterial(
     int ExportRef,
     string FullName,
@@ -36,6 +38,9 @@ public sealed record ResolvedMaterial(
     public float RimBrightness { get; init; }
     public float DistortionStrength { get; init; }
     public string? SurfaceType { get; init; }
+    public IReadOnlyList<MaterialSequenceFrame>? SequenceFrames { get; init; }
+    public bool LoopSequence { get; init; } = true;
+    public IReadOnlyList<int>? SwitchMaterialRefs { get; init; }
 }
 
 /// <summary>Resolves BioShock UE 2.5 shader/material graphs into PBR-friendly material descriptors.</summary>
@@ -102,9 +107,24 @@ public static class MaterialReader
 
             if (cls.Equals("MaterialSwitch", StringComparison.OrdinalIgnoreCase))
             {
+                var matArray = props.GetObjectRefArray("Materials");
                 int target = props.GetObjectRef("Material", 0);
-                if (target == 0 && props.GetObjectRefArray("Materials") is { Count: > 0 } arr)
-                    target = arr[0];
+                if (target == 0 && matArray is { Count: > 0 })
+                    target = matArray[0];
+
+                int[]? switchRefs = null;
+                if (matArray is { Count: > 0 })
+                {
+                    switchRefs = new int[matArray.Count];
+                    for (int i = 0; i < matArray.Count; i++)
+                    {
+                        int mRef = matArray[i];
+                        switchRefs[i] = mRef > 0 ? mRef : 0;
+                        if (mRef > 0 && !visiting.Contains(mRef))
+                            Resolve(pkg, mRef, cache, textureSizes, visiting);
+                    }
+                }
+
                 if (target > 0)
                 {
                     var inner = Resolve(pkg, target, cache, textureSizes, visiting);
@@ -112,16 +132,38 @@ public static class MaterialReader
                     {
                         ExportRef = materialRef,
                         FullName = fullName,
-                        SurfaceType = ResolveSurfaceType(pkg, props) ?? inner.SurfaceType
+                        SurfaceType = ResolveSurfaceType(pkg, props) ?? inner.SurfaceType,
+                        SwitchMaterialRefs = switchRefs
                     };
                 }
             }
 
             if (cls.Equals("MaterialSequence", StringComparison.OrdinalIgnoreCase))
             {
+                var seq = props.GetStructArray("SequenceItems");
                 int target = props.GetObjectRef("Material", 0);
-                if (target == 0 && props.GetStructArray("SequenceItems") is { Count: > 0 } seq)
+                if (target == 0 && seq is { Count: > 0 })
                     target = seq[0].GetObjectRef("Material", 0);
+
+                MaterialSequenceFrame[]? frames = null;
+                if (seq is { Count: > 0 })
+                {
+                    var frameList = new List<MaterialSequenceFrame>(seq.Count);
+                    foreach (var item in seq)
+                    {
+                        int frameMatRef = item.GetObjectRef("Material", 0);
+                        float rawTime = item.GetFloat("Time", 0.05f);
+                        float duration = float.IsFinite(rawTime) && rawTime > 0f ? rawTime : 0.05f;
+                        byte action = (byte)Math.Clamp(item.GetInt("Action", 0), 0, 255);
+                        int validRef = frameMatRef > 0 ? frameMatRef : 0;
+                        if (validRef > 0 && !visiting.Contains(validRef))
+                            Resolve(pkg, validRef, cache, textureSizes, visiting);
+                        frameList.Add(new MaterialSequenceFrame(validRef, duration, action));
+                    }
+                    frames = frameList.ToArray();
+                }
+
+                bool loopSequence = props.GetBool("Loop", true) && props.GetBool("bLoop", true);
                 if (target > 0)
                 {
                     var inner = Resolve(pkg, target, cache, textureSizes, visiting);
@@ -129,7 +171,9 @@ public static class MaterialReader
                     {
                         ExportRef = materialRef,
                         FullName = fullName,
-                        SurfaceType = ResolveSurfaceType(pkg, props) ?? inner.SurfaceType
+                        SurfaceType = ResolveSurfaceType(pkg, props) ?? inner.SurfaceType,
+                        SequenceFrames = frames,
+                        LoopSequence = loopSequence
                     };
                 }
             }

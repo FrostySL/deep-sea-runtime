@@ -41,9 +41,18 @@ public sealed record AliveVisualSpawnBinding(string SourceClassName, string Spec
     int EffectClassRef, string? SpawnedLabel, string? AttachmentBone, bool AttachToSource,
     Vector3 LocationOffsetMeters, UnrealRotator RotationOffset, int SkeletalMeshRef, int StaticMeshRef)
 {
+    public string TriggerEvent { get; init; } = "Alive";
     public PackageObjectReference? SkeletalMeshReference { get; init; }
     public PackageObjectReference? StaticMeshReference { get; init; }
     public string? StartingPoseAnimation { get; init; }
+    public bool IsSpawnedLight { get; init; }
+    public UnrealColor? SpawnedLightColor { get; init; }
+    public float SpawnedLightBrightness { get; init; }
+    public float SpawnedLightRadius { get; init; }
+    public byte SpawnedLightType { get; init; }
+    public float SpawnedLightConeDegrees { get; init; }
+    public IReadOnlyList<PackageObjectReference>? DefaultSkinReferences { get; init; }
+    public IReadOnlyList<int>? DefaultSkinMaterialRefs { get; init; }
 }
 
 public sealed record ModEffectBinding(string Tag, string SpecName, bool IsCameraShake, float ShakeIntensity,
@@ -57,6 +66,7 @@ public sealed record EffectsCatalog(
     internal const string VoiceSpecPrefix = "vo_S_";
 
     public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
+    public IReadOnlyList<AliveVisualSpawnBinding> SpawnedVisualSpawnBindings { get; init; } = [];
     public IReadOnlyDictionary<string, IReadOnlyList<FirstPersonVisualEffectBinding>> FirstPersonVisualEffects { get; init; } =
         new Dictionary<string, IReadOnlyList<FirstPersonVisualEffectBinding>>(StringComparer.OrdinalIgnoreCase);
 
@@ -107,8 +117,18 @@ public static partial class EffectsCatalogReader
     private sealed record VisualSpecification(string Name, (int Reference, string Name)[] EffectClasses,
         string? AttachmentBone, bool AttachToSource, Vector3 LocationOffsetMeters, UnrealRotator RotationOffset);
 
-    private readonly record struct EffectClassMetadata(string? Label,
-        PackageObjectReference? SkeletalMesh, PackageObjectReference? StaticMesh, string? StartingPoseAnimation);
+    private readonly record struct EffectClassMetadata(
+        string? Label,
+        PackageObjectReference? SkeletalMesh,
+        PackageObjectReference? StaticMesh,
+        string? StartingPoseAnimation,
+        bool IsSpawnedLight,
+        UnrealColor? SpawnedLightColor,
+        float SpawnedLightBrightness,
+        float SpawnedLightRadius,
+        byte SpawnedLightType,
+        float SpawnedLightConeDegrees,
+        IReadOnlyList<PackageObjectReference>? DefaultSkinReferences);
 
     public static EffectsCatalog Read(UnrealPackage package) => Read(package, new ClassDefaultsReader());
 
@@ -121,6 +141,7 @@ public static partial class EffectsCatalogReader
         var soundClassDefaults = new Dictionary<int, PropertyBag>();
         var visualSpecs = new Dictionary<string, VisualSpecification>(StringComparer.OrdinalIgnoreCase);
         var aliveSpawns = new List<AliveVisualSpawnBinding>();
+        var spawnedSpawns = new List<AliveVisualSpawnBinding>();
         var effectClasses = new Dictionary<int, EffectClassMetadata>();
         var handVisuals = new Dictionary<string, HashSet<FirstPersonVisualEffectBinding>>(StringComparer.OrdinalIgnoreCase);
         var handEffectClasses = new Dictionary<int, FirstPersonEffectClass?>();
@@ -176,7 +197,8 @@ public static partial class EffectsCatalogReader
                 string? tag = CleanName(properties.GetString("Tag")) ?? CleanName(properties.GetString("Event"));
                 if (tag is null) continue;
 
-                string? aliveSource = specClass == VisualSpecClass ? ReadAliveSource(package, properties) : null;
+                string? aliveSource = specClass == VisualSpecClass ? ReadEventSource(package, properties, "Alive") : null;
+                string? spawnedSource = specClass == VisualSpecClass ? ReadEventSource(package, properties, "Spawned") : null;
                 bool handSource = specClass != ModSpecClass &&
                     defaults.IsDerivedFrom(package, properties.GetObjectRef("SourceClass"), "Hands");
                 foreach (string name in ReadSpecificationNames(package, properties, specClass))
@@ -223,7 +245,9 @@ public static partial class EffectsCatalogReader
                                     }
                                 }
                                 if (aliveSource is not null)
-                                    AddAliveSpawns(package, defaults, aliveSource, specification, effectClasses, aliveSpawns);
+                                    AddVisualSpawns(package, defaults, "Alive", aliveSource, specification, effectClasses, aliveSpawns);
+                                if (spawnedSource is not null)
+                                    AddVisualSpawns(package, defaults, "Spawned", spawnedSource, specification, effectClasses, spawnedSpawns);
                             }
                             else
                             {
@@ -259,6 +283,7 @@ public static partial class EffectsCatalogReader
         return new EffectsCatalog(Freeze(sounds), Freeze(visuals), Freeze(mods))
         {
             AliveVisualSpawnBindings = aliveSpawns.AsReadOnly(),
+            SpawnedVisualSpawnBindings = spawnedSpawns.AsReadOnly(),
             FirstPersonVisualEffects = Freeze(handVisuals)
         };
     }
@@ -284,7 +309,16 @@ public static partial class EffectsCatalogReader
 
     /// <summary>Reads Alive visual attachments without loading the sound or modifier catalogs.</summary>
     public static IReadOnlyList<AliveVisualSpawnBinding> ReadAliveVisualSpawns(UnrealPackage package,
-        ClassDefaultsReader? defaults = null)
+        ClassDefaultsReader? defaults = null) =>
+        ReadVisualSpawnsByEvent(package, defaults, "Alive");
+
+    /// <summary>Reads Spawned visual attachments without loading the sound or modifier catalogs.</summary>
+    public static IReadOnlyList<AliveVisualSpawnBinding> ReadSpawnedVisualSpawns(UnrealPackage package,
+        ClassDefaultsReader? defaults = null) =>
+        ReadVisualSpawnsByEvent(package, defaults, "Spawned");
+
+    private static IReadOnlyList<AliveVisualSpawnBinding> ReadVisualSpawnsByEvent(
+        UnrealPackage package, ClassDefaultsReader? defaults, string eventName)
     {
         defaults ??= new ClassDefaultsReader();
         var specifications = package.Exports
@@ -300,7 +334,7 @@ public static partial class EffectsCatalogReader
             try
             {
                 var properties = PropertyReader.ReadObjectProperties(package, export, out _);
-                if (ReadAliveSource(package, properties) is not { } source) continue;
+                if (ReadEventSource(package, properties, eventName) is not { } source) continue;
                 foreach (string name in ReadSpecificationNames(package, properties, VisualSpecClass))
                 {
                     if (!parsedSpecs.TryGetValue(name, out var specification))
@@ -314,21 +348,21 @@ public static partial class EffectsCatalogReader
                         parsedSpecs[name] = specification;
                     }
                     if (specification is not null)
-                        AddAliveSpawns(package, defaults, source, specification, effectClasses, bindings);
+                        AddVisualSpawns(package, defaults, eventName, source, specification, effectClasses, bindings);
                 }
             }
             catch (Exception ex) when (IsMalformedPayload(ex))
             {
-                // A damaged response does not prevent other Alive bindings from loading.
+                // A damaged response does not prevent other bindings from loading.
             }
         }
 
         return bindings.AsReadOnly();
     }
 
-    private static string? ReadAliveSource(UnrealPackage package, PropertyBag properties)
+    private static string? ReadEventSource(UnrealPackage package, PropertyBag properties, string eventName)
     {
-        if (!"Alive".Equals(CleanName(properties.GetString("Event")), StringComparison.OrdinalIgnoreCase)) return null;
+        if (!eventName.Equals(CleanName(properties.GetString("Event")), StringComparison.OrdinalIgnoreCase)) return null;
         return CleanName(properties.GetString("SourceClassName")) ?? GetObjectName(package, properties.GetObjectRef("SourceClass"));
     }
 
@@ -344,8 +378,8 @@ public static partial class EffectsCatalogReader
         }
     }
 
-    private static void AddAliveSpawns(UnrealPackage package, ClassDefaultsReader defaults, string source,
-        VisualSpecification specification, Dictionary<int, EffectClassMetadata> effectClasses,
+    private static void AddVisualSpawns(UnrealPackage package, ClassDefaultsReader defaults, string triggerEvent,
+        string source, VisualSpecification specification, Dictionary<int, EffectClassMetadata> effectClasses,
         List<AliveVisualSpawnBinding> bindings)
     {
         foreach (var effect in specification.EffectClasses)
@@ -356,22 +390,65 @@ public static partial class EffectsCatalogReader
                 if (effectClass is { } resolved && resolved.Package.GetExport(resolved.Index) is { ClassIndex: 0 })
                 {
                     var classDefaults = defaults.ResolveClass(resolved.Package, resolved.Index);
-                    metadata = new(BsmLevelLoader.ResolveClassLabel(defaults, resolved),
+                    bool isLight = defaults.IsDerivedFrom(resolved.Package, resolved.Index, "Light");
+                    UnrealColor? lightColor = null;
+                    float lightBrightness = 0f;
+                    float lightRadius = 0f;
+                    byte lightType = 0;
+                    float lightCone = 0f;
+                    if (isLight)
+                    {
+                        lightColor = classDefaults.Properties.GetColor("LightColor") ?? new UnrealColor(255, 255, 255, 255);
+                        float rawBright = classDefaults.Properties.GetFloat("LightBrightness", 0.35f);
+                        lightBrightness = float.IsFinite(rawBright) && rawBright >= 0f ? rawBright : 0.35f;
+                        float rawRad = classDefaults.Properties.GetFloat("LightRadius", 512f);
+                        lightRadius = float.IsFinite(rawRad) && rawRad > 0f
+                            ? Math.Clamp(rawRad * UnrealCoords.UnitToMeters, 0.5f, 45f)
+                            : 5.12f;
+                        lightType = (byte)Math.Clamp(classDefaults.Properties.GetInt("LightType", 1), 0, 255);
+                        lightCone = Math.Clamp(classDefaults.Properties.GetInt("LightCone", 128) / 255f * 90f, 10f, 80f);
+                    }
+
+                    PackageObjectReference[]? skinRefs = classDefaults.Skins.Count > 0
+                        ? classDefaults.Skins.Select(skin => defaults.ResolveExport(skin, package) ?? skin).ToArray()
+                        : null;
+
+                    metadata = new(
+                        BsmLevelLoader.ResolveClassLabel(defaults, resolved),
                         defaults.ResolveExport(classDefaults.SkeletalMesh, package),
                         defaults.ResolveExport(classDefaults.StaticMesh, package),
                         ScriptedSequenceReader.ReadStartingAnimation(
-                            classDefaults.GetPropertyOwner("StartingPose") ?? resolved.Package, classDefaults.Properties));
+                            classDefaults.GetPropertyOwner("StartingPose") ?? resolved.Package, classDefaults.Properties),
+                        isLight,
+                        lightColor,
+                        lightBrightness,
+                        lightRadius,
+                        lightType,
+                        lightCone,
+                        skinRefs);
                 }
                 effectClasses[effect.Reference] = metadata;
             }
+            int[]? localSkinRefs = metadata.DefaultSkinReferences is { Count: > 0 } sr
+                ? sr.Select(r => r.Package == package && r.Index > 0 ? r.Index : 0).ToArray()
+                : null;
             bindings.Add(new AliveVisualSpawnBinding(source, specification.Name, effect.Name, effect.Reference,
                 metadata.Label, specification.AttachmentBone, specification.AttachToSource,
                 specification.LocationOffsetMeters, specification.RotationOffset, metadata.SkeletalMesh?.Index ?? 0,
                 metadata.StaticMesh?.Index ?? 0)
             {
+                TriggerEvent = triggerEvent,
                 SkeletalMeshReference = metadata.SkeletalMesh,
                 StaticMeshReference = metadata.StaticMesh,
-                StartingPoseAnimation = metadata.StartingPoseAnimation
+                StartingPoseAnimation = metadata.StartingPoseAnimation,
+                IsSpawnedLight = metadata.IsSpawnedLight,
+                SpawnedLightColor = metadata.SpawnedLightColor,
+                SpawnedLightBrightness = metadata.SpawnedLightBrightness,
+                SpawnedLightRadius = metadata.SpawnedLightRadius,
+                SpawnedLightType = metadata.SpawnedLightType,
+                SpawnedLightConeDegrees = metadata.SpawnedLightConeDegrees,
+                DefaultSkinReferences = metadata.DefaultSkinReferences,
+                DefaultSkinMaterialRefs = localSkinRefs
             });
         }
     }

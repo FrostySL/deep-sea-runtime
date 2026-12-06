@@ -17,6 +17,7 @@ public partial class GameplayHud : Control
     private Label _objectiveText = null!;
     private PanelContainer _subtitle = null!;
     private Label _subtitleText = null!;
+    private double _manualSubtitleRemaining;
 
     public override void _Ready()
     {
@@ -79,31 +80,102 @@ public partial class GameplayHud : Control
         _subtitle.AddChild(_subtitleText);
     }
 
+    public static string FormatTwoLinePrompt(string objectTitle, string actionVerb, string keyHint = "E")
+    {
+        string title = string.IsNullOrWhiteSpace(objectTitle) ? "" : objectTitle.Trim();
+        string verb = string.IsNullOrWhiteSpace(actionVerb) ? "" : actionVerb.Trim();
+        string key = string.IsNullOrWhiteSpace(keyHint) ? "E" : keyHint.Trim();
+
+        if (title.Length == 0 && verb.Length == 0)
+            return "";
+        if (title.Length == 0)
+            return $"[{key}] {verb}";
+        if (verb.Length == 0)
+            return title;
+        return $"{title}\n[{key}] {verb}";
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_manualSubtitleRemaining <= 0.0)
+            return;
+
+        double dt = delta > 0.0 && double.IsFinite(delta) ? delta : 0.0;
+        _manualSubtitleRemaining -= dt;
+        if (_manualSubtitleRemaining <= 0.0)
+        {
+            _manualSubtitleRemaining = 0.0;
+            _subtitleText.Text = "";
+            _subtitle.Visible = false;
+            _subtitle.Modulate = Colors.White;
+            return;
+        }
+
+        float opacity = _manualSubtitleRemaining < 0.25
+            ? Math.Clamp((float)(_manualSubtitleRemaining / 0.25), 0f, 1f)
+            : 1f;
+        _subtitle.Visible = true;
+        _subtitle.Modulate = new Color(1f, 1f, 1f, opacity);
+    }
+
     public void SetGameplayVisible(bool visible)
     {
         _vitals.Visible = visible;
         _objective.Visible = visible && _objectiveText.Text.Length > 0;
     }
 
-    public void UpdateVitals(PlayerState player)
+    public void SetVitals(float health, float maxHealth, float eve, float maxEve)
     {
-        SetMeter(_health, player.Health, player.MaxHealth);
-        SetMeter(_eve, player.Eve, player.MaxEve);
+        SetMeter(_health, health, maxHealth);
+        SetMeter(_eve, eve, maxEve);
+    }
+
+    public void UpdateVitals(PlayerState player) =>
+        SetVitals(player.Health, player.MaxHealth, player.Eve, player.MaxEve);
+
+    public void SetObjective(string? text, bool completed = false)
+    {
+        _objectiveHeading.Text = completed ? "OBJECTIVE COMPLETE" : "OBJECTIVE";
+        _objectiveText.Text = text ?? "";
+        _objective.Visible = _vitals.Visible && !string.IsNullOrEmpty(_objectiveText.Text);
+    }
+
+    public void SetSubtitle(string text, double durationSeconds = 4.5)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _manualSubtitleRemaining = 0.0;
+            _subtitleText.Text = "";
+            _subtitle.Visible = false;
+            _subtitle.Modulate = Colors.White;
+            return;
+        }
+
+        double clampedDuration = double.IsFinite(durationSeconds)
+            ? Math.Clamp(durationSeconds, 2.5, 25.0)
+            : 4.5;
+        _manualSubtitleRemaining = clampedDuration;
+        _subtitleText.Text = text.Trim();
+        _subtitle.Modulate = Colors.White;
+        _subtitle.Visible = true;
     }
 
     public void UpdateCues(CutsceneHudSnapshot snapshot)
     {
         var objective = snapshot.CurrentObjective;
-        _objectiveHeading.Text = objective?.Completed == true ? "OBJECTIVE COMPLETE" : "OBJECTIVE";
-        _objectiveText.Text = objective?.Text ?? "";
-        _objective.Visible = _vitals.Visible && !string.IsNullOrEmpty(objective?.Text);
+        SetObjective(objective?.Text, objective?.Completed == true);
 
         var subtitle = snapshot.ActiveSubtitle;
-        _subtitle.Visible = !string.IsNullOrEmpty(subtitle?.Text);
-        if (subtitle is not null)
+        if (subtitle is not null && !string.IsNullOrEmpty(subtitle.Text))
         {
+            _manualSubtitleRemaining = 0.0;
             _subtitleText.Text = subtitle.Text;
             _subtitle.Modulate = new Color(1, 1, 1, subtitle.Opacity);
+            _subtitle.Visible = true;
+        }
+        else if (_manualSubtitleRemaining <= 0.0)
+        {
+            _subtitle.Visible = false;
         }
     }
 
