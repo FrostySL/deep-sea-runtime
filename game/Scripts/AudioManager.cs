@@ -19,6 +19,7 @@ public partial class AudioManager : Node
     private readonly AudioDirector _audioDirector = new();
     private FsbAudioCatalog? _catalog;
     private EmbeddedSoundIndex? _embeddedSounds;
+    private EffectsCatalog? _effectsCatalog;
     private AudioStreamPlayer _musicPlayer = null!;
     private AudioStreamPlayer _ambientPlayer = null!;
     private WorldSoundChannel _voiceChannel = null!;
@@ -257,6 +258,8 @@ public partial class AudioManager : Node
         if (mapPackage is not null)
             _embeddedSounds.AddPackage(mapPackage, isLocalizedVoice: false);
 
+        _effectsCatalog = mapPackage is not null ? EffectsCatalogReader.Read(mapPackage) : null;
+
         if (_catalog is null) return;
         _chapterMusic = _catalog.GetTracksForChapter(_currentChapter, music: true);
         _chapterDiaries = _catalog.GetAudioDiariesForChapter(_currentChapter);
@@ -382,37 +385,52 @@ public partial class AudioManager : Node
         }
     }
 
+    public void SetEffectsCatalog(EffectsCatalog? catalog) => _effectsCatalog = catalog;
+
+    public bool IsRadioBinding(string? tagOrSpecName)
+    {
+        if (string.IsNullOrWhiteSpace(tagOrSpecName) || _effectsCatalog is null)
+            return false;
+
+        foreach (var binding in _effectsCatalog.TryGetSounds(tagOrSpecName))
+        {
+            if (binding.VolumeCategory == 13)
+                return true;
+        }
+        return false;
+    }
+
     private static void EnsureRadioBus()
     {
         int idx = EnsureBus(RadioBusName, MasterBusName);
-        bool hasBandPass = false;
         int count = AudioServer.GetBusEffectCount(idx);
         for (int i = 0; i < count; i++)
         {
-            if (AudioServer.GetBusEffect(idx, i) is AudioEffectBandPassFilter)
+            if (AudioServer.GetBusEffect(idx, i) is AudioEffectBandPassFilter existing)
             {
-                hasBandPass = true;
-                break;
+                existing.CutoffHz = 1450f;
+                existing.Resonance = 0.70f;
+                AudioServer.SetBusEffectEnabled(idx, i, true);
+                return;
             }
         }
 
-        if (!hasBandPass)
+        int effectIdx = AudioServer.GetBusEffectCount(idx);
+        AudioServer.AddBusEffect(idx, new AudioEffectBandPassFilter
         {
-            int effectIdx = AudioServer.GetBusEffectCount(idx);
-            AudioServer.AddBusEffect(idx, new AudioEffectBandPassFilter
-            {
-                CutoffHz = 1400f,
-                Resonance = 0.65f
-            }, effectIdx);
-            AudioServer.SetBusEffectEnabled(idx, effectIdx, true);
-        }
+            CutoffHz = 1450f,
+            Resonance = 0.70f
+        }, effectIdx);
+        AudioServer.SetBusEffectEnabled(idx, effectIdx, true);
     }
 
     public bool TryPlayWorldSound(SoundEffectRequest request, Func<Vector3?> locateSource, EffectPlaybackStart? start,
         Action complete, out Task playback, Action<double>? radioDuration = null, Action<double>? radioStarted = null)
     {
         playback = Task.CompletedTask;
-        bool radio = radioDuration is not null && request.IsVoiceOrSpeech && request.IsLocal && !request.Looping;
+        bool hasRadioCallbacks = radioDuration is not null && request.IsVoiceOrSpeech && request.IsLocal && !request.Looping;
+        bool isRadio = hasRadioCallbacks || IsRadioSoundRequest(request);
+        bool radio = hasRadioCallbacks;
         if ((_muted && !radio) || _exiting) return false;
         bool silentDriver = AudioServer.GetDriverName() == "Dummy" && !_recordingMovie;
         if (silentDriver) start = null;
@@ -435,7 +453,7 @@ public partial class AudioManager : Node
             {
                 var pooled = request.IsVoiceOrSpeech ? _voiceChannel : NextWorldSfxPlayer();
                 return pooled.Prepare(volumeDb, request, locateSource, start,
-                    request.IsVoiceOrSpeech ? _ => _voiceName = displayName : null);
+                    request.IsVoiceOrSpeech ? _ => _voiceName = displayName : null, isRadio: isRadio);
             }
 
             if (radio)
@@ -453,7 +471,7 @@ public partial class AudioManager : Node
                 _sceneVoiceId = request.RequestId;
                 _sceneVoiceName = displayName;
                 if (radio) radioStarted?.Invoke(stream.GetLength());
-            } : null, delay, isRadio: radio);
+            } : null, delay, isRadio: isRadio);
         }
 
         void CompleteWhenSubmitted()
@@ -801,12 +819,26 @@ public partial class AudioManager : Node
         }
     }
 
-    public bool TryPlaySchemaSound(string schemaName)
+    private bool IsRadioSoundRequest(SoundEffectRequest request)
+    {
+        if (!request.IsVoiceOrSpeech || request.Looping)
+            return false;
+
+        if (IsRadioBinding(request.Tag) || IsRadioBinding(request.SpecName))
+            return true;
+
+        return request.IsLocal &&
+               !SoundEffectRange.IsBounded(request) &&
+               request.ActorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase) &&
+               request.SpecName.StartsWith("vo_S_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool TryPlaySchemaSound(string schemaName, bool isRadio = false)
     {
         if (_catalog is null || string.IsNullOrWhiteSpace(schemaName)) return false;
         var match = _catalog.FindMatch(schemaName, $"streams_{_currentChapter}");
         if (match is null) return false;
-        PlayVoiceSample(match);
+        PlayVoiceSample(match, isRadio || IsRadioBinding(schemaName));
         return true;
     }
 
@@ -1025,10 +1057,10 @@ public partial class AudioManager : Node
         DecodeAndPlayAsync(sample, _ambientPlayer, loop: true, maxSeconds: 45);
     }
 
-    private void PlayVoiceSample(FsbSampleInfo sample)
+    private void PlayVoiceSample(FsbSampleInfo sample, bool isRadio = false)
     {
         _voiceName = FsbAudioCatalog.NormalizeSampleKey(sample.SampleName);
-        DecodeAndPlayAsync(sample, _voiceChannel.Prepare(-3f), loop: false, maxSeconds: 60);
+        DecodeAndPlayAsync(sample, _voiceChannel.Prepare(-3f, isRadio: isRadio), loop: false, maxSeconds: 60);
     }
 
     private void DecodeAndPlayAsync(FsbSampleInfo sample, AudioStreamPlayer player, bool loop, int maxSeconds)

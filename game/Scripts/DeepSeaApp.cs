@@ -329,6 +329,13 @@ public partial class DeepSeaApp : Node3D
         string mapPath = Path.IsPathRooted(mapFile)
             ? mapFile
             : Path.Combine(_originalRoot, "Content", "Maps", mapFile);
+        if (!File.Exists(mapPath) && !Path.IsPathRooted(mapFile))
+        {
+            string? matchedMap = _availableMaps.FirstOrDefault(m =>
+                string.Equals(m, mapFile, StringComparison.OrdinalIgnoreCase));
+            if (matchedMap is not null)
+                mapPath = Path.Combine(_originalRoot, "Content", "Maps", matchedMap);
+        }
 
         GD.Print($"[Deep Sea Runtime] Loading {Path.GetFileName(mapPath)}...");
         var data = BsmLevelLoader.LoadMap(mapPath, _origBulk, _remBulk, decodeTextures: true);
@@ -531,6 +538,7 @@ public partial class DeepSeaApp : Node3D
         }
 
         _player.MovementDisabled = false;
+        _player.InputLocked = _mapPanel.Visible;
         ApplyGameplayHudVisibility(true);
 
         if (pendingRestore is not null)
@@ -601,7 +609,8 @@ public partial class DeepSeaApp : Node3D
                     _player.AdvanceCameraEffects(dtStep);
                     FlushDueInjectedEvents();
                     _worldRuntime.AdvanceActiveAnimations(dtStep);
-                    _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space);
+                    _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space,
+                        isHudHidden: _worldRuntime.ChoreographyDirector.IsHudHidden || !_gameplayHudVisible);
                     _worldRuntime.SecurityCameras.Update(dtStep, space);
                     _enemyManager.AdvanceActiveAnimations(dtStep);
                 }
@@ -1360,7 +1369,8 @@ public partial class DeepSeaApp : Node3D
             (socketPos, snap) => _player.ApplyVehicleSocketCarry(socketPos, snap));
         _player.AdvanceCameraEffects(dt);
         FlushDueInjectedEvents();
-        _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState);
+        _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState,
+            isHudHidden: (_worldRuntime?.ChoreographyDirector.IsHudHidden ?? false) || !_gameplayHudVisible);
         _worldRuntime?.SecurityCameras.Update(dt, GetWorld3D().DirectSpaceState);
         SyncViewModelVisibility();
 

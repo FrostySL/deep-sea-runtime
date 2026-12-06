@@ -7,13 +7,39 @@ uniform bool has_beam_tex = false;
 uniform vec4 beam_color : source_color = vec4(0.35, 0.78, 0.72, 1.0);
 uniform float beam_energy : hint_range(0.0, 4.0) = 0.45;
 uniform float soft_depth : hint_range(0.05, 4.0) = 0.85;
+uniform vec2 uv_pan_speed = vec2(0.0);
+uniform vec2 uv_scale_amp = vec2(0.0);
+uniform float uv_rotate_speed = 0.0;
+uniform vec4 color_cycle_a : source_color = vec4(1.0);
+uniform vec4 color_cycle_b : source_color = vec4(1.0);
+uniform float color_cycle_freq = 0.0;
+
+vec2 animate_uv(vec2 base_uv) {
+    vec2 uv = base_uv;
+    if (abs(uv_rotate_speed) > 0.0001 || dot(uv_scale_amp, uv_scale_amp) > 0.000001) {
+        vec2 centered = uv - vec2(0.5);
+        if (dot(uv_scale_amp, uv_scale_amp) > 0.000001) {
+            vec2 scale = max(vec2(0.05), vec2(1.0) + uv_scale_amp * sin(TIME * 2.0));
+            centered *= scale;
+        }
+        if (abs(uv_rotate_speed) > 0.0001) {
+            float ang = TIME * uv_rotate_speed;
+            float c = cos(ang);
+            float sn = sin(ang);
+            centered = vec2(centered.x * c - centered.y * sn, centered.x * sn + centered.y * c);
+        }
+        uv = centered + vec2(0.5);
+    }
+    return uv + uv_pan_speed * TIME;
+}
 
 void fragment() {
-    float tex_mask = has_beam_tex ? texture(beam_tex, UV).r : 1.0;
+    vec2 anim_uv = animate_uv(UV);
+    float tex_mask = has_beam_tex ? texture(beam_tex, anim_uv).r : 1.0;
     float edge_fade = pow(clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 1.4);
 
     // Subtle dust shimmer
-    float dust = 0.88 + 0.12 * sin(UV.y * 16.0 - TIME * 0.65 + UV.x * 6.0);
+    float dust = 0.88 + 0.12 * sin(anim_uv.y * 16.0 - TIME * 0.65 + anim_uv.x * 6.0);
 
     // Soft depth intersection so beams never show harsh polygon cuts
     float scene_depth_raw = texture(depth_tex, SCREEN_UV).r;
@@ -23,7 +49,10 @@ void fragment() {
     float frag_z = -VERTEX.z;
     float depth_fade = clamp((scene_z - frag_z) / soft_depth, 0.0, 1.0);
 
+    vec3 cycle_tint = color_cycle_freq > 0.0001
+        ? mix(color_cycle_a.rgb, color_cycle_b.rgb, 0.5 + 0.5 * sin(TIME * color_cycle_freq * 6.2831853))
+        : vec3(1.0);
     float intensity = tex_mask * edge_fade * depth_fade * dust * beam_energy;
-    ALBEDO = beam_color.rgb * intensity;
+    ALBEDO = beam_color.rgb * cycle_tint * intensity;
     ALPHA = clamp(intensity, 0.0, 1.0);
 }

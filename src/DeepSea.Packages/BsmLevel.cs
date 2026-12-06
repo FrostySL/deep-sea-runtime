@@ -235,6 +235,8 @@ public sealed record LevelEnemySpawn(
     public bool InitiallyHidden { get; init; }
     public string? AttachTag { get; init; }
     public string? Tag { get; init; }
+    public bool IsPassiveScriptedAi { get; init; }
+    public float DrawScale { get; init; } = 1f;
 }
 
 /// <summary>Authored visual mesh, skins and attachments for a pawn class spawned dynamically by scripting.</summary>
@@ -244,7 +246,11 @@ public sealed record SpawnedAiVisualBinding(
     PackageObjectReference? MeshReference,
     string? MeshPackageName,
     IReadOnlyList<ActorAttachment> Attachments,
-    IReadOnlyList<int> MaterialOverrideRefs);
+    IReadOnlyList<int> MaterialOverrideRefs)
+{
+    public bool IsPassiveScriptedAi { get; init; }
+    public float DrawScale { get; init; } = 1f;
+}
 
 public sealed record LevelLoadStats(
     string MapName,
@@ -344,9 +350,10 @@ public static class BsmLevelLoader
     private const uint FlagPlacedActor = 0x02000000;
     private static readonly string[] SceneDefaultFields =
     [
-        "ScriptedSequence", "AnimSequence", "DefaultAnim", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
+        "ScriptedSequence", "AnimSequence", "DefaultAnim", "DefaultAnimation", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
         "LootSlot", "FriendlyName", "UseVerbText", "StartingPose", "bPlayOnStartup",
-        "Location", "Rotation", "DrawScale", "DrawScale3D", "PrePivot"
+        "Location", "Rotation", "DrawScale", "DrawScale3D", "PrePivot",
+        "CollisionRadius", "Schema1", "Schema2"
     ];
 
     private sealed record EnemyArchetype(string Name, PackageObjectReference Pawn, PropertyBag Properties);
@@ -914,11 +921,11 @@ public static class BsmLevelLoader
             if (cls.Equals("SoundMarker", StringComparison.OrdinalIgnoreCase) ||
                 cls.Equals("AmbientSound", StringComparison.OrdinalIgnoreCase))
             {
-                if (props.GetVector3("Location") is { } sloc)
+                if (sceneProps.GetVector3("Location") is { } sloc)
                 {
-                    float rad = Math.Clamp(props.GetFloat("CollisionRadius", 600f) * UnrealCoords.UnitToMeters, 4f, 45f);
-                    string? s1 = props.GetString("Schema1") ?? (cls == "AmbientSound" ? props.GetString("Tag") : null);
-                    string? s2 = props.GetString("Schema2");
+                    float rad = Math.Clamp(sceneProps.GetFloat("CollisionRadius", 600f) * UnrealCoords.UnitToMeters, 4f, 45f);
+                    string? s1 = sceneProps.GetString("Schema1") ?? (cls == "AmbientSound" ? sceneProps.GetString("Tag") : null);
+                    string? s2 = sceneProps.GetString("Schema2");
                     if (!string.IsNullOrWhiteSpace(s1) || !string.IsNullOrWhiteSpace(s2))
                         soundZones.Add(new LevelSoundZone(exp.Index, exp.Name, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(sloc), rad, s1, s2));
                 }
@@ -1059,7 +1066,9 @@ public static class BsmLevelLoader
                 info.Position, dyaw, width, height, info.IsLocked), info));
         }
 
-        var archetypes = ReadArchetypes().ToLookup(archetype => archetype.Pawn);
+        var archetypeList = ReadArchetypes().ToList();
+        var archetypes = archetypeList.ToLookup(archetype => archetype.Pawn);
+        var archetypesByName = archetypeList.ToLookup(archetype => archetype.Name, StringComparer.OrdinalIgnoreCase);
         var spawnedAiRagdolls = AiRagdollBinding.Read(pkg, scriptGraph, defaults,
             pawn => archetypes[pawn].Select(archetype => new PackageObjectReference(pkg, archetype.Properties.GetObjectRef("Mesh"))),
             source => skeletalMeshes.GetValueOrDefault(LoadSkeletalMesh(source)));
@@ -1099,7 +1108,7 @@ public static class BsmLevelLoader
                 Attachments = LoadAttachments(effective),
                 ScriptedSequenceSteps = info.ScriptedSequenceSteps,
                 StartingPoseAnimation = ReadStartingAnimation(effective.GetPropertyOwner("StartingPose") ?? pkg,
-                    effective.Properties),
+                    effective.Properties) ?? ReadCleanName(effective.Properties, "DefaultAnimation"),
                 VisualMeshOriginMeters = visualOrigin
             });
         }
@@ -1364,6 +1373,7 @@ public static class BsmLevelLoader
 
         LevelEnemySpawn WithEnemyMetadata(LevelEnemySpawn spawn, ActorPlacementMetadata info)
         {
+            bool isPassive = defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "ScriptedAI");
             ActorPropertyMetadata metadata = info.EffectiveProperties;
             EnemyArchetype? chosenArchetype = null;
             var mesh = info.SkeletalMesh;
@@ -1395,6 +1405,7 @@ public static class BsmLevelLoader
                     }
                     if (meshRef > 0)
                     {
+                        isPassive |= defaults.IsDerivedFrom(pawn.Package, pawn.Index, "ScriptedAI");
                         metadata = pawnMetadata;
                         break;
                     }
@@ -1422,24 +1433,34 @@ public static class BsmLevelLoader
             if (chosenArchetype is not null)
                 attachments = attachments.Concat(LoadArchetypeAttachments(chosenArchetype.Properties)).Distinct().ToArray();
 
+            float enemyScale = metadata.Properties.GetFloat("DrawScale", 1f);
+            float clampedEnemyScale = float.IsFinite(enemyScale) && enemyScale > 0f
+                ? Math.Clamp(enemyScale, 0.2f, 8.0f)
+                : 1f;
+
             return spawn with
             {
                 SkeletalMeshRef = meshRef,
                 MeshReference = mesh,
                 MaterialOverrideRefs = LoadSkinMaterials(metadata),
                 MeshPackageName = meshPackage,
-                Attachments = attachments
+                Attachments = attachments,
+                IsPassiveScriptedAi = isPassive,
+                DrawScale = clampedEnemyScale
             };
         }
 
         Dictionary<string, SpawnedAiVisualBinding> ReadSpawnedAiVisuals()
         {
             var bindings = new Dictionary<string, SpawnedAiVisualBinding>(StringComparer.OrdinalIgnoreCase);
-            var pawnRefs = scriptGraph.Nodes
-                .Where(node => node.ClassName.Equals("ActionSpawnAI", StringComparison.OrdinalIgnoreCase))
-                .Select(node => node.Properties.GetValueOrDefault("AITypeToSpawn")).OfType<int>().Distinct();
-            foreach (int pawnRef in pawnRefs)
+            var actionNodes = scriptGraph.Nodes
+                .Where(node => node.ClassName.Equals("ActionSpawnAI", StringComparison.OrdinalIgnoreCase));
+            foreach (var node in actionNodes)
             {
+                if (node.Properties.GetValueOrDefault("AITypeToSpawn") is not int pawnRef) continue;
+                string aiTypeName = pkg.GetFullName(pawnRef);
+                if (bindings.ContainsKey(aiTypeName)) continue;
+
                 if (defaults.ResolveExport(new(pkg, pawnRef), pkg) is not { } pawn ||
                     pawn.Package.GetExport(pawn.Index) is not { ClassIndex: 0 }) continue;
 
@@ -1449,7 +1470,15 @@ public static class BsmLevelLoader
                 int meshRef = LoadSkeletalMesh(mesh);
                 if (meshRef == 0)
                 {
-                    foreach (var candidate in archetypes[pawn])
+                    string[] overrideNames = pkg.GetExport(node.ExportRef) is { } actionExp &&
+                                             TryReadActorProperties(actionExp) is { } actionProps
+                        ? ReadArchetypeOverrideNames(pkg, actionProps)
+                        : [];
+                    var pawnCandidates = archetypes[pawn];
+                    var preferredByPawn = overrideNames.SelectMany(name => pawnCandidates.Where(candidate =>
+                        candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+                    var preferredByName = overrideNames.SelectMany(name => archetypesByName[name]);
+                    foreach (var candidate in preferredByPawn.Concat(preferredByName).Concat(pawnCandidates).Distinct())
                     {
                         var candidateMesh = defaults.ResolveExport(new(pkg, candidate.Properties.GetObjectRef("Mesh")), pkg);
                         int candidateRef = LoadSkeletalMesh(candidateMesh);
@@ -1476,11 +1505,25 @@ public static class BsmLevelLoader
                 if (chosenArchetype is not null)
                     attachments = attachments.Concat(LoadArchetypeAttachments(chosenArchetype.Properties)).Distinct().ToArray();
 
-                string aiTypeName = pkg.GetFullName(pawnRef);
+                bool isPassive = defaults.IsDerivedFrom(pawn.Package, pawn.Index, "ScriptedAI");
+                float rawScale = pawnMetadata.Properties.GetFloat("DrawScale", 1f);
+                float drawScale = float.IsFinite(rawScale) && rawScale > 0f
+                    ? Math.Clamp(rawScale, 0.2f, 8.0f)
+                    : 1f;
                 bindings.TryAdd(aiTypeName, new SpawnedAiVisualBinding(
-                    aiTypeName, meshRef, resolvedMesh, meshPackage, attachments, LoadSkinMaterials(pawnMetadata)));
+                    aiTypeName, meshRef, resolvedMesh, meshPackage, attachments, LoadSkinMaterials(pawnMetadata))
+                {
+                    IsPassiveScriptedAi = isPassive,
+                    DrawScale = drawScale
+                });
             }
             return bindings;
+
+            PropertyBag? TryReadActorProperties(ExportEntry export)
+            {
+                try { return PropertyReader.ReadObjectProperties(pkg, export, out _); }
+                catch (InvalidDataException) { return null; }
+            }
         }
 
         IEnumerable<PackageObjectReference> ReadSpawnClasses(ActorPropertyMetadata metadata)
@@ -1908,8 +1951,15 @@ public static class BsmLevelLoader
     private static string[] ReadArchetypeOverrides(ActorPropertyMetadata metadata)
     {
         const string field = "OverriddenAIArchetypeNames";
-        if (!metadata.Properties.TryGet(field, out var property) || property.Kind != PropertyKind.Array ||
-            metadata.GetPropertyOwner(field) is not { } owner)
+        if (metadata.GetPropertyOwner(field) is not { } owner)
+            return [];
+        return ReadArchetypeOverrideNames(owner, metadata.Properties);
+    }
+
+    private static string[] ReadArchetypeOverrideNames(UnrealPackage owner, PropertyBag properties)
+    {
+        const string field = "OverriddenAIArchetypeNames";
+        if (!properties.TryGet(field, out var property) || property.Kind != PropertyKind.Array)
             return [];
 
         try

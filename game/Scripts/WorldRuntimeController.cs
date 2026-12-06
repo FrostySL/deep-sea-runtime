@@ -73,6 +73,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public float BaseYawRadians { get; }
         public bool IsChildAttachment { get; }
         public bool IsAmbientLoop { get; }
+        public bool IsWildlife { get; init; }
         public bool UseExactClipNames { get; init; }
         public string? StartingPoseAnimation { get; init; }
         public PackageObjectReference? NativeClipSource { get; init; }
@@ -374,8 +375,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         StoryDirector = new RadioLogAndViewTriggerDirector(radioLogs, viewTriggers);
         StoryDirector.RadioLogStarted += OnRadioLogStarted;
         StoryDirector.ViewTriggerFired += OnViewTriggerFired;
+        StoryDirector.SetHudHidden(ChoreographyDirector.IsHudHidden);
+        ChoreographyDirector.HudDisplayStateChanged += StoryDirector.SetHudHidden;
 
         EffectsCatalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, classDefaults);
+        _audio.SetEffectsCatalog(EffectsCatalog);
         EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested, level.EffectEmitters);
         PackageEmitters = new PackageEmitterPlayer(levelRoot);
         EffectsRenderer = new WorldEffectsRenderer(levelRoot, PackageEmitters, level.EffectEmitters);
@@ -594,7 +598,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             string? startingPose = sk.ScriptedSequenceSteps.Count == 0 ? sk.StartingPoseAnimation : null;
             var nativeClipSource = sk.MeshReference;
             var nativeVisualOffset = sk.VisualMeshOriginMeters is { } visualOrigin ? -ToGodot(visualOrigin) : Vector3.Zero;
-            bool isAmbient = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
+            bool isWildlife = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
+                              meshHint.Contains("Squid", StringComparison.OrdinalIgnoreCase) ||
+                              meshHint.Contains("Whale", StringComparison.OrdinalIgnoreCase) ||
+                              sk.ClassName.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
+                              sk.ClassName.Contains("AnimatedDecor", StringComparison.OrdinalIgnoreCase) ||
+                              sk.ClassName.Contains("Int_Crab", StringComparison.OrdinalIgnoreCase);
+            bool isAmbient = isWildlife ||
                              meshHint.Contains("InteriorWires", StringComparison.OrdinalIgnoreCase) ||
                              meshHint.Contains("SecCamera", StringComparison.OrdinalIgnoreCase);
             bool isHumanoidRig = meshHint.Contains("Agg_", StringComparison.OrdinalIgnoreCase) ||
@@ -651,7 +661,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     createdNative.Rig.Clips, startingPose, firstStepClip, isAmbient);
                 if (initialClip is not null)
                 {
-                    if (isAmbient && sk.Visible && startingPose is null)
+                    if (isAmbient && sk.Visible &&
+                        (isWildlife || startingPose is null || startingPose.Contains("Loop", StringComparison.OrdinalIgnoreCase)))
                         createdNative.Play(initialClip.Name, loop: true, blendSeconds: 0f, allowPartial: false);
                     else
                         createdNative.Park(initialClip.Name, 0.0, allowPartial: false);
@@ -713,7 +724,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     {
                         animPlayer = player;
                         string? resolved = cachedStartingPose ?? _rigLoader.ResolveInitialAnimation(rig, meshHint, firstStepClip);
-                        if (resolved is not null && isAmbient && sk.Visible && cachedStartingPose is null)
+                        if (resolved is not null && isAmbient && sk.Visible && (isWildlife || cachedStartingPose is null))
                             GltfRigLoader.PlayClip(player, resolved, loop: true, blendSeconds: 0f);
                         else if (resolved is not null)
                             ParkSetpiecePose(player, resolved);
@@ -812,6 +823,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 sk.ActorExportRef, label, sk.ClassName, meshHint, setpieceRoot, rig, animPlayer,
                 basis, baseYaw, isChildAttachment: false, isAmbient, sk.ScriptedSequenceSteps, nativeSkeleton)
             {
+                IsWildlife = isWildlife,
                 UseExactClipNames = startingPose is not null,
                 StartingPoseAnimation = startingPose,
                 NativeClipSource = nativeClipSource,
@@ -2673,7 +2685,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
             else if (sp.NativeRig is { } ambientNative && sp.IsAmbientLoop)
             {
-                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < 34f;
+                float ambientRange = sp.IsWildlife ? 220f : 45f;
+                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < ambientRange;
                 ambientNative.Active = shouldRun;
                 if (shouldRun)
                 {
@@ -2684,7 +2697,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
             else if (sp.Player is not null && sp.IsAmbientLoop)
             {
-                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < 34f;
+                float ambientRange = sp.IsWildlife ? 220f : 45f;
+                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < ambientRange;
                 if (sp.Player.Active != shouldRun) sp.Player.Active = shouldRun;
             }
             else if (sp.NativeRig is { IsPlaying: true } playingNative)
@@ -3800,7 +3814,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             {
                 st.LightType = ltType;
                 if (ltType != 0)
+                {
                     st.OnLightType = ltType;
+                    if (ch.Properties.LightBrightness is null && st.Brightness <= 0.01f)
+                        st.Brightness = st.OnBrightness > 0.01f ? st.OnBrightness : 1f;
+                }
             }
 
             st.BaseEnergy = st.IsSpot
@@ -4303,6 +4321,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ChoreographyDirector.RestoreSnapshot(save.ChoreographySnapshot);
         else
             ChoreographyDirector.RestorePlayerPhysics(null);
+        StoryDirector.SetHudHidden(ChoreographyDirector.IsHudHidden);
         if (save.EffectsSnapshot is not null)
             EffectsDirector.RestoreSnapshot(save.EffectsSnapshot);
         else

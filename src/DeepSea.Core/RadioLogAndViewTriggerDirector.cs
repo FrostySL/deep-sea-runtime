@@ -67,8 +67,21 @@ public sealed class RadioLogAndViewTriggerDirector
 
     public event Action<RadioLogPlaybackRequest>? RadioLogStarted;
     public event Action<LevelViewTrigger>? ViewTriggerFired;
+    public event Action<bool>? HudHiddenChanged;
 
     public RadioLogPlaybackRequest? ActiveRadioLog { get; private set; }
+    public bool IsHudHidden { get; private set; }
+    public bool IsRadioPortraitSuppressed => IsHudHidden;
+    public bool IsActiveRadioPortraitVisible => ActiveRadioLog is not null && !IsHudHidden;
+
+    public void SetHudHidden(bool hidden)
+    {
+        if (IsHudHidden == hidden)
+            return;
+
+        IsHudHidden = hidden;
+        HudHiddenChanged?.Invoke(hidden);
+    }
 
     /// <summary>Registers a view trigger spawned by the host, using a unique actor reference.</summary>
     public bool RegisterViewTrigger(LevelViewTrigger definition)

@@ -130,6 +130,7 @@ public sealed class EnemyAiUnit
     public bool IsDead => State == EnemyBehaviorState.Dead;
     public bool LootCollected { get; set; }
     public bool ScriptedLock { get; set; }
+    public bool IsPassiveScriptedAi { get; set; }
     public bool HasScriptedMoveGoal => _scriptedGoal is not null;
     public string? ActiveGoalName => _scriptedGoal?.Name;
 
@@ -186,7 +187,7 @@ public sealed class EnemyAiUnit
     public (float AppliedDamage, bool Killed, bool WasShockBonus) ApplyHit(float baseDamage, bool isShock, bool isWrench, float wrenchShockMultiplier = 4.0f, float shockDuration = 3.5f)
     {
         if (IsDead) return (0f, false, false);
-        _provoked = true;
+        if (!IsPassiveScriptedAi) _provoked = true;
         bool wasShocked = IsShocked;
         bool bonus = isWrench && wasShocked;
         float dmg = bonus ? baseDamage * wrenchShockMultiplier : baseDamage;
@@ -204,7 +205,7 @@ public sealed class EnemyAiUnit
             ShockRemaining = shockDuration;
             State = EnemyBehaviorState.Shocked;
         }
-        else if (State == EnemyBehaviorState.Patrol)
+        else if (!IsPassiveScriptedAi && State == EnemyBehaviorState.Patrol)
         {
             State = EnemyBehaviorState.Chase;
         }
@@ -266,16 +267,26 @@ public sealed class EnemyAiUnit
         if (ShockRemaining > 0f)
         {
             ShockRemaining = MathF.Max(0f, ShockRemaining - dt);
-            State = ShockRemaining > 0f ? EnemyBehaviorState.Shocked : EnemyBehaviorState.Chase;
+            State = ShockRemaining > 0f
+                ? EnemyBehaviorState.Shocked
+                : (IsPassiveScriptedAi ? EnemyBehaviorState.Patrol : EnemyBehaviorState.Chase);
             return new EnemyStepOutput(Position, YawRadians, false, 0f, false, false);
         }
 
         // A shock can expire while the scripted lock still holds the behavior state.
-        if (State == EnemyBehaviorState.Shocked) State = EnemyBehaviorState.Chase;
+        if (State == EnemyBehaviorState.Shocked)
+            State = IsPassiveScriptedAi ? EnemyBehaviorState.Patrol : EnemyBehaviorState.Chase;
 
         float distToPlayer = Vector3.Distance(Position, playerPos);
         if (_scriptedGoal is { } goal)
-            return StepScriptedMove(goal, dt, playerPos, playerVisible && distToPlayer <= _attackRange, nav);
+            return StepScriptedMove(goal, dt, playerPos, !IsPassiveScriptedAi && playerVisible && distToPlayer <= _attackRange, nav);
+
+        if (IsPassiveScriptedAi)
+        {
+            if (State != EnemyBehaviorState.Patrol)
+                State = EnemyBehaviorState.Patrol;
+            return new EnemyStepOutput(Position, YawRadians, false, 0f, false, false);
+        }
 
         bool becameAlert = false;
 
@@ -339,13 +350,14 @@ public sealed class EnemyAiUnit
     private EnemyStepOutput StepScriptedMove(ScriptedMoveGoal goal, float dt, Vector3 playerPos,
         bool playerInAttackRange, PathNodeNavGraph? nav)
     {
-        if (goal.ShouldBeAggressive) _provoked = true;
-        State = goal.ShouldBeAggressive ? EnemyBehaviorState.Chase : EnemyBehaviorState.Patrol;
+        bool aggressive = goal.ShouldBeAggressive && !IsPassiveScriptedAi;
+        if (aggressive) _provoked = true;
+        State = aggressive ? EnemyBehaviorState.Chase : EnemyBehaviorState.Patrol;
 
         const float arrivalRadiusSquared = ScriptedGoalArrivalRadius * ScriptedGoalArrivalRadius;
         if (Vector3.DistanceSquared(Position, goal.Destination) > arrivalRadiusSquared)
         {
-            if (goal.ShouldBeAggressive && playerInAttackRange)
+            if (aggressive && playerInAttackRange)
                 return AttackPlayer(playerPos);
 
             if (_scriptedPathGraph != nav)

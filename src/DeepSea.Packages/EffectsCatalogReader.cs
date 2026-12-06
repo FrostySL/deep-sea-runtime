@@ -14,6 +14,7 @@ public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyLi
     public bool IsLocal { get; init; }
     public EffectScalarRange DelaySeconds { get; init; }
     public bool IsLocalHandSound { get; init; }
+    public int VolumeCategory { get; init; }
 }
 
 public sealed record VisualEffectBinding(string Tag, string SpecName, string? EffectClassName,
@@ -502,7 +503,8 @@ public static partial class EffectsCatalogReader
             Radius("InnerRadius"), Radius("OuterRadius"), looping, properties.GetBool("AttachToSource"))
         {
             IsLocal = properties.GetBool("Local", defaults.GetBool("Local")),
-            DelaySeconds = delay is null ? default : new(Number(delay, "Min"), Number(delay, "Max"))
+            DelaySeconds = delay is null ? default : new(Number(delay, "Min"), Number(delay, "Max")),
+            VolumeCategory = properties.GetInt("VolumeCategory", defaults.GetInt("VolumeCategory", 0))
         };
     }
 

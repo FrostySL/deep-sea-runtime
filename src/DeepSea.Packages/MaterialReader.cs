@@ -5,6 +5,17 @@ public enum MaterialShaderKind { Standard, Fluid, LightBeam, Glass, Facing, Plan
 
 public sealed record MaterialSequenceFrame(int MaterialRef, float DurationSeconds, byte Action);
 
+public sealed record MaterialUvAnimator(
+    float UPan,
+    float VPan,
+    float ScaleU,
+    float ScaleV,
+    byte ScaleWaveformU,
+    byte ScaleWaveformV,
+    float RotateSpeedRadPerSec);
+
+public sealed record MaterialColorCycle(float DurationSeconds, IReadOnlyList<UnrealColor> Colors);
+
 public sealed record ResolvedMaterial(
     int ExportRef,
     string FullName,
@@ -41,6 +52,9 @@ public sealed record ResolvedMaterial(
     public IReadOnlyList<MaterialSequenceFrame>? SequenceFrames { get; init; }
     public bool LoopSequence { get; init; } = true;
     public IReadOnlyList<int>? SwitchMaterialRefs { get; init; }
+    public MaterialUvAnimator? DiffuseUvAnimator { get; init; }
+    public MaterialUvAnimator? EmissiveUvAnimator { get; init; }
+    public MaterialColorCycle? EmissiveColorCycle { get; init; }
 }
 
 /// <summary>Resolves BioShock UE 2.5 shader/material graphs into PBR-friendly material descriptors.</summary>
@@ -77,7 +91,31 @@ public static class MaterialReader
             string cls = pkg.GetClassName(exp);
             string fullName = pkg.GetFullName(materialRef);
             if (!MaterialClasses.Contains(cls))
+            {
+                if (IsUvAnimatorClass(cls))
+                {
+                    var modPayload = pkg.GetPayload(exp);
+                    var mr = new UnrealReader(modPayload);
+                    if (mr.Remaining >= 8 && mr.ReadInt32() == 4)
+                    {
+                        _ = mr.ReadInt32();
+                        var modProps = PropertyReader.ReadTaggedProperties(pkg, ref mr, isMaterialObject: true);
+                        int innerMat = modProps.GetObjectRef("Material", 0);
+                        if (innerMat > 0 && !visiting.Contains(innerMat))
+                        {
+                            var inner = Resolve(pkg, innerMat, cache, textureSizes, visiting);
+                            var anim = ParseUvAnimator(cls, modProps);
+                            return cache[materialRef] = inner with
+                            {
+                                ExportRef = materialRef,
+                                FullName = fullName,
+                                DiffuseUvAnimator = anim ?? inner.DiffuseUvAnimator
+                            };
+                        }
+                    }
+                }
                 return cache[materialRef] = Neutral(materialRef, fullName, cls);
+            }
 
             var payload = pkg.GetPayload(exp);
             var r = new UnrealReader(payload);
@@ -367,6 +405,15 @@ public static class MaterialReader
             string? surfaceType = ResolveSurfaceType(pkg, props)
                 ?? (albedoTex > 0 && cache.TryGetValue(albedoTex, out var albedoMat) ? albedoMat.SurfaceType : null);
 
+            var diffuseUvAnim = TryReadFirstUvAnimator(pkg, props,
+                "DiffuseTextureAnimator", "DiffuseTextureAnimator1", "FacingDiffuseTextureAnimator",
+                "OpacityTextureAnimator", "NormalTextureAnimator1");
+            var emissiveUvAnim = TryReadFirstUvAnimator(pkg, props,
+                "SelfIllumTextureAnimator", "EmissiveTextureAnimator", "DustTextureAnimator",
+                "FacingEmissiveTextureAnimator");
+            var emissiveCycle = TryReadFirstColorCycle(pkg, props,
+                "SelfIllumColorAnimator", "EdgeSelfIllumColorAnimator", "FacingSelfIllumColorAnimator");
+
             return cache[materialRef] = new ResolvedMaterial(
                 materialRef, fullName, cls, shaderKind, blendMode, twoSided,
                 albedoTex, normalTex, specTex, specMaskRef, specMaskCh, glossMaskRef, glossMaskCh,
@@ -377,7 +424,10 @@ public static class MaterialReader
                 RimTextureRef = rimTex,
                 RimBrightness = rimBrightness,
                 DistortionStrength = distortionStrength,
-                SurfaceType = surfaceType
+                SurfaceType = surfaceType,
+                DiffuseUvAnimator = diffuseUvAnim,
+                EmissiveUvAnimator = emissiveUvAnim,
+                EmissiveColorCycle = emissiveCycle
             };
         }
         catch
@@ -395,6 +445,132 @@ public static class MaterialReader
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             new UnrealColor(150, 158, 166, 255), new UnrealColor(0, 0, 0, 255),
             0f, 0.1f, 16f, 1f, 256, 256);
+
+    private static bool IsUvAnimatorClass(string cls) =>
+        cls.Equals("TexturePanner", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("TextureScalar", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("TextureRotator", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("TextureOscillator", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("TexPanner", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("TexScaler", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("TexRotator", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("TexOscillator", StringComparison.OrdinalIgnoreCase);
+
+    private static MaterialUvAnimator? TryReadFirstUvAnimator(UnrealPackage pkg, PropertyBag props, params string[] fieldNames)
+    {
+        foreach (string field in fieldNames)
+        {
+            int animRef = props.GetObjectRef(field, 0);
+            if (animRef > 0 && TryReadUvAnimator(pkg, animRef) is { } anim)
+                return anim;
+        }
+        return null;
+    }
+
+    private static MaterialUvAnimator? TryReadUvAnimator(UnrealPackage pkg, int animRef)
+    {
+        if (pkg.GetExport(animRef) is not { } exp) return null;
+        string cls = pkg.GetClassName(exp);
+        if (!IsUvAnimatorClass(cls)) return null;
+        try
+        {
+            var r = new UnrealReader(pkg.GetPayload(exp));
+            if (r.Remaining < 8 || r.ReadInt32() != 4) return null;
+            _ = r.ReadInt32();
+            var bag = PropertyReader.ReadTaggedProperties(pkg, ref r, isMaterialObject: true);
+            return ParseUvAnimator(cls, bag);
+        }
+        catch { return null; }
+    }
+
+    private static MaterialUvAnimator? ParseUvAnimator(string cls, PropertyBag bag)
+    {
+        if (cls.Equals("TexturePanner", StringComparison.OrdinalIgnoreCase) ||
+            cls.Equals("TexPanner", StringComparison.OrdinalIgnoreCase))
+        {
+            float u = bag.GetFloat("UPan", 0f);
+            float v = bag.GetFloat("VPan", 0f);
+            float panTime = bag.GetFloat("PanTime", 0f);
+            if (!float.IsFinite(u)) u = 0f;
+            if (!float.IsFinite(v)) v = 0f;
+            if (float.IsFinite(panTime) && panTime > 0.01f)
+            {
+                u /= panTime;
+                v /= panTime;
+            }
+            if (MathF.Abs(u) < 1e-6f && MathF.Abs(v) < 1e-6f) return null;
+            return new MaterialUvAnimator(u, v, 0f, 0f, 0, 0, 0f);
+        }
+
+        if (cls.Equals("TextureScalar", StringComparison.OrdinalIgnoreCase) ||
+            cls.Equals("TexScaler", StringComparison.OrdinalIgnoreCase))
+        {
+            float su = bag.GetFloat("ScaleU", 1f);
+            float sv = bag.GetFloat("ScaleV", 1f);
+            if (!float.IsFinite(su)) su = 1f;
+            if (!float.IsFinite(sv)) sv = 1f;
+            byte wu = (byte)Math.Clamp(bag.GetInt("WaveformU", 0), 0, 255);
+            byte wv = (byte)Math.Clamp(bag.GetInt("WaveformV", 0), 0, 255);
+            return new MaterialUvAnimator(0f, 0f, su, sv, wu, wv, 0f);
+        }
+
+        if (cls.Equals("TextureRotator", StringComparison.OrdinalIgnoreCase) ||
+            cls.Equals("TexRotator", StringComparison.OrdinalIgnoreCase))
+        {
+            var rot = bag.GetRotator("Rotation") ?? default;
+            int rawUnits = rot.Yaw != 0 ? rot.Yaw : (rot.Pitch != 0 ? rot.Pitch : rot.Roll);
+            float duration = bag.GetFloat("Duration", 1f);
+            if (!float.IsFinite(duration) || duration <= 0.01f) duration = 1f;
+            float radPerSec = rawUnits * (MathF.Tau / 65536f) / duration;
+            if (!float.IsFinite(radPerSec) || MathF.Abs(radPerSec) < 1e-6f) return null;
+            return new MaterialUvAnimator(0f, 0f, 0f, 0f, 0, 0, radPerSec);
+        }
+
+        return null;
+    }
+
+    private static MaterialColorCycle? TryReadFirstColorCycle(UnrealPackage pkg, PropertyBag props, params string[] fieldNames)
+    {
+        foreach (string field in fieldNames)
+        {
+            int cycleRef = props.GetObjectRef(field, 0);
+            if (cycleRef > 0 && TryReadColorCycle(pkg, cycleRef) is { } cycle)
+                return cycle;
+        }
+        return null;
+    }
+
+    private static MaterialColorCycle? TryReadColorCycle(UnrealPackage pkg, int cycleRef)
+    {
+        if (pkg.GetExport(cycleRef) is not { } exp ||
+            !pkg.GetClassName(exp).Equals("ColorCycle", StringComparison.OrdinalIgnoreCase))
+            return null;
+        try
+        {
+            var r = new UnrealReader(pkg.GetPayload(exp));
+            if (r.Remaining < 8 || r.ReadInt32() != 4) return null;
+            _ = r.ReadInt32();
+            var bag = PropertyReader.ReadTaggedProperties(pkg, ref r, isMaterialObject: true);
+            float duration = bag.GetFloat("Duration", 1f);
+            if (!float.IsFinite(duration) || duration <= 0.01f) duration = 1f;
+            if (!bag.TryGet("ColorItems", out var items) || items.Kind != PropertyKind.Array || items.RawBytes.Length == 0)
+                return null;
+
+            var cr = new UnrealReader(items.RawBytes);
+            int count = cr.ReadCompactIndex();
+            if (count <= 0 || count > 256 || cr.Remaining < count * 4)
+                return null;
+
+            var colors = new UnrealColor[count];
+            for (int i = 0; i < count; i++)
+            {
+                byte b = cr.ReadByte(), g = cr.ReadByte(), red = cr.ReadByte(), a = cr.ReadByte();
+                colors[i] = new UnrealColor(red, g, b, a);
+            }
+            return new MaterialColorCycle(duration, Array.AsReadOnly(colors));
+        }
+        catch { return null; }
+    }
 
     private static string? ResolveSurfaceType(UnrealPackage pkg, PropertyBag props)
     {

@@ -614,9 +614,12 @@ public static class GodotLevelBuilder
             if (SkyZoneRenderer.IsSkyZoneLight(l, level.SkyZone)) continue;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             bool isSpot = l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0;
+            bool isExtendedLight = l.IsHeroBeacon || l.RangeMeters >= 22f;
+            float distanceFadeBegin = isExtendedLight ? MathF.Max(48f, l.RangeMeters * 1.4f) : 26f;
+            float distanceFadeLength = isExtendedLight ? MathF.Max(14f, distanceFadeBegin * 0.25f) : 10f;
             float range = l.IsHeroBeacon
                 ? Math.Clamp(l.RangeMeters, 1.5f, 500f)
-                : Math.Clamp(l.RangeMeters * 1.18f, 1.5f, 34f);
+                : Math.Clamp(l.RangeMeters * 1.18f, 1.5f, isExtendedLight ? 45f : 34f);
             float energy = l.LightType == 0 ? 0f : Math.Clamp(l.Brightness * 1.35f, 0.0f, 4.8f);
             float effectiveEnergy = isSpot && l.LightType != 0 ? SpotEnergy(l.Brightness) : energy;
             bool enableShadow = shadowedLights < MaxShadowedLights && l.LightType != 0 && l.CastShadows &&
@@ -641,9 +644,9 @@ public static class GodotLevelBuilder
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
                     DistanceFadeEnabled = !l.IsHeroBeacon,
-                    DistanceFadeBegin = 26f,
+                    DistanceFadeBegin = distanceFadeBegin,
                     DistanceFadeShadow = 18f,
-                    DistanceFadeLength = 10f,
+                    DistanceFadeLength = distanceFadeLength,
                 };
                 var dir = ToGodot(l.Direction);
                 if (dir.LengthSquared() > 1e-4f)
@@ -669,9 +672,9 @@ public static class GodotLevelBuilder
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
                     DistanceFadeEnabled = !l.IsHeroBeacon,
-                    DistanceFadeBegin = 26f,
+                    DistanceFadeBegin = distanceFadeBegin,
                     DistanceFadeShadow = 18f,
-                    DistanceFadeLength = 10f,
+                    DistanceFadeLength = distanceFadeLength,
                 };
                 lightsRoot.AddChild(omni);
                 RegisterNode(l.ActorExportRef, omni);
@@ -967,21 +970,34 @@ public static class GodotLevelBuilder
         if (float.IsFinite(ambientEnergyScale))
             environment.AmbientLightEnergy = Math.Clamp(0.30f * ambientEnergyScale, 0.04f, 0.55f);
         environment.VolumetricFogAlbedo = clampedFog;
-        environment.VolumetricFogEmission = new Color(clampedFog.R * 0.18f, clampedFog.G * 0.22f, clampedFog.B * 0.20f);
+        bool isDeepCanyon = float.IsFinite(fogLength) && fogLength >= 120f;
+        environment.VolumetricFogEmission = isDeepCanyon
+            ? new Color(0.015f, 0.045f, 0.042f)
+            : new Color(clampedFog.R * 0.18f, clampedFog.G * 0.22f, clampedFog.B * 0.20f);
         if (float.IsFinite(fogDensity) && fogDensity > 0f)
             environment.VolumetricFogDensity = Math.Clamp(fogDensity, 0.002f, 0.03f);
         if (float.IsFinite(fogLength) && fogLength > 0f)
-            environment.VolumetricFogLength = Math.Clamp(fogLength, 16f, 64f);
+            environment.VolumetricFogLength = Math.Clamp(fogLength, 16f, 220f);
     }
 
     public static void ApplyZoneAtmosphere(Godot.Environment? environment, ZoneAtmosphereProfile profile, float ambientEnergyScale = 1f)
     {
+        bool isDeepCanyon = profile.DistanceFogEnabled && float.IsFinite(profile.FogEndMeters) && profile.FogEndMeters >= 120f;
         float fogEnd = profile.DistanceFogEnabled && float.IsFinite(profile.FogEndMeters) && profile.FogEndMeters > 0f
-            ? Math.Clamp(profile.FogEndMeters, 18f, 60f)
+            ? Math.Clamp(profile.FogEndMeters, 18f, 220f)
             : 38f;
-        float density = profile.DistanceFogEnabled
-            ? Math.Clamp(0.0085f + Math.Clamp(profile.MaxFogContribution, 0f, 1f) * 0.006f, 0.004f, 0.022f)
-            : 0.0085f;
+        float density;
+        if (isDeepCanyon)
+        {
+            float contrib = Math.Clamp(profile.MaxFogContribution, 0f, 1f);
+            density = Math.Clamp(0.0032f + contrib * 0.0053f, 0.0032f, 0.0085f);
+        }
+        else
+        {
+            density = profile.DistanceFogEnabled
+                ? Math.Clamp(0.0085f + Math.Clamp(profile.MaxFogContribution, 0f, 1f) * 0.006f, 0.004f, 0.022f)
+                : 0.0085f;
+        }
         ApplyZoneAtmosphere(environment, profile.AmbientColor, profile.FogColor, density, fogEnd, ambientEnergyScale);
     }
 

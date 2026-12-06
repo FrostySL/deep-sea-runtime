@@ -166,7 +166,8 @@ public sealed class EnemyManager
                 sp.IsScriptedActor, sp.InitiallyHidden, archetype,
                 sp.Position, sp.YawRadians, sp.MeshPackageName, sp.SkeletalMeshRef, sp.MeshReference,
                 sp.MaterialOverrideRefs, sp.Attachments,
-                spawnSeed, level, sharedStaticMeshes, sharedSkelMeshes, matFactory);
+                spawnSeed, level, sharedStaticMeshes, sharedSkelMeshes, matFactory,
+                isPassiveScriptedAi: sp.IsPassiveScriptedAi, drawScale: sp.DrawScale);
         }
     }
 
@@ -192,8 +193,13 @@ public sealed class EnemyManager
         Dictionary<int, ArrayMesh> sharedStaticMeshes,
         Dictionary<int, ArrayMesh> sharedSkelMeshes,
         GodotMaterialFactory matFactory,
-        SecurityCameraBot? cameraBot = null)
+        SecurityCameraBot? cameraBot = null,
+        bool isPassiveScriptedAi = false,
+        float drawScale = 1f)
     {
+        float effectiveDrawScale = float.IsFinite(drawScale) && drawScale > 0.001f
+            ? Math.Clamp(drawScale, 0.2f, 8.0f)
+            : 1f;
         // UE2.5 Pawn spawners store Location at capsule center (~0.86m above feet for humanoids, ~1.05m for Big Daddy).
         // Start feet cleanly at floor height even when PhysicsDisabled or CutsceneOverrideClip skips dynamic floor raycasts.
         float halfHeightOffset = archetype switch
@@ -207,7 +213,8 @@ public sealed class EnemyManager
         var pos = ToGodot(adjustedStartNum);
         var unit = new EnemyAiUnit(id, archetype, adjustedStartNum, yawRadians, seed: 100 + spawnSeed)
         {
-            ScriptedLock = isScriptedActor || initiallyHidden
+            ScriptedLock = isScriptedActor || initiallyHidden,
+            IsPassiveScriptedAi = isPassiveScriptedAi
         };
 
         var root = new Node3D
@@ -360,15 +367,19 @@ public sealed class EnemyManager
             BuildFallbackSilhouette(pivot, archetype, height);
         }
 
+        if (MathF.Abs(effectiveDrawScale - 1f) > 0.001f)
+            pivot.Scale = new Vector3(effectiveDrawScale, effectiveDrawScale, effectiveDrawScale);
+        float scaledHeight = height * effectiveDrawScale;
+
         var hitBody = new StaticBody3D { Name = "Hitbox", CollisionLayer = 1u | ScriptedPropSurfaces.PawnLayer };
         var hitCol = new CollisionShape3D
         {
             Shape = new CapsuleShape3D
             {
-                Radius = cameraBot?.CollisionRadius ?? (archetype == EnemyArchetype.BigDaddy ? 0.62f : 0.44f),
-                Height = cameraBot?.CollisionHeight ?? height
+                Radius = cameraBot?.CollisionRadius ?? ((archetype == EnemyArchetype.BigDaddy ? 0.62f : 0.44f) * effectiveDrawScale),
+                Height = cameraBot?.CollisionHeight ?? scaledHeight
             },
-            Position = cameraBot is null ? new Vector3(0f, height * 0.5f, 0f) : Vector3.Zero,
+            Position = cameraBot is null ? new Vector3(0f, scaledHeight * 0.5f, 0f) : Vector3.Zero,
             Disabled = initiallyHidden
         };
         hitBody.AddChild(hitCol);
@@ -376,7 +387,7 @@ public sealed class EnemyManager
 
         var shockLight = new OmniLight3D
         {
-            Position = new Vector3(0f, height * 0.55f, 0f),
+            Position = new Vector3(0f, scaledHeight * 0.55f, 0f),
             LightColor = new Color(0.32f, 0.86f, 1.0f),
             LightEnergy = 0f,
             OmniRange = 4.2f
@@ -386,13 +397,13 @@ public sealed class EnemyManager
         var hpLabel = new Label3D
         {
             Text = FormatEnemyLabel(unit),
-            Position = new Vector3(0f, height + 0.28f, 0f),
+            Position = new Vector3(0f, scaledHeight + 0.28f, 0f),
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             FontSize = 28,
             PixelSize = 0.0045f,
             Modulate = archetype == EnemyArchetype.BigDaddy ? new Color(1.0f, 0.85f, 0.35f) : new Color(0.98f, 0.36f, 0.32f),
             OutlineSize = 6,
-            Visible = !initiallyHidden && !isScriptedActor
+            Visible = !initiallyHidden && !isScriptedActor && !isPassiveScriptedAi
         };
         root.AddChild(hpLabel);
 
@@ -440,11 +451,14 @@ public sealed class EnemyManager
         string meshPackageName = visualBinding?.MeshPackageName ?? req.AiTypeName;
         var attachments = visualBinding?.Attachments ?? Array.Empty<ActorAttachment>();
         var materialOverrides = visualBinding?.MaterialOverrideRefs ?? Array.Empty<int>();
+        bool isPassiveScriptedAi = visualBinding?.IsPassiveScriptedAi ?? false;
+        float drawScale = visualBinding?.DrawScale ?? 1f;
         var enemy = CreateEnemyVisual(
             id, -(int)(1000 + req.SpawnId), label, label, req.AiTypeName, attachTag: null,
             isScriptedActor: req.SecurityCameraRef.HasValue, initiallyHidden: false, req.Archetype,
             posNum, yawRadians, meshPackageName, meshRef, meshReference, materialOverrides, attachments,
-            seed, _level, _sharedStaticMeshes, _sharedSkelMeshes, _matFactory, bot);
+            seed, _level, _sharedStaticMeshes, _sharedSkelMeshes, _matFactory, bot,
+            isPassiveScriptedAi, drawScale);
         enemy.CameraBot = bot;
         enemy.SecurityCameraRef = req.SecurityCameraRef;
         enemy.SecurityTargetId = req.SecurityTargetId;
@@ -864,7 +878,7 @@ public sealed class EnemyManager
 
     public void ClearFacingEffects() => _facingEmission.Clear();
 
-    public void Update(float dt, Vector3 playerPos, bool playerNoclip, PhysicsDirectSpaceState3D spaceState)
+    public void Update(float dt, Vector3 playerPos, bool playerNoclip, PhysicsDirectSpaceState3D spaceState, bool isHudHidden = false)
     {
         _facingEmission.Update(dt);
         var pNum = new System.Numerics.Vector3(playerPos.X, playerPos.Y, playerPos.Z);
@@ -942,7 +956,7 @@ public sealed class EnemyManager
                 }
                 e.ShockLight.LightEnergy = 0f;
                 if (e.VisorLight is not null) e.VisorLight.LightEnergy = 0f;
-                e.HpLabel.Visible = !u.LootCollected && playerPos.DistanceTo(e.SearchPosition) < 6f;
+                e.HpLabel.Visible = !isHudHidden && !u.IsPassiveScriptedAi && !u.LootCollected && playerPos.DistanceTo(e.SearchPosition) < 6f;
                 if (e.HpLabel.Visible)
                 {
                     e.HpLabel.Text = "[E] Search Body";
@@ -980,8 +994,9 @@ public sealed class EnemyManager
             }
 
             float dist = playerPos.DistanceTo(e.Root.Position);
-            e.HpLabel.Visible = !u.ScriptedLock && e.CutsceneOverrideClip is null && !e.HoldCutscenePose && dist < 18f;
-            bool shouldSkinAnimate = e.CutsceneOverrideClip is not null || (!e.HoldCutscenePose && dist < 28f);
+            e.HpLabel.Visible = !isHudHidden && !u.IsPassiveScriptedAi && !u.ScriptedLock && e.CutsceneOverrideClip is null && !e.HoldCutscenePose && dist < 18f;
+            bool shouldSkinAnimate = e.CutsceneOverrideClip is not null ||
+                                     (!e.HoldCutscenePose && (dist < 28f || u.HasScriptedMoveGoal || (u.IsPassiveScriptedAi && dist < 85f)));
             if (e.NativeRig is not null)
                 e.NativeRig.Active = shouldSkinAnimate;
             if (e.AnimPlayer is not null && e.AnimPlayer.Active != shouldSkinAnimate)

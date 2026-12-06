@@ -271,6 +271,7 @@ public sealed class GodotMaterialFactory
         if (tex is not null) mat.SetShaderParameter("beam_tex", tex);
         mat.SetShaderParameter("beam_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
         mat.SetShaderParameter("beam_energy", Math.Clamp(m.EmissiveBrightness * 0.35f, 0.08f, 0.55f));
+        ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true);
         return mat;
     }
 
@@ -303,7 +304,8 @@ public sealed class GodotMaterialFactory
                 addMat.SetShaderParameter("opacity_ch", m.OpacityChannel);
             }
             addMat.SetShaderParameter("diffuse_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
-            addMat.SetShaderParameter("energy", Math.Clamp(m.EmissiveBrightness > 0 ? m.EmissiveBrightness * 0.45f : 0.45f, 0.12f, 1.2f));
+            addMat.SetShaderParameter("energy", Math.Clamp(m.EmissiveBrightness > 0 ? m.EmissiveBrightness * 0.45f : 0.45f, 0.12f, 4.0f));
+            ApplyMaterialAnimators(addMat, m, preferEmissiveAnimator: true);
             return addMat;
         }
 
@@ -485,7 +487,34 @@ public sealed class GodotMaterialFactory
             }
         }
 
+        if (shader == _pbrOpaque || shader == _pbrOpaque2S)
+            ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false);
+
         return mat;
+    }
+
+    private static void ApplyMaterialAnimators(ShaderMaterial mat, ResolvedMaterial m, bool preferEmissiveAnimator)
+    {
+        var anim = preferEmissiveAnimator
+            ? (m.EmissiveUvAnimator ?? m.DiffuseUvAnimator)
+            : (m.DiffuseUvAnimator ?? m.EmissiveUvAnimator);
+        if (anim is not null)
+        {
+            mat.SetShaderParameter("uv_pan_speed", new Vector2(anim.UPan, anim.VPan));
+            float oscU = anim.ScaleWaveformU > 0 ? Math.Clamp(anim.ScaleU, 0f, 2f) : 0f;
+            float oscV = anim.ScaleWaveformV > 0 ? Math.Clamp(anim.ScaleV, 0f, 2f) : 0f;
+            mat.SetShaderParameter("uv_scale_amp", new Vector2(oscU, oscV));
+            mat.SetShaderParameter("uv_rotate_speed", anim.RotateSpeedRadPerSec);
+        }
+
+        if (m.EmissiveColorCycle is { Colors.Count: >= 2 } cycle)
+        {
+            var c0 = cycle.Colors[0];
+            var c1 = cycle.Colors[1];
+            mat.SetShaderParameter("color_cycle_a", new Color(c0.Rf, c0.Gf, c0.Bf, 1f));
+            mat.SetShaderParameter("color_cycle_b", new Color(c1.Rf, c1.Gf, c1.Bf, 1f));
+            mat.SetShaderParameter("color_cycle_freq", 1f / Math.Max(0.05f, cycle.DurationSeconds));
+        }
     }
 
     private ImageTexture GetEmissionWhite()
