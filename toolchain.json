@@ -7,6 +7,11 @@
     "file": "Godot_v4.7.2-stable_mono_win64.zip",
     "sha256": "a2a48473a7414c5f19fab690518caebb738c09ef9601f6bd2388676a7f53b3c0"
   },
+  "engineLinux": {
+    "url": "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_mono_linux_x86_64.zip",
+    "file": "Godot_v4.7.2-stable_mono_linux_x86_64.zip",
+    "sha256": "129f82db7bafd54ae14bb5bb284041c73860e8c7a009a3a026ca5e946cbff247"
+  },
   "templates": {
     "url": "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_mono_export_templates.tpz",
     "file": "Godot_v4.7.2-stable_mono_export_templates.tpz",

@@ -11,7 +11,7 @@ public static class GamePaths
     public static string? OriginalRoot => FindOriginalRoot();
     public static string? RemasteredRoot => FindRemasteredRoot();
     public static string CacheRoot => ConfiguredRoot(null, "DEEPSEA_CACHE_ROOT")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeaRuntime", "cache");
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), "DeepSeaRuntime", "cache");
 
     public static string? FindOriginalRoot(string? explicitRoot = null) =>
         ConfiguredRoot(explicitRoot, "DEEPSEA_ORIGINAL_ROOT") ?? SteamOriginal.Value;
@@ -65,8 +65,10 @@ public static class GamePaths
         }
         else
         {
-            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Steam");
+            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), "Steam");
             yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".steam", "steam");
+            // Flatpak Steam (com.valvesoftware.Steam) keeps its client data inside the sandbox home.
+            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam");
         }
     }
 
