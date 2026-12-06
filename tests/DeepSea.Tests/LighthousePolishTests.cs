@@ -13,6 +13,7 @@ internal static class LighthousePolishTests
         CheckVehicleSocketYawCarryAndWraparound(check);
         CheckProjectorSkinIndexAndShutdown(check);
         CheckPeriodicSoundDeduplicationAndStop(check);
+        CheckEmitterSubTemplateDefaultsAndStops(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -20,6 +21,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsLightingClassificationAndCones(originalRoot, check);
         CheckThreeMapsBathysphereTrajectoryScreenAndGlass(originalRoot, check);
         CheckThreeMapsSoundLoopSemanticsAndTriggerMaxEnter(originalRoot, check);
+        CheckThreeMapsEmitterScaleUniformSizeAndMaterials(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -462,6 +464,145 @@ internal static class LighthousePolishTests
             check("polish_b3_0_lighthouse_choke_slideloop_speech_and_firespread",
                 chokeOk && slideLoopOk && ryanSpeechOk && fireSpreadOk,
                 $"choke={chokeOk}, slideLoop={slideLoopOk}, ryanSpeech={ryanSpeechOk}, fireSpread={fireSpreadOk}");
+        }
+    }
+
+    private static void CheckEmitterSubTemplateDefaultsAndStops(Action<string, bool, string?> check)
+    {
+        var cameraDrip = new SubEmitterTemplate(
+            "SpriteEmitter", 15, 3f,
+            EmitterCoordinateSystem.Camera, EmitterBlendMode.Distortion,
+            TextureRef: 10, StaticMeshRef: 0,
+            LifetimeMin: 5f, LifetimeMax: 5f,
+            SizeMin: new Vector3(0.01f), SizeMax: new Vector3(0.03f),
+            VelocityMin: new Vector3(0f, -0.01f, 0f), VelocityMax: new Vector3(0f, -0.005f, 0f),
+            Acceleration: Vector3.Zero,
+            ColorStart: new UnrealColor(255, 255, 255, 255), ColorEnd: new UnrealColor(0, 0, 0, 0),
+            AutoDestroy: false, RespawnDeadParticles: false,
+            StartLocationOffset: new Vector3(0f, 0f, -0.5f), StartLocationSpread: new Vector3(0.35f, 0.2f, 0f),
+            SubdivisionsU: 1, SubdivisionsV: 1, SecondsBeforeInactive: 1f)
+        {
+            MaterialRef = 99,
+            SizeStops = [new EmitterSizeStop(0f, 0.25f), new EmitterSizeStop(0.01f, 2f), new EmitterSizeStop(1f, 2f)],
+            VelocityLoss = 0.5f,
+            SpinParticles = true,
+            StartSpinMinDegrees = -180f,
+            StartSpinMaxDegrees = 180f,
+            UseRandomSubdivision = true
+        };
+
+        bool ok = cameraDrip.CoordinateSystem == EmitterCoordinateSystem.Camera &&
+                  cameraDrip.BlendMode == EmitterBlendMode.Distortion &&
+                  cameraDrip.MaterialRef == 99 &&
+                  cameraDrip.SizeStops is { Count: 3 } &&
+                  MathF.Abs(cameraDrip.SizeMax.X - cameraDrip.SizeMax.Z) < 1e-6f &&
+                  cameraDrip.StartLocationOffset.Z < 0f &&
+                  cameraDrip.SpinParticles &&
+                  cameraDrip.UseRandomSubdivision;
+
+        check("polish_b4_subemitter_camera_distortion_and_size_stops",
+            ok,
+            $"coord={cameraDrip.CoordinateSystem}, blend={cameraDrip.BlendMode}, matRef={cameraDrip.MaterialRef}");
+    }
+
+    private static void CheckThreeMapsEmitterScaleUniformSizeAndMaterials(
+        string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        foreach (string mapName in new[] { "0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm" })
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath)) continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+
+            // AEmitter DrawScale must never inflate particle basis axes.
+            bool allUnitBasis = level.PlacedEmitters.All(e =>
+                MathF.Abs(e.BasisX.Length() - 1f) < 1e-3f &&
+                MathF.Abs(e.BasisY.Length() - 1f) < 1e-3f &&
+                MathF.Abs(e.BasisZ.Length() - 1f) < 1e-3f);
+
+            int resolvedMatSubs = level.PlacedEmitters
+                .SelectMany(e => e.SubEmitters)
+                .Count(s => s.MaterialRef > 0 && level.Materials.ContainsKey(s.MaterialRef));
+
+            int separateOpacityMats = level.PlacedEmitters
+                .SelectMany(e => e.SubEmitters)
+                .Where(s => s.MaterialRef > 0 && level.Materials.TryGetValue(s.MaterialRef, out _))
+                .Select(s => level.Materials[s.MaterialRef])
+                .Count(m => m.OpacityTextureRef > 0 && m.OpacityTextureRef != m.AlbedoTextureRef);
+
+            bool noModulateDistortion = level.EffectEmitters.Values
+                .SelectMany(fx => fx.SubEmitters)
+                .All(s => s.BlendMode != EmitterBlendMode.Modulate);
+
+            string tag = mapName.Replace(".bsm", "").Replace("-", "_").ToLowerInvariant();
+            check($"polish_b4_{tag}_emitters_unit_basis_materials_and_blending",
+                allUnitBasis && resolvedMatSubs > 0 && separateOpacityMats > 0 && noModulateDistortion,
+                $"unitBasis={allUnitBasis}, matSubs={resolvedMatSubs}, sepOpacity={separateOpacityMats}, noMod={noModulateDistortion}");
+
+            if (mapName != "0-Lighthouse.bsm")
+                continue;
+
+            bool dripsOk = level.EffectEmitters.TryGetValue("Int_Drips", out var dripsFx) &&
+                           dripsFx.SubEmitters.Count > 0 &&
+                           dripsFx.SubEmitters[0] is { } drip &&
+                           drip.CoordinateSystem == EmitterCoordinateSystem.Camera &&
+                           drip.BlendMode == EmitterBlendMode.Distortion &&
+                           MathF.Abs(drip.SizeMax.X - drip.SizeMax.Z) < 1e-4f &&
+                           drip.SizeMax.X <= 0.05f &&
+                           drip.StartLocationOffset.Z < -0.25f &&
+                           drip.VelocityMax.Y < 0f;
+
+            var brine = level.PlacedEmitters.FirstOrDefault(e =>
+                e.ActorName.StartsWith("BrineSparse_", StringComparison.OrdinalIgnoreCase));
+            bool brineOk = brine is not null &&
+                           brine.SubEmitters.Count > 0 &&
+                           MathF.Abs(brine.SubEmitters[0].SizeMax.X - brine.SubEmitters[0].SizeMax.Z) < 1e-4f &&
+                           brine.SubEmitters[0].SizeMax.X <= 0.06f &&
+                           brine.SubEmitters[0].MaterialRef > 0 &&
+                           level.Materials.TryGetValue(brine.SubEmitters[0].MaterialRef, out var brineMat) &&
+                           brineMat.OpacityTextureRef > 0 && brineMat.OpacityChannel == 1;
+
+            var mist = level.PlacedEmitters.FirstOrDefault(e =>
+                e.ActorName.StartsWith("Arc_KillFog", StringComparison.OrdinalIgnoreCase));
+            bool mistOk = mist is not null &&
+                          mist.SubEmitters.Count > 0 &&
+                          MathF.Abs(mist.SubEmitters[0].SizeMax.X - mist.SubEmitters[0].SizeMax.Z) < 1e-4f &&
+                          mist.SubEmitters[0].SizeMax.X >= 1.0f &&
+                          mist.SubEmitters[0].SizeStops is { Count: >= 2 } &&
+                          mist.SubEmitters[0].MaterialRef > 0 &&
+                          level.Materials.TryGetValue(mist.SubEmitters[0].MaterialRef, out var mistMat) &&
+                          mistMat.AlbedoTextureRef == 0 && mistMat.OpacityTextureRef > 0 && mistMat.OpacityChannel == 1;
+
+            var dockMist = level.PlacedEmitters.FirstOrDefault(e =>
+                e.ActorName.StartsWith("DustHanging_", StringComparison.OrdinalIgnoreCase));
+            bool dockMistOk = dockMist is not null &&
+                              dockMist.SubEmitters.Count > 0 &&
+                              MathF.Abs(dockMist.SubEmitters[0].SizeMax.X - dockMist.SubEmitters[0].SizeMax.Z) < 1e-4f &&
+                              dockMist.SubEmitters[0].SizeMax.X >= 0.8f;
+
+            var fire = level.PlacedEmitters.FirstOrDefault(e =>
+                string.Equals(e.Label, "LargeFireFlame", StringComparison.OrdinalIgnoreCase) &&
+                e.SubEmitters.Count >= 4);
+            bool fireOk = fire is not null &&
+                          MathF.Abs(fire.BasisX.Length() - 1f) < 1e-3f &&
+                          fire.SubEmitters[0].SizeStops is { Count: >= 4 } fireStops &&
+                          fireStops[^1].Size <= 0.1f &&
+                          fire.SubEmitters[0].SpinParticles;
+
+            var bubbles = level.PlacedEmitters.FirstOrDefault(e =>
+                e.ActorName.StartsWith("Bubbles_512x", StringComparison.OrdinalIgnoreCase));
+            bool bubblesOk = bubbles is not null &&
+                             bubbles.SubEmitters.Count > 0 &&
+                             bubbles.SubEmitters[0].UseRandomSubdivision &&
+                             bubbles.SubEmitters[0].MaterialRef > 0 &&
+                             level.Materials.TryGetValue(bubbles.SubEmitters[0].MaterialRef, out var bubMat) &&
+                             bubMat.AlbedoTextureRef == 0 && bubMat.OpacityTextureRef > 0 && bubMat.OpacityChannel == 1;
+
+            check("polish_b4_0_lighthouse_drips_brine_mist_fire_and_bubbles",
+                dripsOk && brineOk && mistOk && dockMistOk && fireOk && bubblesOk,
+                $"drips={dripsOk}, brine={brineOk}, mist={mistOk}, dockMist={dockMistOk}, fire={fireOk}, bubbles={bubblesOk}");
         }
     }
 }

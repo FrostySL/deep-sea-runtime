@@ -1233,9 +1233,9 @@ public static class BsmLevelLoader
         });
 
         var placedEmitters = EmitterReader.ReadPlacedEmitters(
-            pkg, actorSet, defaults, ResolveEmitterMaterialTexture, LoadStaticMesh);
+            pkg, actorSet, defaults, ResolveEmitterMaterialTexture, LoadStaticMesh, LoadMeshMaterial);
         var effectEmitters = EmitterReader.ReadEffectEmitters(
-            pkg, defaults, ResolveEmitterMaterialTexture, LoadStaticMesh);
+            pkg, defaults, ResolveEmitterMaterialTexture, LoadStaticMesh, LoadMeshMaterial);
 
         // 4) Decode all unique referenced textures directly into DXT/RGBA (Remastered HiRes overlay -> Original Bulk -> Inline)
         var textures = new Dictionary<int, DecodedTexture>();

@@ -2,11 +2,13 @@ using System.Numerics;
 
 namespace DeepSea.Packages;
 
-public enum EmitterCoordinateSystem { World, Relative, Independent }
+public enum EmitterCoordinateSystem { World, Relative, Independent, Camera }
 
-public enum EmitterBlendMode { Translucent, Additive, Modulate, Opaque }
+public enum EmitterBlendMode { Translucent, Additive, Modulate, Opaque, Distortion }
 
 public readonly record struct EmitterColorStop(float Time, UnrealColor Color);
+
+public readonly record struct EmitterSizeStop(float Time, float Size);
 
 public sealed record SubEmitterTemplate(
     string ClassName,
@@ -34,6 +36,15 @@ public sealed record SubEmitterTemplate(
     float SecondsBeforeInactive)
 {
     public IReadOnlyList<EmitterColorStop>? ColorStops { get; init; }
+    public IReadOnlyList<EmitterSizeStop>? SizeStops { get; init; }
+    public int MaterialRef { get; init; }
+    public float VelocityLoss { get; init; }
+    public bool UseRandomSubdivision { get; init; }
+    public bool SpinParticles { get; init; }
+    public float StartSpinMinDegrees { get; init; }
+    public float StartSpinMaxDegrees { get; init; }
+    public float SpinSpeedMinDegPerSec { get; init; }
+    public float SpinSpeedMaxDegPerSec { get; init; }
     public bool IsOneShot { get; init; }
 }
 
@@ -73,7 +84,8 @@ public sealed class EmitterReader
         IReadOnlyList<int> actorRefs,
         ClassDefaultsReader defaults,
         Func<UnrealPackage, int, int> resolveMaterialTexture,
-        Func<PackageObjectReference?, int> loadStaticMesh)
+        Func<PackageObjectReference?, int> loadStaticMesh,
+        Func<UnrealPackage, int, int>? resolveMaterial = null)
     {
         var reader = new EmitterReader(defaults);
         var result = new List<PlacedEmitterActor>();
@@ -86,7 +98,7 @@ public sealed class EmitterReader
             try
             {
                 var instProps = PropertyReader.ReadObjectProperties(pkg, exp, out _, isActor: true);
-                if (reader.TryReadPlacedEmitter(pkg, exp, instProps, resolveMaterialTexture, loadStaticMesh) is { } placed)
+                if (reader.TryReadPlacedEmitter(pkg, exp, instProps, resolveMaterialTexture, loadStaticMesh, resolveMaterial) is { } placed)
                     result.Add(placed);
             }
             catch (InvalidDataException) { }
@@ -98,7 +110,8 @@ public sealed class EmitterReader
         UnrealPackage pkg,
         ClassDefaultsReader defaults,
         Func<UnrealPackage, int, int> resolveMaterialTexture,
-        Func<PackageObjectReference?, int> loadStaticMesh)
+        Func<PackageObjectReference?, int> loadStaticMesh,
+        Func<UnrealPackage, int, int>? resolveMaterial = null)
     {
         var reader = new EmitterReader(defaults);
         var result = new Dictionary<string, EffectEmitterTemplate>(StringComparer.OrdinalIgnoreCase);
@@ -122,7 +135,7 @@ public sealed class EmitterReader
                 var ownerPkg = FindPropertyOwner(pkg, exp.Index, "Emitters", defaults) ?? pkg;
                 bool autoDestroy = merged.GetBool("AutoDestroy", false);
                 var subEmitters = reader.ReadSubEmitters(
-                    pkg, ownerPkg, emittersProp.RawBytes, autoDestroy, resolveMaterialTexture, loadStaticMesh);
+                    pkg, ownerPkg, emittersProp.RawBytes, autoDestroy, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
                 if (subEmitters.Count == 0)
                     continue;
 
@@ -141,7 +154,8 @@ public sealed class EmitterReader
         ExportEntry exp,
         PropertyBag instanceProps,
         Func<UnrealPackage, int, int> resolveMaterialTexture,
-        Func<PackageObjectReference?, int> loadStaticMesh)
+        Func<PackageObjectReference?, int> loadStaticMesh,
+        Func<UnrealPackage, int, int>? resolveMaterial = null)
     {
         var effective = ResolveEffectiveProperties(pkg, exp.ClassIndex, instanceProps);
 
@@ -163,20 +177,18 @@ public sealed class EmitterReader
 
         bool autoDestroy = effective.GetBool("AutoDestroy", false);
         var subEmitters = ReadSubEmitters(
-            pkg, emittersOwner, rawEmitters, autoDestroy, resolveMaterialTexture, loadStaticMesh);
+            pkg, emittersOwner, rawEmitters, autoDestroy, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
         if (subEmitters.Count == 0)
             return null;
 
         var location = effective.GetVector3("Location") ?? Vector3.Zero;
         var rotation = effective.GetRotator("Rotation") ?? default;
-        float drawScale = effective.GetFloat("DrawScale", 1f);
-        if (!float.IsFinite(drawScale) || MathF.Abs(drawScale) < 1e-4f)
-            drawScale = 1f;
-        var drawScale3D = effective.GetVector3("DrawScale3D") ?? Vector3.One;
         var prePivot = effective.GetVector3("PrePivot") ?? Vector3.Zero;
 
+        // UE2 AEmitter ignores DrawScale/DrawScale3D during particle simulation; those only scale
+        // the editor icon sprite. Keep particle transforms strictly rigid (unit scale).
         var (pos, bx, by, bz) = UnrealCoords.ComputeActorTransform(
-            location, rotation, drawScale, drawScale3D, prePivot);
+            location, rotation, 1f, Vector3.One, prePivot);
 
         string? label = CleanName(effective.GetString("Label"));
         string? tag = CleanName(effective.GetString("Tag"));
@@ -203,7 +215,8 @@ public sealed class EmitterReader
         byte[] rawBytes,
         bool autoDestroy,
         Func<UnrealPackage, int, int> resolveMaterialTexture,
-        Func<PackageObjectReference?, int> loadStaticMesh)
+        Func<PackageObjectReference?, int> loadStaticMesh,
+        Func<UnrealPackage, int, int>? resolveMaterial)
     {
         var reader = new UnrealReader(rawBytes);
         int count = reader.ReadCompactIndex();
@@ -223,7 +236,7 @@ public sealed class EmitterReader
             {
                 var inst = PropertyReader.ReadObjectProperties(resolved.Package, subExp, out _);
                 var sub = TryBuildSubEmitter(
-                    mapPkg, resolved.Package, subExp, inst, autoDestroy, resolveMaterialTexture, loadStaticMesh);
+                    mapPkg, resolved.Package, subExp, inst, autoDestroy, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
                 if (sub is not null)
                     list.Add(sub);
             }
@@ -239,7 +252,8 @@ public sealed class EmitterReader
         PropertyBag instanceProps,
         bool actorAutoDestroy,
         Func<UnrealPackage, int, int> resolveMaterialTexture,
-        Func<PackageObjectReference?, int> loadStaticMesh)
+        Func<PackageObjectReference?, int> loadStaticMesh,
+        Func<UnrealPackage, int, int>? resolveMaterial)
     {
         string cls = subPkg.GetClassName(subExp);
         var props = ResolveEffectiveProperties(subPkg, subExp.ClassIndex, instanceProps);
@@ -254,8 +268,10 @@ public sealed class EmitterReader
         {
             1 => EmitterCoordinateSystem.Relative,
             2 => EmitterCoordinateSystem.World,
+            3 => EmitterCoordinateSystem.Camera,
             _ => EmitterCoordinateSystem.Independent
         };
+        bool cameraSpace = coordSystem == EmitterCoordinateSystem.Camera;
 
         int defaultBlending = cls.Equals("MeshEmitter", StringComparison.OrdinalIgnoreCase) ? 0 : 2;
         var blendMode = props.GetInt("Blending", defaultBlending) switch
@@ -263,11 +279,12 @@ public sealed class EmitterReader
             0 => EmitterBlendMode.Opaque,
             1 => EmitterBlendMode.Translucent,
             2 => EmitterBlendMode.Additive,
-            3 => EmitterBlendMode.Modulate,
+            3 => EmitterBlendMode.Distortion,
             _ => EmitterBlendMode.Translucent
         };
 
         int textureRef = 0;
+        int resolvedMaterialRef = 0;
         int matRef = props.GetObjectRef("Material", 0);
         if (matRef == 0)
             matRef = props.GetObjectRef("Texture", 0);
@@ -275,7 +292,11 @@ public sealed class EmitterReader
         {
             var matSource = _defaults.ResolveExport(new(subPkg, matRef), mapPkg);
             if (matSource is { } resolvedMat)
+            {
                 textureRef = resolveMaterialTexture(resolvedMat.Package, resolvedMat.Index);
+                if (resolveMaterial is not null)
+                    resolvedMaterialRef = resolveMaterial(resolvedMat.Package, resolvedMat.Index);
+            }
         }
 
         int staticMeshRef = 0;
@@ -294,28 +315,46 @@ public sealed class EmitterReader
 
         var (sizeMin, sizeMax) = ReadVectorRange(subPkg, props, "StartSizeRange", new Vector3(0.25f), new Vector3(0.25f));
         if (props.GetBool("UniformSize", false) &&
-            sizeMin.Y == 0f && sizeMin.Z == 0f && sizeMax.Y == 0f && sizeMax.Z == 0f)
+            (MathF.Abs(sizeMin.X) > 1e-6f || MathF.Abs(sizeMax.X) > 1e-6f))
         {
+            // UE2 UniformSize uses StartSizeRange.X for all axes and ignores stale Y/Z defaults.
             sizeMin = new Vector3(sizeMin.X);
             sizeMax = new Vector3(sizeMax.X);
         }
 
-        var (velMin, velMax) = ReadVectorRange(subPkg, props, "StartVelocityRange", Vector3.Zero, Vector3.Zero);
-        var acceleration = UnrealCoords.ToGodotPoint(props.GetVector3("Acceleration") ?? Vector3.Zero);
+        var (velMin, velMax) = ReadVectorRange(subPkg, props, "StartVelocityRange", Vector3.Zero, Vector3.Zero, cameraSpace);
+        var rawAcc = props.GetVector3("Acceleration") ?? Vector3.Zero;
+        var acceleration = cameraSpace ? ToGodotCameraVector(rawAcc) : UnrealCoords.ToGodotPoint(rawAcc);
 
         var (colorStops, colorStart, colorEnd) = ReadColorStopsAndRange(subPkg, props, blendMode);
+        (colorStops, colorStart, colorEnd) = ApplyFadeInOut(
+            props, (lifeMin + lifeMax) * 0.5f, colorStops, colorStart, colorEnd);
+
+        var sizeStops = ReadSizeStops(subPkg, props);
+        float velocityLoss = ReadVelocityLoss(subPkg, props);
+        bool spinParticles = props.GetBool("SpinParticles", false);
+        float startSpinMin = 0f, startSpinMax = 0f, spinSpeedMin = 0f, spinSpeedMax = 0f;
+        if (spinParticles)
+        {
+            (startSpinMin, startSpinMax) = ReadVectorXRangeRaw(subPkg, props, "StartSpinRange", 0f, 0f);
+            var (spsMin, spsMax) = ReadVectorXRangeRaw(subPkg, props, "SpinsPerSecondRange", 0f, 0f);
+            spinSpeedMin = spsMin * 360f;
+            spinSpeedMax = spsMax * 360f;
+        }
 
         bool autoDestroy = actorAutoDestroy || props.GetBool("AutoDestroy", false);
         bool respawnDead = props.GetBool("RespawnDeadParticles", true);
         bool isOneShot = autoDestroy || pps <= 0.01f;
 
-        var locOffset = UnrealCoords.ToGodotPoint(props.GetVector3("StartLocationOffset") ?? Vector3.Zero);
-        var (locMin, locMax) = ReadVectorRange(subPkg, props, "StartLocationRange", Vector3.Zero, Vector3.Zero);
+        var rawLocOffset = props.GetVector3("StartLocationOffset") ?? Vector3.Zero;
+        var locOffset = cameraSpace ? ToGodotCameraVector(rawLocOffset) : UnrealCoords.ToGodotPoint(rawLocOffset);
+        var (locMin, locMax) = ReadVectorRange(subPkg, props, "StartLocationRange", Vector3.Zero, Vector3.Zero, cameraSpace);
         locOffset += (locMin + locMax) * 0.5f;
         var locSpread = Vector3.Abs(locMax - locMin) * 0.5f;
 
         int subdivU = Math.Max(1, props.GetInt("TextureUSubdivisions", 1));
         int subdivV = Math.Max(1, props.GetInt("TextureVSubdivisions", 1));
+        bool useRandomSubdivision = props.GetBool("UseRandomSubdivision", false);
         float secInactive = MathF.Max(0f, Number(props, "SecondsBeforeInactive", 1f));
 
         return new SubEmitterTemplate(
@@ -344,6 +383,15 @@ public sealed class EmitterReader
             secInactive)
         {
             ColorStops = colorStops,
+            SizeStops = sizeStops,
+            MaterialRef = resolvedMaterialRef,
+            VelocityLoss = velocityLoss,
+            UseRandomSubdivision = useRandomSubdivision,
+            SpinParticles = spinParticles,
+            StartSpinMinDegrees = startSpinMin,
+            StartSpinMaxDegrees = startSpinMax,
+            SpinSpeedMinDegPerSec = spinSpeedMin,
+            SpinSpeedMaxDegPerSec = spinSpeedMax,
             IsOneShot = isOneShot
         };
     }
@@ -428,16 +476,147 @@ public sealed class EmitterReader
     }
 
     private static (Vector3 Min, Vector3 Max) ReadVectorRange(
-        UnrealPackage owner, PropertyBag props, string name, Vector3 defaultMin, Vector3 defaultMax)
+        UnrealPackage owner, PropertyBag props, string name, Vector3 defaultMin, Vector3 defaultMax,
+        bool cameraSpace = false)
     {
         if (ReadStruct(owner, props, name) is not { } range)
             return (defaultMin, defaultMax);
         var (xMin, xMax) = ReadRange(owner, range, "X", 0f, 0f);
         var (yMin, yMax) = ReadRange(owner, range, "Y", 0f, 0f);
         var (zMin, zMax) = ReadRange(owner, range, "Z", 0f, 0f);
-        var minG = UnrealCoords.ToGodotPoint(new Vector3(xMin, yMin, zMin));
-        var maxG = UnrealCoords.ToGodotPoint(new Vector3(xMax, yMax, zMax));
+        var rawMin = new Vector3(xMin, yMin, zMin);
+        var rawMax = new Vector3(xMax, yMax, zMax);
+        var minG = cameraSpace ? ToGodotCameraVector(rawMin) : UnrealCoords.ToGodotPoint(rawMin);
+        var maxG = cameraSpace ? ToGodotCameraVector(rawMax) : UnrealCoords.ToGodotPoint(rawMax);
         return (Vector3.Min(minG, maxG), Vector3.Max(minG, maxG));
+    }
+
+    private static Vector3 ToGodotCameraVector(Vector3 ueCam) =>
+        new(ueCam.X * UnrealCoords.UnitToMeters,
+            ueCam.Y * UnrealCoords.UnitToMeters,
+            -ueCam.Z * UnrealCoords.UnitToMeters);
+
+    private static (float Min, float Max) ReadVectorXRangeRaw(
+        UnrealPackage owner, PropertyBag props, string name, float defaultMin, float defaultMax)
+    {
+        if (ReadStruct(owner, props, name) is not { } range)
+            return (defaultMin, defaultMax);
+        var (lo, hi) = ReadRange(owner, range, "X", defaultMin, defaultMax);
+        return (MathF.Min(lo, hi), MathF.Max(lo, hi));
+    }
+
+    private static float ReadVelocityLoss(UnrealPackage owner, PropertyBag props)
+    {
+        if (ReadStruct(owner, props, "VelocityLossRange") is not { } range)
+            return 0f;
+        var (x0, x1) = ReadRange(owner, range, "X", 0f, 0f);
+        var (y0, y1) = ReadRange(owner, range, "Y", 0f, 0f);
+        var (z0, z1) = ReadRange(owner, range, "Z", 0f, 0f);
+        float avg = (MathF.Abs(x0 + x1) + MathF.Abs(y0 + y1) + MathF.Abs(z0 + z1)) / 6f;
+        return float.IsFinite(avg) ? MathF.Max(0f, avg) : 0f;
+    }
+
+    private static IReadOnlyList<EmitterSizeStop>? ReadSizeStops(UnrealPackage owner, PropertyBag props)
+    {
+        if (!props.GetBool("UseSizeScale", false) ||
+            !props.TryGet("SizeScale", out var arr) || arr.Kind != PropertyKind.Array)
+            return null;
+
+        try
+        {
+            var reader = new UnrealReader(arr.RawBytes);
+            int count = reader.ReadCompactIndex();
+            if (count <= 0 || count > 64 || count > reader.Remaining / 4)
+                return null;
+
+            var stops = new List<EmitterSizeStop>(count);
+            for (int i = 0; i < count; i++)
+            {
+                var key = PropertyReader.ReadTaggedProperties(owner, ref reader);
+                float t = Math.Clamp(Number(key, "RelativeTime", 0f), 0f, 1f);
+                float sz = Math.Clamp(Number(key, "RelativeSize", 1f), 0.01f, 12f);
+                stops.Add(new EmitterSizeStop(t, sz));
+            }
+            if (stops.Count == 0)
+                return null;
+            stops.Sort((a, b) => a.Time.CompareTo(b.Time));
+            return Array.AsReadOnly(stops.ToArray());
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private static (IReadOnlyList<EmitterColorStop>? Stops, UnrealColor Start, UnrealColor End) ApplyFadeInOut(
+        PropertyBag props,
+        float avgLife,
+        IReadOnlyList<EmitterColorStop>? stops,
+        UnrealColor colorStart,
+        UnrealColor colorEnd)
+    {
+        bool fadeIn = props.GetBool("FadeIn", false);
+        bool fadeOut = props.GetBool("FadeOut", false);
+        if (!fadeIn && !fadeOut)
+            return (stops, colorStart, colorEnd);
+
+        float safeLife = MathF.Max(0.05f, avgLife);
+        float fadeInEnd = fadeIn ? Math.Clamp(Number(props, "FadeInEndTime", 0f) / safeLife, 0f, 0.95f) : 0f;
+        float fadeOutStart = fadeOut ? Math.Clamp(Number(props, "FadeOutStartTime", safeLife * 0.7f) / safeLife, 0.05f, 1f) : 1f;
+        if (fadeInEnd <= 1e-4f && fadeOutStart >= 1f - 1e-4f)
+            return (stops, colorStart, colorEnd);
+
+        float FadeFactor(float t)
+        {
+            float f = 1f;
+            if (fadeIn && fadeInEnd > 1e-4f && t < fadeInEnd)
+                f *= Math.Clamp(t / fadeInEnd, 0f, 1f);
+            if (fadeOut && fadeOutStart < 1f - 1e-4f && t > fadeOutStart)
+                f *= Math.Clamp((1f - t) / MathF.Max(1e-4f, 1f - fadeOutStart), 0f, 1f);
+            return f;
+        }
+
+        var sampleTimes = new SortedSet<float> { 0f, 1f };
+        if (fadeIn && fadeInEnd > 1e-4f) sampleTimes.Add(fadeInEnd);
+        if (fadeOut && fadeOutStart < 1f - 1e-4f) sampleTimes.Add(fadeOutStart);
+        if (stops is { Count: > 0 })
+            foreach (var s in stops)
+                sampleTimes.Add(Math.Clamp(s.Time, 0f, 1f));
+
+        UnrealColor SampleBase(float t)
+        {
+            if (stops is not { Count: > 0 })
+                return DefaultWhite;
+            if (t <= stops[0].Time) return stops[0].Color;
+            if (t >= stops[^1].Time) return stops[^1].Color;
+            for (int i = 0; i < stops.Count - 1; i++)
+            {
+                var a = stops[i];
+                var b = stops[i + 1];
+                if (t >= a.Time && t <= b.Time)
+                {
+                    float span = b.Time - a.Time;
+                    float u = span > 1e-5f ? (t - a.Time) / span : 0f;
+                    return new UnrealColor(
+                        (byte)Math.Clamp(MathF.Round(a.Color.R + (b.Color.R - a.Color.R) * u), 0, 255),
+                        (byte)Math.Clamp(MathF.Round(a.Color.G + (b.Color.G - a.Color.G) * u), 0, 255),
+                        (byte)Math.Clamp(MathF.Round(a.Color.B + (b.Color.B - a.Color.B) * u), 0, 255),
+                        (byte)Math.Clamp(MathF.Round(a.Color.A + (b.Color.A - a.Color.A) * u), 0, 255));
+                }
+            }
+            return stops[^1].Color;
+        }
+
+        var result = new List<EmitterColorStop>(sampleTimes.Count);
+        foreach (float t in sampleTimes)
+        {
+            var c = SampleBase(t);
+            float f = FadeFactor(t);
+            byte a = (byte)Math.Clamp(MathF.Round(c.A * f), 0, 255);
+            result.Add(new EmitterColorStop(t, c with { A = a }));
+        }
+        var ro = Array.AsReadOnly(result.ToArray());
+        return (ro, ro[0].Color, ro[^1].Color);
     }
 
     private static (IReadOnlyList<EmitterColorStop>? Stops, UnrealColor Start, UnrealColor End) ReadColorStopsAndRange(

@@ -59,7 +59,10 @@ public sealed class PackageEmitterPlayer
     private readonly Node3D _placedRoot;
     private readonly Node3D _effectRoot;
     private readonly ImageTexture _fallbackTexture;
-    private readonly Dictionary<(int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Respawn), StandardMaterial3D> _materialCache = new();
+    private readonly Shader? _alphaShader;
+    private readonly Shader? _addShader;
+    private readonly Shader? _distortionShader;
+    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop), Material> _materialCache = new();
     private readonly List<PlacedEmitterEntry> _placed = new();
     private readonly Dictionary<int, PlacedEmitterEntry> _placedByActorRef = new();
     private readonly Dictionary<string, List<PlacedEmitterEntry>> _placedByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -79,6 +82,9 @@ public sealed class PackageEmitterPlayer
         container.AddChild(_placedRoot);
         container.AddChild(_effectRoot);
         _fallbackTexture = fallbackParticleTexture ?? CreateSoftCircleTexture();
+        _alphaShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAlpha.gdshader");
+        _addShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAdd.gdshader");
+        _distortionShader = ResourceLoader.Load<Shader>("res://shaders/ParticleDistortion.gdshader");
     }
 
     public int ActiveEmitterCount
@@ -480,6 +486,7 @@ public sealed class PackageEmitterPlayer
             gradient.SetColor(1, c1);
         }
 
+        bool isCameraSpace = sub.CoordinateSystem == EmitterCoordinateSystem.Camera;
         var p = new CpuParticles3D
         {
             Name = $"{sub.ClassName}_{index}",
@@ -489,9 +496,9 @@ public sealed class PackageEmitterPlayer
             Lifetime = avgLife,
             LifetimeRandomness = lifeRandomness,
             OneShot = oneShot,
-            Preprocess = (!oneShot && emitting) ? MathF.Min(avgLife, 2.5f) : 0f,
+            Preprocess = (!oneShot && emitting && !isCameraSpace) ? MathF.Min(avgLife, 2.5f) : 0f,
             Explosiveness = oneShot ? 0.85f : 0.1f,
-            LocalCoords = sub.CoordinateSystem == EmitterCoordinateSystem.Relative,
+            LocalCoords = sub.CoordinateSystem is EmitterCoordinateSystem.Relative or EmitterCoordinateSystem.Camera,
             Gravity = ToGodot(sub.Acceleration),
             Direction = dir,
             Spread = spread,
@@ -502,6 +509,31 @@ public sealed class PackageEmitterPlayer
             ColorRamp = gradient,
             Emitting = emitting
         };
+
+        if (sub.SizeStops is { Count: > 0 } sizeStops)
+        {
+            float peak = 1f;
+            foreach (var stop in sizeStops)
+                if (stop.Size > peak) peak = stop.Size;
+            var curve = new Curve { MinValue = 0f, MaxValue = MathF.Max(1f, peak) };
+            foreach (var stop in sizeStops)
+                curve.AddPoint(new Vector2(Math.Clamp(stop.Time, 0f, 1f), Math.Clamp(stop.Size, 0.01f, curve.MaxValue)));
+            p.ScaleAmountCurve = curve;
+        }
+
+        if (sub.VelocityLoss > 0.01f)
+        {
+            p.DampingMin = sub.VelocityLoss * 0.5f;
+            p.DampingMax = sub.VelocityLoss;
+        }
+
+        if (sub.SpinParticles)
+        {
+            p.AngleMin = sub.StartSpinMinDegrees;
+            p.AngleMax = sub.StartSpinMaxDegrees;
+            p.AngularVelocityMin = sub.SpinSpeedMinDegPerSec;
+            p.AngularVelocityMax = sub.SpinSpeedMaxDegPerSec;
+        }
 
         var spreadVec = ToGodot(sub.StartLocationSpread);
         if (spreadVec.LengthSquared() > 1e-6f)
@@ -515,8 +547,18 @@ public sealed class PackageEmitterPlayer
 
         if (sub.SubdivisionsU > 1 || sub.SubdivisionsV > 1)
         {
-            p.AnimSpeedMin = 1f;
-            p.AnimSpeedMax = 1f;
+            if (sub.UseRandomSubdivision)
+            {
+                p.AnimOffsetMin = 0f;
+                p.AnimOffsetMax = 1f;
+                p.AnimSpeedMin = 0f;
+                p.AnimSpeedMax = 0f;
+            }
+            else
+            {
+                p.AnimSpeedMin = 1f;
+                p.AnimSpeedMax = 1f;
+            }
         }
 
         if (cullDistanceMeters > 0f)
@@ -560,10 +602,11 @@ public sealed class PackageEmitterPlayer
         float minH;
         if (untouchedZ)
         {
-            if (maxW < 0.025f)
+            float minUniform = sub.CoordinateSystem == EmitterCoordinateSystem.Camera ? 0.008f : MinUniformSpriteMeters;
+            if (maxW < minUniform)
             {
                 float ratio = minW > 1e-5f ? Math.Clamp(minW / maxW, 0.25f, 1f) : 0.7f;
-                maxW = MinUniformSpriteMeters;
+                maxW = minUniform;
                 minW = maxW * ratio;
             }
             maxH = maxW;
@@ -580,41 +623,197 @@ public sealed class PackageEmitterPlayer
             }
         }
 
-        float width = Math.Clamp(maxW, 0.01f, 24f);
-        float height = Math.Clamp(maxH, 0.01f, 24f);
+        float width = Math.Clamp(maxW, 0.008f, 24f);
+        float height = Math.Clamp(maxH, 0.008f, 24f);
         float minRatioW = width > 1e-4f ? minW / width : 1f;
         float minRatioH = height > 1e-4f ? minH / height : 1f;
         float scaleMin = Math.Clamp(untouchedZ ? minRatioW : (minRatioW + minRatioH) * 0.5f, 0.1f, 1f);
         return (width, height, scaleMin, 1f);
     }
 
-    private StandardMaterial3D GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook)
+    private Material GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook)
     {
-        var key = (sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, loopFlipbook);
+        bool effectiveLoop = loopFlipbook && !sub.UseRandomSubdivision;
+        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop);
         if (_materialCache.TryGetValue(key, out var cached))
             return cached;
 
-        Texture2D? tex = null;
-        if (sub.TextureRef > 0 && _level is not null && _matFactory is not null)
-            tex = _matFactory.GetTexture(sub.TextureRef, _level);
-        tex ??= _fallbackTexture;
+        ResolvedMaterial? resolvedMat = (sub.MaterialRef > 0 && _level is not null &&
+                                         _level.Materials.TryGetValue(sub.MaterialRef, out var rm))
+            ? rm
+            : null;
 
-        bool opaque = sub.BlendMode == EmitterBlendMode.Opaque;
+        var effectiveBlend = (sub.BlendMode == EmitterBlendMode.Distortion ||
+                              (resolvedMat is not null && resolvedMat.DistortionStrength > 0f))
+            ? EmitterBlendMode.Distortion
+            : sub.BlendMode;
+
+        if (effectiveBlend == EmitterBlendMode.Distortion && _distortionShader is not null)
+        {
+            var distMat = new ShaderMaterial { Shader = _distortionShader };
+            Texture2D? normTex = (resolvedMat is { NormalTextureRef: > 0 } && _level is not null && _matFactory is not null)
+                ? _matFactory.GetTexture(resolvedMat.NormalTextureRef, _level)
+                : null;
+            distMat.SetShaderParameter("has_normal_tex", normTex is not null);
+            if (normTex is not null)
+                distMat.SetShaderParameter("normal_tex", normTex);
+            float strength = resolvedMat is { DistortionStrength: > 0f }
+                ? Math.Clamp(resolvedMat.DistortionStrength * 0.016f, 0.006f, 0.025f)
+                : 0.016f;
+            distMat.SetShaderParameter("distortion_strength", strength);
+            distMat.SetShaderParameter("particles_anim_h_frames", Math.Max(1, sub.SubdivisionsU));
+            distMat.SetShaderParameter("particles_anim_v_frames", Math.Max(1, sub.SubdivisionsV));
+            distMat.SetShaderParameter("particles_anim_loop", effectiveLoop);
+            return _materialCache[key] = distMat;
+        }
+
+        if (effectiveBlend == EmitterBlendMode.Opaque)
+        {
+            Texture2D? tex = null;
+            bool hasAlpha = false;
+            if (sub.TextureRef > 0 && _level is not null && _matFactory is not null)
+            {
+                tex = _matFactory.GetTexture(sub.TextureRef, _level);
+                hasAlpha = _level.Textures.TryGetValue(sub.TextureRef, out var dt) &&
+                           dt.Format != PackagePixelFormat.Dxt1;
+            }
+            tex ??= _fallbackTexture;
+
+            var opaqueMat = new StandardMaterial3D
+            {
+                AlbedoColor = Colors.White,
+                AlbedoTexture = tex,
+                VertexColorUseAsAlbedo = true,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                BillboardMode = BaseMaterial3D.BillboardModeEnum.Particles,
+                Transparency = hasAlpha
+                    ? BaseMaterial3D.TransparencyEnum.AlphaScissor
+                    : BaseMaterial3D.TransparencyEnum.Disabled,
+                AlphaScissorThreshold = 0.35f,
+                DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.OpaqueOnly,
+                NoDepthTest = false
+            };
+            if (sub.SubdivisionsU > 1 || sub.SubdivisionsV > 1)
+            {
+                opaqueMat.ParticlesAnimHFrames = Math.Max(1, sub.SubdivisionsU);
+                opaqueMat.ParticlesAnimVFrames = Math.Max(1, sub.SubdivisionsV);
+                opaqueMat.ParticlesAnimLoop = effectiveLoop;
+            }
+            return _materialCache[key] = opaqueMat;
+        }
+
+        Shader? chosenShader = effectiveBlend == EmitterBlendMode.Additive ? _addShader : _alphaShader;
+        if (chosenShader is not null)
+        {
+            var shMat = new ShaderMaterial { Shader = chosenShader };
+            bool hasAlbedo = false;
+            bool hasOpacity = false;
+            Texture2D? albTex = null;
+            Texture2D? opTex = null;
+            int opChannel = 0;
+            Color tint = Colors.White;
+
+            if (resolvedMat is not null && _level is not null && _matFactory is not null)
+            {
+                int albRef = resolvedMat.AlbedoTextureRef > 0
+                    ? resolvedMat.AlbedoTextureRef
+                    : resolvedMat.EmissionTextureRef;
+                int opRef = resolvedMat.OpacityTextureRef;
+                if (albRef > 0) albTex = _matFactory.GetTexture(albRef, _level);
+                if (opRef > 0) opTex = _matFactory.GetTexture(opRef, _level);
+
+                if (albTex is null && opTex is not null)
+                {
+                    // Opacity-only particle shader (e.g. LowMist_Shader, HeavyBubbles_Shader):
+                    // never feed the grayscale opacity mask as RGB albedo; tint by DiffuseColor/white.
+                    hasAlbedo = false;
+                    hasOpacity = true;
+                    opChannel = resolvedMat.OpacityChannel;
+                    tint = PickNonBlackTint(resolvedMat.DiffuseColor, resolvedMat.EmissiveColor);
+                }
+                else if (albTex is not null && opTex is not null && opRef != albRef)
+                {
+                    // Separate diffuse + opacity mask (e.g. BrineSparse_Shader, Foam_Shader).
+                    hasAlbedo = true;
+                    hasOpacity = true;
+                    opChannel = resolvedMat.OpacityChannel;
+                    tint = resolvedMat.AlbedoTextureRef > 0
+                        ? PickNonBlackTint(resolvedMat.DiffuseColor, Colors.White)
+                        : PickNonBlackTint(resolvedMat.EmissiveColor, resolvedMat.DiffuseColor);
+                }
+                else if (albTex is not null)
+                {
+                    hasAlbedo = true;
+                    hasOpacity = false;
+                    if (opRef == albRef)
+                    {
+                        opChannel = resolvedMat.OpacityChannel;
+                    }
+                    else if (effectiveBlend != EmitterBlendMode.Additive &&
+                             _level.Textures.TryGetValue(albRef, out var albDt) &&
+                             albDt.Format == PackagePixelFormat.Dxt1)
+                    {
+                        // DXT1 has no alpha channel; derive alpha from luminance on translucent sprites
+                        // so dark borders do not render as opaque boxes.
+                        opChannel = 4;
+                    }
+                    else
+                    {
+                        opChannel = 0;
+                    }
+
+                    tint = resolvedMat.AlbedoTextureRef == 0 && resolvedMat.EmissionTextureRef > 0
+                        ? PickNonBlackTint(resolvedMat.EmissiveColor, Colors.White)
+                        : PickNonBlackTint(resolvedMat.DiffuseColor, Colors.White);
+                }
+            }
+
+            if (!hasAlbedo && !hasOpacity)
+            {
+                if (sub.TextureRef > 0 && _level is not null && _matFactory is not null)
+                    albTex = _matFactory.GetTexture(sub.TextureRef, _level);
+                albTex ??= _fallbackTexture;
+                hasAlbedo = true;
+                if (effectiveBlend != EmitterBlendMode.Additive &&
+                    sub.TextureRef > 0 && _level is not null &&
+                    _level.Textures.TryGetValue(sub.TextureRef, out var subDt) &&
+                    subDt.Format == PackagePixelFormat.Dxt1)
+                {
+                    opChannel = 4;
+                }
+            }
+
+            shMat.SetShaderParameter("has_albedo_tex", hasAlbedo);
+            if (albTex is not null)
+                shMat.SetShaderParameter("albedo_tex", albTex);
+            shMat.SetShaderParameter("has_opacity_tex", hasOpacity);
+            if (opTex is not null)
+                shMat.SetShaderParameter("opacity_tex", opTex);
+            shMat.SetShaderParameter("opacity_channel", opChannel);
+            shMat.SetShaderParameter("material_tint", tint);
+            shMat.SetShaderParameter("particles_anim_h_frames", Math.Max(1, sub.SubdivisionsU));
+            shMat.SetShaderParameter("particles_anim_v_frames", Math.Max(1, sub.SubdivisionsV));
+            shMat.SetShaderParameter("particles_anim_loop", effectiveLoop);
+            return _materialCache[key] = shMat;
+        }
+
+        Texture2D? fallbackTex = null;
+        if (sub.TextureRef > 0 && _level is not null && _matFactory is not null)
+            fallbackTex = _matFactory.GetTexture(sub.TextureRef, _level);
+        fallbackTex ??= _fallbackTexture;
+
         var mat = new StandardMaterial3D
         {
             AlbedoColor = Colors.White,
-            AlbedoTexture = tex,
+            AlbedoTexture = fallbackTex,
             VertexColorUseAsAlbedo = true,
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             BillboardMode = BaseMaterial3D.BillboardModeEnum.Particles,
-            Transparency = opaque ? BaseMaterial3D.TransparencyEnum.Disabled : BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = sub.BlendMode switch
-            {
-                EmitterBlendMode.Additive => BaseMaterial3D.BlendModeEnum.Add,
-                EmitterBlendMode.Modulate => BaseMaterial3D.BlendModeEnum.Mul,
-                _ => BaseMaterial3D.BlendModeEnum.Mix
-            },
-            DepthDrawMode = opaque ? BaseMaterial3D.DepthDrawModeEnum.OpaqueOnly : BaseMaterial3D.DepthDrawModeEnum.Disabled,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = effectiveBlend == EmitterBlendMode.Additive
+                ? BaseMaterial3D.BlendModeEnum.Add
+                : BaseMaterial3D.BlendModeEnum.Mix,
+            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
             NoDepthTest = false
         };
 
@@ -622,10 +821,26 @@ public sealed class PackageEmitterPlayer
         {
             mat.ParticlesAnimHFrames = Math.Max(1, sub.SubdivisionsU);
             mat.ParticlesAnimVFrames = Math.Max(1, sub.SubdivisionsV);
-            mat.ParticlesAnimLoop = loopFlipbook;
+            mat.ParticlesAnimLoop = effectiveLoop;
         }
 
         return _materialCache[key] = mat;
+    }
+
+    private static Color PickNonBlackTint(UnrealColor primary, UnrealColor secondary)
+    {
+        if (primary.R > 0 || primary.G > 0 || primary.B > 0)
+            return new Color(primary.Rf, primary.Gf, primary.Bf, 1f);
+        if (secondary.R > 0 || secondary.G > 0 || secondary.B > 0)
+            return new Color(secondary.Rf, secondary.Gf, secondary.Bf, 1f);
+        return Colors.White;
+    }
+
+    private static Color PickNonBlackTint(UnrealColor primary, Color fallback)
+    {
+        if (primary.R > 0 || primary.G > 0 || primary.B > 0)
+            return new Color(primary.Rf, primary.Gf, primary.Bf, 1f);
+        return fallback;
     }
 
     private static float MaxAxis(System.Numerics.Vector3 v, float fallback)
