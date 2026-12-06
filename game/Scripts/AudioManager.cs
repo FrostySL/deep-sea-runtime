@@ -22,6 +22,8 @@ public partial class AudioManager : Node
     private AudioStreamPlayer _ambientPlayer = null!;
     private WorldSoundChannel _voiceChannel = null!;
     private AudioStreamPlayer _sfxPlayer = null!;
+    private AudioStreamPlayer _footstepPlayer = null!;
+    private string? _lastFootstepName;
     private readonly WorldSoundChannel[] _worldSfxPlayers = new WorldSoundChannel[4];
     private readonly Dictionary<long, (WorldSoundChannel Channel, Action Complete)> _sceneSounds = [];
     private int _worldSfxCursor;
@@ -70,9 +72,11 @@ public partial class AudioManager : Node
         _ambientPlayer = new AudioStreamPlayer { Name = "AmbientPlayer", VolumeDb = -11.5f };
         _voiceChannel = new WorldSoundChannel(this, "VoicePlayer", () => _voiceName = "");
         _sfxPlayer = new AudioStreamPlayer { Name = "SfxPlayer", VolumeDb = -5.0f };
+        _footstepPlayer = new AudioStreamPlayer { Name = "FootstepPlayer", VolumeDb = -9.0f };
         AddChild(_musicPlayer);
         AddChild(_ambientPlayer);
         AddChild(_sfxPlayer);
+        AddChild(_footstepPlayer);
         for (int i = 0; i < _worldSfxPlayers.Length; i++)
             _worldSfxPlayers[i] = new WorldSoundChannel(this, $"WorldSfxPlayer{i}");
 
@@ -803,7 +807,171 @@ public partial class AudioManager : Node
         if (_exiting || _muted) return;
         if (_sfxBank.TryGetValue(name, out var wav))
         {
+            _sfxPlayer.PitchScale = 1.0f;
             _sfxPlayer.Stream = wav;
+            _sfxPlayer.Play();
+        }
+    }
+
+    public void PlaySurfaceFootstep(string? surfaceType, bool inWater)
+    {
+        if (_exiting || _muted) return;
+
+        string[] prefixes;
+        string fallbackKey;
+        if (inWater || string.Equals(surfaceType, "Water", StringComparison.OrdinalIgnoreCase))
+        {
+            prefixes = ["footstep_water_swim", "footstep_common_step_water", "footstep_water"];
+            fallbackKey = "step_water";
+        }
+        else if (string.Equals(surfaceType, "ThickMetal", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "ThinMetal", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "ElectricalMetal", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "Metal", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "WaterPipe", StringComparison.OrdinalIgnoreCase))
+        {
+            prefixes = ["footstep_boot_step_metal", "footstep_gumboot_metal", "footstep_dressshoe_metal", "footstep_catwalk"];
+            fallbackKey = "step_metal";
+        }
+        else if (string.Equals(surfaceType, "Wood", StringComparison.OrdinalIgnoreCase))
+        {
+            prefixes = ["footstep_gumboot_wood", "footstep_dressshoe_wood", "footstep_heel_wood", "footstep_boot_step_wood"];
+            fallbackKey = "step_wood";
+        }
+        else if (string.Equals(surfaceType, "Carpet", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "ThinCloth", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "ThickCloth", StringComparison.OrdinalIgnoreCase))
+        {
+            prefixes = ["footstep_boot_step_carpet", "footstep_carpet"];
+            fallbackKey = "step_carpet";
+        }
+        else if (string.Equals(surfaceType, "Stone", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "Rock", StringComparison.OrdinalIgnoreCase))
+        {
+            prefixes = ["footstep_boot_step_stone", "gatherer_footstep_marble"];
+            fallbackKey = "step_stone";
+        }
+        else if (string.Equals(surfaceType, "Dirt", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "Mud", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "Plant", StringComparison.OrdinalIgnoreCase))
+        {
+            prefixes = ["footstep_common_step_mud", "footstep_common_turn_dirt", "footstep_dirt"];
+            fallbackKey = "step_dirt";
+        }
+        else if (string.Equals(surfaceType, "Trash", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "Cardboard", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(surfaceType, "Paper", StringComparison.OrdinalIgnoreCase))
+        {
+            prefixes = ["footstep_boot_step_trash", "footstep_gumboot_concrete"];
+            fallbackKey = "step_dirt";
+        }
+        else
+        {
+            prefixes = ["footstep_gumboot_concrete", "footstep_dressshoe_concrete", "footstep_barefoot_concrete", "footstep_boot_step_stone"];
+            fallbackKey = "step";
+        }
+
+        if (_embeddedSounds is not null)
+        {
+            foreach (string prefix in prefixes)
+            {
+                var matches = _embeddedSounds.FindByPrefixOrGroup(prefix);
+                if (matches.Count == 0) continue;
+
+                int startIdx = Random.Shared.Next(matches.Count);
+                var chosen = matches[startIdx];
+                if (matches.Count > 1 && string.Equals(chosen.FullName, _lastFootstepName, StringComparison.OrdinalIgnoreCase))
+                    chosen = matches[(startIdx + 1) % matches.Count];
+
+                if (TryResolveEmbeddedStream(chosen.FullName, false, out var stream, out _))
+                {
+                    _lastFootstepName = chosen.FullName;
+                    _footstepPlayer.PitchScale = 0.94f + Random.Shared.NextSingle() * 0.12f;
+                    _footstepPlayer.Stream = stream;
+                    _footstepPlayer.Play();
+                    return;
+                }
+            }
+        }
+
+        if (_catalog is not null)
+        {
+            foreach (string prefix in prefixes)
+            {
+                var match = _catalog.FindMatch(prefix, $"streams_{_currentChapter}");
+                if (match is not null)
+                {
+                    _footstepPlayer.PitchScale = 0.94f + Random.Shared.NextSingle() * 0.12f;
+                    DecodeAndPlayAsync(match, _footstepPlayer, loop: false, maxSeconds: 3);
+                    return;
+                }
+            }
+        }
+
+        if (_sfxBank.TryGetValue(fallbackKey, out var wav) || _sfxBank.TryGetValue("step", out wav))
+        {
+            _footstepPlayer.PitchScale = 0.94f + Random.Shared.NextSingle() * 0.12f;
+            _footstepPlayer.Stream = wav;
+            _footstepPlayer.Play();
+        }
+    }
+
+    public void PlayDoorSound(string? schemaName, bool open)
+    {
+        if (_exiting || _muted) return;
+
+        if (!string.IsNullOrWhiteSpace(schemaName))
+        {
+            if (TryResolveEmbeddedStream(schemaName, false, out var exactStream, out _))
+            {
+                _sfxPlayer.PitchScale = 1.0f;
+                _sfxPlayer.Stream = exactStream;
+                _sfxPlayer.Play();
+                return;
+            }
+
+            if (_embeddedSounds is not null)
+            {
+                var matches = _embeddedSounds.FindByPrefixOrGroup(schemaName);
+                if (matches.Count > 0)
+                {
+                    string actionHint = open ? "open" : "close";
+                    var chosen = matches[Random.Shared.Next(matches.Count)];
+                    for (int i = 0; i < matches.Count; i++)
+                    {
+                        if (matches[i].Name.Contains(actionHint, StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosen = matches[i];
+                            break;
+                        }
+                    }
+
+                    if (TryResolveEmbeddedStream(chosen.FullName, false, out var stream, out _))
+                    {
+                        _sfxPlayer.PitchScale = 1.0f;
+                        _sfxPlayer.Stream = stream;
+                        _sfxPlayer.Play();
+                        return;
+                    }
+                }
+            }
+
+            if (_catalog is not null)
+            {
+                var match = _catalog.FindMatch(schemaName, $"streams_{_currentChapter}");
+                if (match is not null)
+                {
+                    _sfxPlayer.PitchScale = 1.0f;
+                    DecodeAndPlayAsync(match, _sfxPlayer, loop: false, maxSeconds: 6);
+                    return;
+                }
+            }
+        }
+
+        _sfxPlayer.PitchScale = open ? 1.0f : 0.9f;
+        if (_sfxBank.TryGetValue("door_slide", out var fallback))
+        {
+            _sfxPlayer.Stream = fallback;
             _sfxPlayer.Play();
         }
     }
@@ -930,6 +1098,19 @@ public partial class AudioManager : Node
             (MathF.Sin(t * (t < 0.09f ? 3200f : 4400f)) * 0.4f) * MathF.Exp(-t * 10f));
         _sfxBank["step"] = SynthWave(0.08f, (t, rng) =>
             ((rng.NextSingle() * 2f - 1f) * 0.22f + MathF.Sin(t * 380f) * 0.18f) * MathF.Exp(-t * 38f));
+        _sfxBank["step_water"] = SynthWave(0.24f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.42f * MathF.Sin(MathF.Min(1f, t / 0.24f) * MathF.PI)
+             + MathF.Sin(t * 240f) * 0.16f * MathF.Exp(-t * 14f)) * MathF.Exp(-t * 6.5f));
+        _sfxBank["step_metal"] = SynthWave(0.11f, (t, rng) =>
+            (MathF.Sin(t * 1650f) * 0.28f + MathF.Sin(t * 2780f) * 0.22f + (rng.NextSingle() * 2f - 1f) * 0.25f) * MathF.Exp(-t * 28f));
+        _sfxBank["step_wood"] = SynthWave(0.10f, (t, rng) =>
+            (MathF.Sin(t * 260f) * 0.34f + MathF.Sin(t * 520f) * 0.18f + (rng.NextSingle() * 2f - 1f) * 0.14f) * MathF.Exp(-t * 26f));
+        _sfxBank["step_carpet"] = SynthWave(0.09f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.14f + MathF.Sin(t * 160f) * 0.08f) * MathF.Exp(-t * 30f));
+        _sfxBank["step_stone"] = SynthWave(0.09f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.26f + MathF.Sin(t * 510f) * 0.22f) * MathF.Exp(-t * 34f));
+        _sfxBank["step_dirt"] = SynthWave(0.12f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.28f + MathF.Sin(t * 210f) * 0.10f) * MathF.Exp(-t * 22f));
         _sfxBank["save"] = SynthWave(0.26f, (t, _) =>
             (MathF.Sin(t * 2600f) * 0.3f + MathF.Sin(t * 3900f) * 0.25f) * MathF.Exp(-t * 9f));
     }

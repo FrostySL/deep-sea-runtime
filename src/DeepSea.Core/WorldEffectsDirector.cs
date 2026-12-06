@@ -75,7 +75,8 @@ public sealed record WorldEffectsSnapshot(IReadOnlyList<ActiveVisualEffect> Acti
 }
 
 public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
-    Func<SoundEffectRequest, EffectPlaybackStart?, Task>? playSound = null)
+    Func<SoundEffectRequest, EffectPlaybackStart?, Task>? playSound = null,
+    IReadOnlyDictionary<string, EffectEmitterTemplate>? effectEmitters = null)
 {
     private readonly Dictionary<long, ActiveVisualEffect> _visuals = [];
     private readonly Dictionary<long, SoundEffectRequest> _sounds = [];
@@ -91,6 +92,36 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
 
     /// <summary>A request ID of zero stops speech by the supplied actor and tag scope.</summary>
     public event Action<SoundEffectRequest>? SoundEffectStopRequested;
+
+    public event Action<string>? ScreenWaterEffectTriggered;
+
+    public static bool IsWaterScreenEffect(string? tagOrClassName)
+    {
+        if (string.IsNullOrWhiteSpace(tagOrClassName))
+            return false;
+        string name = tagOrClassName.Trim();
+        int dot = name.LastIndexOf('.');
+        if (dot >= 0)
+            name = name[(dot + 1)..];
+        return name.Equals("WaveWash", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("Int_SheetingWater", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("UnderwaterScreenTrigger", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("WaterOnCamera", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool TryGetEmitterTemplate(string? tagOrClassName, out EffectEmitterTemplate? template)
+    {
+        template = null;
+        if (effectEmitters is null || string.IsNullOrWhiteSpace(tagOrClassName))
+            return false;
+        string key = tagOrClassName.Trim();
+        if (effectEmitters.TryGetValue(key, out template))
+            return true;
+        if (!key.Contains('.'))
+            return effectEmitters.TryGetValue("FXClass." + key, out template);
+        int dot = key.LastIndexOf('.');
+        return dot >= 0 && effectEmitters.TryGetValue(key[(dot + 1)..], out template);
+    }
 
     public bool HasEffectStarted(WorldActionRequest request) =>
         _effectStarts.TryGetValue(request, out var start) && start.TryStart();
@@ -140,8 +171,12 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         if (visuals.Count == 0)
         {
             var kind = EffectsCatalogReader.ClassifyVisualEffect(tag);
-            if (kind != VisualEffectKind.Generic)
+            if (TryGetEmitterTemplate(tag, out var emitterTemplate) && emitterTemplate is not null)
+                visuals = [new(tag, tag, emitterTemplate.ClassName, kind, null, AttachToSource: false)];
+            else if (kind != VisualEffectKind.Generic)
                 visuals = [new(tag, "", null, kind, null, AttachToSource: false)];
+            else if (IsWaterScreenEffect(tag))
+                visuals = [new(tag, tag, tag, VisualEffectKind.WaterSplash, null, AttachToSource: false)];
         }
 
         bool hasCameraEffect = mods.Any(HasCameraFeedback);
@@ -181,6 +216,19 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             _effectStarts.AddOrUpdate(request, start);
             _pendingStarts.Add(request);
         }
+
+        string? waterScreenName = IsWaterScreenEffect(tag) ? tag : null;
+        if (waterScreenName is null)
+        {
+            foreach (var v in visuals)
+            {
+                if (IsWaterScreenEffect(v.EffectClassName)) { waterScreenName = v.EffectClassName; break; }
+                if (IsWaterScreenEffect(v.SpecName)) { waterScreenName = v.SpecName; break; }
+            }
+        }
+        if (waterScreenName is not null)
+            ScreenWaterEffectTriggered?.Invoke(waterScreenName);
+
         return true;
     }
 

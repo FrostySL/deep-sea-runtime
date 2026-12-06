@@ -35,6 +35,7 @@ public sealed record ResolvedMaterial(
     public int RimTextureRef { get; init; }
     public float RimBrightness { get; init; }
     public float DistortionStrength { get; init; }
+    public string? SurfaceType { get; init; }
 }
 
 /// <summary>Resolves BioShock UE 2.5 shader/material graphs into PBR-friendly material descriptors.</summary>
@@ -93,7 +94,10 @@ public static class MaterialReader
                     materialRef, fullName, cls, MaterialShaderKind.Standard, mode, false,
                     materialRef, 0, 0, 0, 0, 0, 0, 0, 0, 0, alpha || masked ? materialRef : 0, 0,
                     new UnrealColor(255, 255, 255, 255), new UnrealColor(0, 0, 0, 255),
-                    0f, 0f, 16f, 1f, w, h);
+                    0f, 0f, 16f, 1f, w, h)
+                {
+                    SurfaceType = ResolveSurfaceType(pkg, props)
+                };
             }
 
             if (cls.Equals("MaterialSwitch", StringComparison.OrdinalIgnoreCase))
@@ -104,7 +108,12 @@ public static class MaterialReader
                 if (target > 0)
                 {
                     var inner = Resolve(pkg, target, cache, textureSizes, visiting);
-                    return cache[materialRef] = inner with { ExportRef = materialRef, FullName = fullName };
+                    return cache[materialRef] = inner with
+                    {
+                        ExportRef = materialRef,
+                        FullName = fullName,
+                        SurfaceType = ResolveSurfaceType(pkg, props) ?? inner.SurfaceType
+                    };
                 }
             }
 
@@ -116,7 +125,12 @@ public static class MaterialReader
                 if (target > 0)
                 {
                     var inner = Resolve(pkg, target, cache, textureSizes, visiting);
-                    return cache[materialRef] = inner with { ExportRef = materialRef, FullName = fullName };
+                    return cache[materialRef] = inner with
+                    {
+                        ExportRef = materialRef,
+                        FullName = fullName,
+                        SurfaceType = ResolveSurfaceType(pkg, props) ?? inner.SurfaceType
+                    };
                 }
             }
 
@@ -306,6 +320,8 @@ public static class MaterialReader
                 _ => 0f
             };
             var (sw, sh) = albedoTex > 0 && textureSizes.TryGetValue(albedoTex, out var dim) ? dim : (256, 256);
+            string? surfaceType = ResolveSurfaceType(pkg, props)
+                ?? (albedoTex > 0 && cache.TryGetValue(albedoTex, out var albedoMat) ? albedoMat.SurfaceType : null);
 
             return cache[materialRef] = new ResolvedMaterial(
                 materialRef, fullName, cls, shaderKind, blendMode, twoSided,
@@ -316,7 +332,8 @@ public static class MaterialReader
                 HasFacingColorEmission = maskedColorEmission,
                 RimTextureRef = rimTex,
                 RimBrightness = rimBrightness,
-                DistortionStrength = distortionStrength
+                DistortionStrength = distortionStrength,
+                SurfaceType = surfaceType
             };
         }
         catch
@@ -334,4 +351,94 @@ public static class MaterialReader
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             new UnrealColor(150, 158, 166, 255), new UnrealColor(0, 0, 0, 255),
             0f, 0.1f, 16f, 1f, 256, 256);
+
+    private static string? ResolveSurfaceType(UnrealPackage pkg, PropertyBag props)
+    {
+        foreach (string key in new[] { "SurfaceType", "FootstepMaterial", "MaterialVisualType", "MaterialType" })
+        {
+            if (!props.TryGet(key, out var prop))
+                continue;
+
+            if (prop.Value is string str)
+            {
+                string trimmed = str.Trim();
+                if (trimmed.Length > 0 &&
+                    !trimmed.Equals("None", StringComparison.OrdinalIgnoreCase) &&
+                    !trimmed.Equals("MVT_Default", StringComparison.OrdinalIgnoreCase) &&
+                    !trimmed.Equals("EST_Default", StringComparison.OrdinalIgnoreCase))
+                {
+                    return trimmed.StartsWith("MVT_", StringComparison.OrdinalIgnoreCase) ? trimmed[4..] : trimmed;
+                }
+            }
+            else if (prop.Kind == PropertyKind.Object && prop.Value is int objRef && objRef != 0)
+            {
+                string name = pkg.GetObjectName(objRef);
+                if (!string.IsNullOrWhiteSpace(name) && !name.Equals("None", StringComparison.OrdinalIgnoreCase))
+                    return name;
+            }
+            else if (prop.Value is byte or int)
+            {
+                int val = prop.Value is byte b ? b : (int)prop.Value;
+                if (key.Equals("MaterialVisualType", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? mapped = MapMaterialVisualType(val);
+                    if (mapped is not null) return mapped;
+                }
+                else if (key.Equals("SurfaceType", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? mapped = MapLegacySurfaceType(val);
+                    if (mapped is not null) return mapped;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string? MapMaterialVisualType(int index) => index switch
+    {
+        1 => "Concrete",
+        2 => "Stone",
+        3 => "ThinGlass",
+        4 => "ThickGlass",
+        5 => "ThinCloth",
+        6 => "ThickCloth",
+        7 => "ThinMetal",
+        8 => "ThickMetal",
+        9 => "Wood",
+        10 => "Plastic",
+        11 => "Cardboard",
+        12 => "Plaster",
+        13 => "Water",
+        14 => "Flesh",
+        15 => "Carpet",
+        16 => "Dirt",
+        17 => "WaterPipe",
+        18 => "Plant",
+        19 => "FleshAlternate",
+        20 => "OpaqueGlass",
+        21 => "ElectricalGlass",
+        22 => "ElectricalMetal",
+        23 => "ExteriorGlass",
+        24 => "Mud",
+        25 => "BreakableGlass",
+        26 => "Paper",
+        27 => "Trash",
+        _ => null
+    };
+
+    private static string? MapLegacySurfaceType(int index) => index switch
+    {
+        1 => "Rock",
+        2 => "Dirt",
+        3 => "Metal",
+        4 => "Wood",
+        5 => "Plant",
+        6 => "Flesh",
+        7 => "Ice",
+        8 => "Snow",
+        9 => "Water",
+        10 => "Glass",
+        11 => "Carpet",
+        _ => null
+    };
 }

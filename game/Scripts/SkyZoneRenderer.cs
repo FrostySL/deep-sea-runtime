@@ -33,6 +33,40 @@ public sealed partial class SkyZoneRenderer : Node3D
         }
         """;
 
+    private const string SkyCloudPatchShaderCode = """
+        shader_type spatial;
+        render_mode unshaded, cull_disabled, blend_mix, depth_draw_never;
+
+        uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+        uniform vec4 tint_color : source_color = vec4(1.0);
+        uniform float alpha_scale = 0.52;
+        uniform float pan_speed_u = 0.014;
+
+        void fragment() {
+            vec2 sample_uv = vec2(UV.x + TIME * pan_speed_u, UV.y);
+            vec4 tex = texture(albedo_tex, sample_uv);
+            float edge_fade = smoothstep(0.0, 0.24, UV.x) * smoothstep(1.0, 0.76, UV.x)
+                            * smoothstep(0.0, 0.14, UV.y) * smoothstep(1.0, 0.86, UV.y);
+            ALBEDO = tex.rgb * tint_color.rgb;
+            ALPHA = clamp(tex.a * alpha_scale * edge_fade, 0.0, 1.0);
+        }
+        """;
+
+    private const string SkyDomeOpaqueShaderCode = """
+        shader_type spatial;
+        render_mode unshaded, cull_disabled;
+
+        uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+        uniform bool has_tex = false;
+        uniform vec4 tint_color : source_color = vec4(1.0);
+        uniform vec3 night_floor = vec3(0.0);
+
+        void fragment() {
+            vec3 tex = has_tex ? texture(albedo_tex, UV).rgb : vec3(1.0);
+            ALBEDO = max(tex * tint_color.rgb, night_floor);
+        }
+        """;
+
     private SubViewport? _subViewport;
     private Camera3D? _skyCamera;
     private Vector3 _skyOrigin;
@@ -113,7 +147,7 @@ public sealed partial class SkyZoneRenderer : Node3D
             Position = _skyOrigin,
             Fov = 62f,
             Near = 0.05f,
-            Far = 250f,
+            Far = 2000f,
             Current = true
         };
         viewport.AddChild(skyCam);
@@ -136,6 +170,7 @@ public sealed partial class SkyZoneRenderer : Node3D
             };
             if (level.StaticMeshes.TryGetValue(inst.StaticMeshRef, out var smData))
             {
+                bool isPartialPatch = IsPartialSkyPatch(smData);
                 int surf = 0;
                 foreach (var sec in smData.Sections)
                 {
@@ -144,7 +179,8 @@ public sealed partial class SkyZoneRenderer : Node3D
                         GodotMaterialFactory.IsHiddenEditorMaterial(rm))
                         continue;
                     if (surf >= mesh.GetSurfaceCount()) break;
-                    mi.SetSurfaceOverrideMaterial(surf, BuildUnshadedSkyMaterial(matRef, level, matFactory));
+                    mi.SetSurfaceOverrideMaterial(surf,
+                        BuildSkyMaterial(matRef, level, skyZone, isPartialPatch, matFactory));
                     surf++;
                 }
             }
@@ -216,6 +252,21 @@ public sealed partial class SkyZoneRenderer : Node3D
             SyncToCamera(mainCam);
     }
 
+    private static bool IsPartialSkyPatch(StaticMeshData mesh)
+    {
+        if (mesh.Positions.Length == 0) return false;
+        float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+        float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+        foreach (var p in mesh.Positions)
+        {
+            if (p.X < minX) minX = p.X;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Z < minZ) minZ = p.Z;
+            if (p.Z > maxZ) maxZ = p.Z;
+        }
+        return minX > -0.15f || maxX < 0.15f || minZ > -0.15f || maxZ < 0.15f;
+    }
+
     private static ShaderMaterial CreatePortalMaterial(string code, ViewportTexture skyTex)
     {
         var shader = new Shader { Code = code };
@@ -224,7 +275,12 @@ public sealed partial class SkyZoneRenderer : Node3D
         return mat;
     }
 
-    private static Material BuildUnshadedSkyMaterial(int materialRef, BsmLevelData level, GodotMaterialFactory matFactory)
+    private static Material BuildSkyMaterial(
+        int materialRef,
+        BsmLevelData level,
+        SkyZoneInfoData skyZone,
+        bool isPartialPatch,
+        GodotMaterialFactory matFactory)
     {
         if (!level.Materials.TryGetValue(materialRef, out var rm))
         {
@@ -239,6 +295,46 @@ public sealed partial class SkyZoneRenderer : Node3D
         var tex = matFactory.GetTexture(rm.AlbedoTextureRef, level)
                   ?? matFactory.GetTexture(rm.EmissionTextureRef, level);
 
+        if (isPartialPatch && rm.BlendMode is MaterialBlendMode.Transparent or MaterialBlendMode.Translucent && tex is not null)
+        {
+            var shader = new Shader { Code = SkyCloudPatchShaderCode };
+            var cloudMat = new ShaderMaterial { Shader = shader };
+            cloudMat.SetShaderParameter("albedo_tex", tex);
+            // Softly tint clouds toward the sky zone's ambient/moon tone and feather UV borders to zero.
+            var tint = new Color(
+                Math.Clamp(rm.DiffuseColor.Rf * 0.72f + skyZone.FogColor.Rf * 0.45f, 0.20f, 1.0f),
+                Math.Clamp(rm.DiffuseColor.Gf * 0.76f + skyZone.FogColor.Gf * 0.45f, 0.24f, 1.0f),
+                Math.Clamp(rm.DiffuseColor.Bf * 0.88f + skyZone.FogColor.Bf * 0.45f, 0.30f, 1.0f),
+                1f);
+            cloudMat.SetShaderParameter("tint_color", tint);
+            cloudMat.SetShaderParameter("alpha_scale", 0.52f);
+            cloudMat.SetShaderParameter("pan_speed_u", 0.014f);
+            return cloudMat;
+        }
+
+        if (rm.BlendMode == MaterialBlendMode.Opaque)
+        {
+            bool nightExteriorSky = skyZone.FogEndMeters >= 100f;
+            var domeShader = new Shader { Code = SkyDomeOpaqueShaderCode };
+            var domeMat = new ShaderMaterial { Shader = domeShader };
+            domeMat.SetShaderParameter("has_tex", tex is not null);
+            if (tex is not null)
+                domeMat.SetShaderParameter("albedo_tex", tex);
+
+            var tint = nightExteriorSky
+                ? new Color(
+                    Math.Clamp(rm.DiffuseColor.Rf * (0.85f + rm.EmissiveColor.Rf * 0.35f), 0.5f, 1.35f),
+                    Math.Clamp(rm.DiffuseColor.Gf * (0.85f + rm.EmissiveColor.Gf * 0.35f), 0.5f, 1.35f),
+                    Math.Clamp(rm.DiffuseColor.Bf * (0.90f + rm.EmissiveColor.Bf * 0.40f), 0.5f, 1.45f),
+                    1f)
+                : new Color(rm.DiffuseColor.Rf, rm.DiffuseColor.Gf, rm.DiffuseColor.Bf, 1f);
+            domeMat.SetShaderParameter("tint_color", tint);
+            domeMat.SetShaderParameter("night_floor", nightExteriorSky
+                ? new Vector3(0.012f, 0.019f, 0.036f)
+                : Vector3.Zero);
+            return domeMat;
+        }
+
         var mat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -252,6 +348,7 @@ public sealed partial class SkyZoneRenderer : Node3D
         switch (rm.BlendMode)
         {
             case MaterialBlendMode.Transparent:
+            case MaterialBlendMode.Translucent:
                 mat.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
                 break;
             case MaterialBlendMode.Cutout:

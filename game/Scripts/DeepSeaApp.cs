@@ -82,6 +82,7 @@ public partial class DeepSeaApp : Node3D
     private Label _toastLabel = null!;
     private Label _trainingLabel = null!;
     private BinkVideoOverlay? _binkOverlay;
+    private WaterPostFxOverlay? _waterPostFx;
     private string? _pendingLevelChange;
     private float _shockDamageAccum;
     private float _damageFlashTimer;
@@ -91,6 +92,8 @@ public partial class DeepSeaApp : Node3D
     {
         GetTree().Root.CloseRequested -= OnWindowCloseRequested;
         _binkOverlay?.StopAndCleanup();
+        _waterPostFx?.Reset();
+        _worldRuntime?.EffectsRenderer.Clear();
         _playtestAdapter?.Detach();
         _playtestAdapter = null;
         _rigLoader?.ClearCaches();
@@ -186,7 +189,11 @@ public partial class DeepSeaApp : Node3D
         _audio.Initialize(_originalRoot);
 
         _player = new PlayerController { Name = "Player" };
-        _player.FootstepTriggered += () => _audio.PlaySfx("step");
+        _player.FootstepTriggered += () =>
+        {
+            string? surface = _player.LastFloorColliderId is ulong id ? _builtLevel?.GetColliderSurfaceType(id) : null;
+            _audio.PlaySurfaceFootstep(surface, _player.IsInWater || _player.IsSwimming);
+        };
         _player.MoverBumped += rid => _worldRuntime?.TryBumpMover(rid);
         AddChild(_player);
         _player.ViewModel.HandSequenceCompleted += seq => _worldRuntime?.CutsceneDirector.CompleteSequence(seq);
@@ -294,9 +301,11 @@ public partial class DeepSeaApp : Node3D
         _pendingLevelChange = null;
         _shockDamageAccum = 0f;
         _binkOverlay?.StopAndCleanup();
+        _waterPostFx?.Reset();
         _player.ResetCutscenePhysics();
         if (_builtLevel is not null)
         {
+            _worldRuntime?.EffectsRenderer.Clear();
             _builtLevel.Root.QueueFree();
             _builtLevel = null;
             _currentLevelData = null;
@@ -338,6 +347,7 @@ public partial class DeepSeaApp : Node3D
                 _worldRuntime.CutsceneDirector.CompleteMovie(path);
         };
         _worldRuntime.CutsceneDirector.MovieCancelled += _ => _binkOverlay?.StopAndCleanup();
+        _worldRuntime.ScreenWaterEffectTriggered += _ => _waterPostFx?.TriggerWaveDip(0.75f);
         _worldRuntime.VolumeDirector.BlockingVolumeCollisionChanged += (actorRef, enabled) =>
             _builtLevel?.SetBlockingVolumeDisabled(actorRef, !enabled);
         foreach (int actorRef in _builtLevel.BlockingVolumeShapes.Keys)
@@ -549,11 +559,20 @@ public partial class DeepSeaApp : Node3D
                         _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
                         _player.Noclip ? null : _player.CollisionCenter);
                     _binkOverlay?.Advance(dtStep, syncFastForward: true);
+                    _builtLevel.AdvanceRotatingLights(dtStep);
                     if (!_player.Noclip)
                     {
                         bool inWater = _worldRuntime.TryQueryWaterAt(_player.GlobalPosition, out float waterY);
                         _player.UpdateWaterImmersion(inWater, waterY, dtStep);
+                        if (_player.ConsumeWaterBreachDip())
+                        {
+                            _waterPostFx?.TriggerWaveDip(0.75f);
+                            _waterPostFx?.TriggerSplash(1f);
+                        }
+                        if (_player.CurrentWetness > 0f && _waterPostFx is not null)
+                            _waterPostFx.SetWetness(MathF.Max(_waterPostFx.Wetness, _player.CurrentWetness));
                     }
+                    _waterPostFx?.Advance(dtStep);
                     _player.AdvanceCameraEffects(dtStep);
                     FlushDueInjectedEvents();
                     _worldRuntime.AdvanceActiveAnimations(dtStep);
@@ -800,6 +819,10 @@ public partial class DeepSeaApp : Node3D
         _bugReportPopup = new BugReportPopup { Name = "BugReportPopup" };
         _bugReportPopup.CloseRequested += CloseBugReportPopup;
         AddChild(_bugReportPopup);
+
+        _waterPostFx = new WaterPostFxOverlay { Name = "WaterPostFxOverlay" };
+        AddChild(_waterPostFx);
+        _waterPostFx.SetProcess(false);
 
         _binkOverlay = new BinkVideoOverlay { Name = "BinkVideoOverlay" };
         _binkOverlay.MovieCompleted += path => _worldRuntime?.CutsceneDirector.CompleteMovie(path);
@@ -1345,6 +1368,7 @@ public partial class DeepSeaApp : Node3D
 
             if (_builtLevel?.SkyZone is { } skyZone)
                 skyZone.SyncToCamera(_player.Camera);
+            _builtLevel?.AdvanceRotatingLights(dt);
 
             if (_lightingMode != 2 &&
                 _builtLevel?.Environment.Environment is { } env &&
@@ -1374,6 +1398,13 @@ public partial class DeepSeaApp : Node3D
             {
                 bool inWater = _worldRuntime.TryQueryWaterAt(_player.GlobalPosition, out float waterY);
                 _player.UpdateWaterImmersion(inWater, waterY, dt);
+                if (_player.ConsumeWaterBreachDip())
+                {
+                    _waterPostFx?.TriggerWaveDip(0.75f);
+                    _waterPostFx?.TriggerSplash(1f);
+                }
+                if (_player.CurrentWetness > 0f && _waterPostFx is not null)
+                    _waterPostFx.SetWetness(MathF.Max(_waterPostFx.Wetness, _player.CurrentWetness));
 
                 float dps = _worldRuntime.QueryDamagePerSecondAt(_player.GlobalPosition);
                 if (dps > 0f)
@@ -1396,6 +1427,7 @@ public partial class DeepSeaApp : Node3D
                 _player.UpdateWaterImmersion(false, 0f, dt);
                 _shockDamageAccum = 0f;
             }
+            _waterPostFx?.Advance(dt);
 
             if (_pendingLevelChange is { } pendingMap && !_worldRuntime.CutsceneDirector.IsFadeActive)
             {

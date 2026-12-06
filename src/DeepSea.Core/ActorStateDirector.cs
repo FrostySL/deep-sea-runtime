@@ -231,6 +231,24 @@ public sealed class ActorStateDirector(UnrealPackage? scriptPackage = null)
         return false;
     }
 
+    public bool IsActorHidden(int actorRef, bool defaultHidden) =>
+        IsActorHidden(actorRef, null, defaultHidden);
+
+    public bool IsActorHidden(int actorRef, string? label = null, bool defaultHidden = false)
+    {
+        if (_byRef.TryGetValue(actorRef, out var state))
+        {
+            if (state.IsDestroyed) return true;
+            if (state.IsHidden is bool hidden) return hidden;
+        }
+        if (!string.IsNullOrWhiteSpace(label) && _byLabel.TryGetValue(label, out var byLabel))
+        {
+            if (byLabel.IsDestroyed) return true;
+            if (byLabel.IsHidden is bool hidden) return hidden;
+        }
+        return defaultHidden;
+    }
+
     public ActorStateSnapshot CaptureSnapshot() => new(_byRef.Values.Concat(_byLabel.Values).ToArray());
 
     /// <summary>Replaces the saved actor deltas without dispatching script events.</summary>

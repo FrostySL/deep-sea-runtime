@@ -230,6 +230,7 @@ internal static class Program
         Wave6PackageMetadataTests.RunUnit(Check);
         Wave7BugReportTests.RunUnit(Check);
         Wave10FoundationTests.RunUnit(Check);
+        Wave11EmitterAndWaterTests.RunUnit(Check);
         CheckWave6SaveRoundtrip(Check);
         if (data is not null)
         {
@@ -254,6 +255,7 @@ internal static class Program
             Wave6ProgressionTimelineTests.RunGameData(data.OriginalRoot, Check);
             Wave6PackageMetadataTests.RunGameData(data.OriginalRoot, Check);
             Wave10FoundationTests.RunGameData(data.OriginalRoot, Check);
+            Wave11EmitterAndWaterTests.RunGameData(data.OriginalRoot, Check);
         }
 
         Console.WriteLine($"Result: {passed} passed, {failed} failed.");

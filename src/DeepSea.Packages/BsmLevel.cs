@@ -89,6 +89,9 @@ public sealed record LevelLight(
     public byte LightPeriod { get; init; } = 32;
     public byte LightPhase { get; init; }
     public int ProjectionTextureRef { get; init; }
+    public string? AttachTag { get; init; }
+    public Vector3? RotationRateDegreesPerSec { get; init; }
+    public bool IsHeroBeacon { get; init; }
 }
 
 public sealed record LevelAtmosphere(
@@ -145,6 +148,9 @@ public sealed record LevelDoor(
     public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? OpenAnimationName { get; init; }
     public string? CloseAnimationName { get; init; }
+    public bool CanBeUsed { get; init; } = true;
+    public string? OpenSoundSchema { get; init; }
+    public string? CloseSoundSchema { get; init; }
 }
 
 public enum InteractableKind
@@ -303,6 +309,9 @@ public sealed record BsmLevelData(
     public IReadOnlyList<LevelVolume> Volumes { get; init; } = [];
     public IReadOnlyList<ZoneAtmosphereProfile> Zones { get; init; } = [];
     public SkyZoneInfoData? SkyZone { get; init; }
+    public IReadOnlyList<PlacedEmitterActor> PlacedEmitters { get; init; } = [];
+    public IReadOnlyDictionary<string, EffectEmitterTemplate> EffectEmitters { get; init; } =
+        new Dictionary<string, EffectEmitterTemplate>(StringComparer.OrdinalIgnoreCase);
 
     public LevelPlayerStart? SelectPrimaryPlayerStart() =>
         PlayerStarts.Find(start => start.Enabled && !start.IsBacktrack) ??
@@ -858,7 +867,7 @@ public static class BsmLevelLoader
             if (cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
                 cls.EndsWith("Light", StringComparison.OrdinalIgnoreCase))
             {
-                var light = TryBuildLight(exp, props);
+                var light = TryBuildLight(exp, sceneProps);
                 if (light is not null && actorInfo?.EffectiveProperties is { } metadata &&
                     metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
                     defaults.ResolveExport(new(owner, metadata.Properties.GetObjectRef("ShadowProjectionMask")), pkg) is { } mask)
@@ -1006,6 +1015,8 @@ public static class BsmLevelLoader
             if (info.SkeletalMesh is { } skRef && skRef.Package == pkg)
                 LoadSkeletalMesh(skRef);
         }
+
+        var doorSoundSchemas = ReadDoorSoundSchemas(pkg);
 
         for (int i = 0; i < doors.Count; i++)
         {
@@ -1173,6 +1184,11 @@ public static class BsmLevelLoader
             return (256, 256);
         });
 
+        var placedEmitters = EmitterReader.ReadPlacedEmitters(
+            pkg, actorSet, defaults, ResolveEmitterMaterialTexture, LoadStaticMesh);
+        var effectEmitters = EmitterReader.ReadEffectEmitters(
+            pkg, defaults, ResolveEmitterMaterialTexture, LoadStaticMesh);
+
         // 4) Decode all unique referenced textures directly into DXT/RGBA (Remastered HiRes overlay -> Original Bulk -> Inline)
         var textures = new Dictionary<int, DecodedTexture>();
         int remCount = 0, origBulkCount = 0, inlineCount = 0;
@@ -1180,7 +1196,10 @@ public static class BsmLevelLoader
         if (decodeTextures)
         {
             var projectorRefs = lights.Select(light => light.ProjectionTextureRef).Where(id => id > 0).ToArray();
+            var emitterTexRefs = placedEmitters.SelectMany(emitter => emitter.SubEmitters).Select(sub => sub.TextureRef)
+                .Concat(effectEmitters.Values.SelectMany(template => template.SubEmitters).Select(sub => sub.TextureRef));
             var texRefs = projectorRefs.Concat(materials.Values.SelectMany(MaterialTextureRefs))
+                .Concat(emitterTexRefs)
                 .Where(id => id > 0).ToHashSet();
 
             var rejectedRemasteredRefs = new HashSet<int>();
@@ -1262,12 +1281,26 @@ public static class BsmLevelLoader
             Atmosphere = atmosphere,
             Volumes = volumes,
             Zones = zones,
-            SkyZone = skyZone
+            SkyZone = skyZone,
+            PlacedEmitters = placedEmitters,
+            EffectEmitters = effectEmitters
         };
 
         LevelDoor WithDoorMetadata(LevelDoor door, ActorPlacementMetadata info)
         {
             var metadata = info.EffectiveProperties;
+            var fullDoorProps = ResolveActorFullProperties(pkg, info.Actor, metadata.Properties);
+            bool isShockDoor = defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "ShockDoor");
+            bool hasUsedReactions = fullDoorProps.Contains("UsedReactions");
+            bool showHudElements = !fullDoorProps.TryGet("bShowHudElements", out var hudProp) ||
+                                   hudProp.Value is not bool bHud || bHud;
+            bool canBeUsed = fullDoorProps.GetBool("bCanBeUsed", true) &&
+                             !fullDoorProps.GetBool("bOnlyOpenWithScript", false) &&
+                             !fullDoorProps.GetBool("bDisabled", false) &&
+                             (isShockDoor || hasUsedReactions || showHudElements);
+
+            var (openSchema, closeSchema) = ResolveDoorSoundSchemas(pkg, info.Actor.ClassIndex, doorSoundSchemas, fullDoorProps);
+
             return door with
             {
                 InitiallyLocked = info.IsLocked,
@@ -1283,7 +1316,10 @@ public static class BsmLevelLoader
                 IsShockable = info.IsShockable,
                 Attachments = LoadAttachments(metadata),
                 OpenAnimationName = ReadCleanName(metadata.Properties, "OpenAnimationName"),
-                CloseAnimationName = ReadCleanName(metadata.Properties, "CloseAnimationName")
+                CloseAnimationName = ReadCleanName(metadata.Properties, "CloseAnimationName"),
+                CanBeUsed = canBeUsed,
+                OpenSoundSchema = openSchema,
+                CloseSoundSchema = closeSchema
             };
         }
 
@@ -1582,6 +1618,67 @@ public static class BsmLevelLoader
             if (!handEffectMaterials.ContainsKey(material) &&
                 LoadMeshMaterial(material.Package, material.Index) is int id && id != 0)
                 handEffectMaterials.Add(material, id);
+        }
+
+        int ResolveEmitterMaterialTexture(UnrealPackage owner, int matRef)
+        {
+            int resolvedId = LoadMeshMaterial(owner, matRef);
+            if (resolvedId > 0 && materials.TryGetValue(resolvedId, out var mat))
+            {
+                if (mat.AlbedoTextureRef > 0) return mat.AlbedoTextureRef;
+                if (mat.EmissionTextureRef > 0) return mat.EmissionTextureRef;
+                if (mat.OpacityTextureRef > 0) return mat.OpacityTextureRef;
+            }
+            return 0;
+        }
+
+        PropertyBag ResolveActorFullProperties(UnrealPackage ownerPkg, ExportEntry actorExp, PropertyBag instanceBag)
+        {
+            var merged = new PropertyBag();
+            var chain = new List<PropertyBag>();
+            var visited = new HashSet<PackageObjectReference>();
+            var cur = new PackageObjectReference(ownerPkg, actorExp.ClassIndex);
+            while (cur.Index != 0)
+            {
+                cur = defaults.ResolveExport(cur) ?? cur;
+                if (!visited.Add(cur)) break;
+                if (cur.Package.GetExport(cur.Index) is not { ClassIndex: 0 } clsExp) break;
+                if (ClassDefaultsReader.ReadDefaults(cur.Package, clsExp) is { } d) chain.Add(d);
+                cur = new PackageObjectReference(cur.Package, clsExp.SuperIndex);
+            }
+            for (int c = chain.Count - 1; c >= 0; c--)
+                foreach (var p in chain[c].All)
+                    merged.Add(p);
+            foreach (var p in instanceBag.All)
+                merged.Add(p);
+            return merged;
+        }
+
+        (string? Open, string? Close) ResolveDoorSoundSchemas(
+            UnrealPackage ownerPkg,
+            int classIndex,
+            Dictionary<string, (string? Open, string? Close)> mapDoorSchemas,
+            PropertyBag doorProps)
+        {
+            string? openSchema = ReadCleanName(doorProps, "OpenSoundSchema") ?? ReadCleanName(doorProps, "OpenSound");
+            string? closeSchema = ReadCleanName(doorProps, "CloseSoundSchema") ?? ReadCleanName(doorProps, "CloseSound");
+
+            var visited = new HashSet<PackageObjectReference>();
+            var cur = new PackageObjectReference(ownerPkg, classIndex);
+            while (cur.Index != 0 && (openSchema is null || closeSchema is null))
+            {
+                cur = defaults.ResolveExport(cur) ?? cur;
+                if (!visited.Add(cur)) break;
+                if (cur.Package.GetExport(cur.Index) is not { ClassIndex: 0 } clsExp) break;
+                if (mapDoorSchemas.TryGetValue(clsExp.Name, out var entry))
+                {
+                    openSchema ??= entry.Open;
+                    closeSchema ??= entry.Close;
+                }
+                cur = new PackageObjectReference(cur.Package, clsExp.SuperIndex);
+            }
+
+            return (openSchema, closeSchema);
         }
 
         int LoadMeshMaterial(UnrealPackage owner, int index)
@@ -1896,7 +1993,20 @@ public static class BsmLevelLoader
 
         var (_, bx, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, rot, 1f, Vector3.One, Vector3.Zero);
         var dir = bx.LengthSquared() > 1e-6f ? Vector3.Normalize(bx) : -Vector3.UnitZ;
-        float rangeMeters = Math.Clamp(radiusUu * UnrealCoords.UnitToMeters, 0.5f, 45f);
+        var attachTag = ReadCleanName(props, "AttachTag");
+        Vector3? rotationRateDeg = null;
+        if (props.GetRotator("RotationRate") is { } rr && (rr.Pitch != 0 || rr.Yaw != 0 || rr.Roll != 0))
+        {
+            const float toDeg = 360f / 65536f;
+            rotationRateDeg = new Vector3(rr.Roll * toDeg, -rr.Yaw * toDeg, rr.Pitch * toDeg);
+        }
+
+        bool isHeroBeacon = radiusUu >= 4500f ||
+                            (kind == LevelLightKind.Spot && radiusUu >= 3000f) ||
+                            rotationRateDeg is not null ||
+                            props.GetBool("bDirectionalCorona", false);
+
+        float rangeMeters = Math.Clamp(radiusUu * UnrealCoords.UnitToMeters, 0.5f, isHeroBeacon ? 500f : 45f);
         float coneDeg = Math.Clamp(coneByte / 255f * 90f, 10f, 80f);
 
         return new LevelLight(
@@ -1905,8 +2015,77 @@ public static class BsmLevelLoader
         {
             LightType = (byte)Math.Clamp(lightType, 0, 255),
             LightPeriod = period,
-            LightPhase = phase
+            LightPhase = phase,
+            AttachTag = attachTag,
+            RotationRateDegreesPerSec = rotationRateDeg,
+            IsHeroBeacon = isHeroBeacon
         };
+    }
+
+    private static Dictionary<string, (string? Open, string? Close)> ReadDoorSoundSchemas(UnrealPackage pkg)
+    {
+        var map = new Dictionary<string, (string? Open, string? Close)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var exp in pkg.Exports)
+        {
+            if (!pkg.GetClassName(exp).Equals("EventResponse_SoundEffectsSubsystem", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            PropertyBag props;
+            try { props = PropertyReader.ReadObjectProperties(pkg, exp, out _); }
+            catch (InvalidDataException) { continue; }
+
+            string? sourceClass = ReadCleanName(props, "SourceClassName");
+            if (sourceClass is null)
+            {
+                int srcRef = props.GetObjectRef("SourceClass", 0);
+                if (srcRef != 0)
+                {
+                    string objName = pkg.GetObjectName(srcRef);
+                    if (!string.IsNullOrWhiteSpace(objName) && !objName.Equals("None", StringComparison.OrdinalIgnoreCase))
+                        sourceClass = objName;
+                }
+            }
+            if (sourceClass is null) continue;
+
+            string? ev = ReadCleanName(props, "Event") ?? ReadCleanName(props, "Tag");
+            if (ev is null) continue;
+
+            bool isOpen = ev.Equals("DoorOpened", StringComparison.OrdinalIgnoreCase) ||
+                          ev.Equals("AccGateOpen", StringComparison.OrdinalIgnoreCase) ||
+                          ev.Equals("LoadRoomDoorOpen", StringComparison.OrdinalIgnoreCase) ||
+                          ev.Equals("SmallDoorOpened", StringComparison.OrdinalIgnoreCase);
+            bool isClose = ev.Equals("DoorClosed", StringComparison.OrdinalIgnoreCase) ||
+                           ev.Equals("AccGateClose", StringComparison.OrdinalIgnoreCase) ||
+                           ev.Equals("SmallDoorClosed", StringComparison.OrdinalIgnoreCase);
+            if (!isOpen && !isClose) continue;
+
+            if (!props.TryGet("Specification", out var specArr) || specArr.Kind != PropertyKind.Array)
+                continue;
+
+            string? schema = null;
+            try
+            {
+                var reader = new UnrealReader(specArr.RawBytes);
+                int count = reader.ReadCompactIndex();
+                if (count > 0 && count <= 64 && count <= reader.Remaining / 5)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        var item = PropertyReader.ReadTaggedProperties(pkg, ref reader);
+                        string? specType = ReadCleanName(item, "SpecificationType");
+                        if (specType is not null && schema is null)
+                            schema = specType;
+                    }
+                }
+            }
+            catch (InvalidDataException) { continue; }
+
+            if (schema is null) continue;
+            map.TryGetValue(sourceClass, out var existing);
+            map[sourceClass] = (isOpen ? (existing.Open ?? schema) : existing.Open,
+                                isClose ? (existing.Close ?? schema) : existing.Close);
+        }
+        return map;
     }
 
     /// <summary>Counts action, reaction and message classes across the discovered campaign maps.</summary>

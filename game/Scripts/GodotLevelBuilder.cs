@@ -14,6 +14,8 @@ public static class GodotLevelBuilder
 
     public sealed record LevelLandmark(string Label, Vector3 Position, float Yaw);
 
+    public sealed record RotatingLightNode(Light3D Light, Vector3 RotationRateDegreesPerSec);
+
     public sealed record BuiltLevel(
         Node3D Root,
         WorldEnvironment Environment,
@@ -38,6 +40,33 @@ public static class GodotLevelBuilder
         public IReadOnlyDictionary<int, CollisionShape3D> BlockingVolumeShapes { get; init; } =
             new Dictionary<int, CollisionShape3D>();
         public SkyZoneRenderer? SkyZone { get; init; }
+        public IReadOnlyList<Light3D> HeroBeaconLights { get; init; } = [];
+        public IReadOnlyList<RotatingLightNode> RotatingLights { get; init; } = [];
+        public IReadOnlyList<MeshInstance3D> LightBeamMeshes { get; init; } = [];
+        public IReadOnlyList<FogVolume> CoastalFogVolumes { get; init; } = [];
+        public IReadOnlyDictionary<ulong, string> ColliderSurfaceTypes { get; init; } =
+            new Dictionary<ulong, string>();
+
+        public string? GetColliderSurfaceType(ulong colliderId) =>
+            ColliderSurfaceTypes.TryGetValue(colliderId, out var surfaceType) ? surfaceType : null;
+
+        public void AdvanceRotatingLights(float delta)
+        {
+            if (!float.IsFinite(delta) || delta <= 0f || RotatingLights.Count == 0)
+                return;
+
+            foreach (var entry in RotatingLights)
+            {
+                if (!GodotObject.IsInstanceValid(entry.Light)) continue;
+                var rateRad = new Vector3(
+                    Mathf.DegToRad(entry.RotationRateDegreesPerSec.X * delta),
+                    Mathf.DegToRad(entry.RotationRateDegreesPerSec.Y * delta),
+                    Mathf.DegToRad(entry.RotationRateDegreesPerSec.Z * delta));
+                entry.Light.RotateX(rateRad.X);
+                entry.Light.RotateY(rateRad.Y);
+                entry.Light.RotateZ(rateRad.Z);
+            }
+        }
 
         public bool SetBlockingVolumeDisabled(int exportRef, bool disabled)
         {
@@ -60,6 +89,7 @@ public static class GodotLevelBuilder
         var root = new Node3D { Name = $"Level_{level.MapName}" };
         var matFactory = new GodotMaterialFactory();
         var colliderMetadata = new Dictionary<ulong, RaycastColliderMetadata>();
+        var colliderSurfaceTypes = new Dictionary<ulong, string>();
 
         // 1) WorldEnvironment — Remastered+ Forward+ Vulkan look (deep Rapture chiaroscuro, ZoneInfo fog/ambient, SSAO, SSR, Bloom)
         var worldEnv = new WorldEnvironment { Name = "RemasteredEnvironment", Environment = CreateRemasteredEnvironment(enableSdfgi: false, level.Atmosphere) };
@@ -102,6 +132,17 @@ public static class GodotLevelBuilder
             bspRoot.AddChild(bspBody);
             colliderMetadata.Add(bspBody.GetInstanceId(),
                 new(null, "WorldBSP", null, "BspSolidCollision", 0, IsBspWorld: true));
+
+            string? bspSurfaceType = level.BspSurfaces
+                .Where(s => s.Group == BspGroupKind.Architecture &&
+                            level.Materials.TryGetValue(s.MaterialRef, out var rm) &&
+                            !string.IsNullOrWhiteSpace(rm.SurfaceType))
+                .GroupBy(s => level.Materials[s.MaterialRef].SurfaceType!)
+                .OrderByDescending(g => g.Sum(s => s.Indices.Length))
+                .Select(g => g.Key)
+                .FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(bspSurfaceType))
+                colliderSurfaceTypes[bspBody.GetInstanceId()] = bspSurfaceType;
         }
 
         // 3) The default mesh and its collision are independent of actor skins.
@@ -207,6 +248,7 @@ public static class GodotLevelBuilder
             .Select(item => item.ActorExportRef).ToHashSet();
         var doorRefs = level.Doors.Select(d => d.ActorExportRef).ToHashSet();
         var skyInstances = new List<(PlacedMeshInstance Inst, ArrayMesh Mesh)>();
+        var lightBeamMeshes = new List<MeshInstance3D>();
 
         foreach (var inst in level.Instances)
         {
@@ -253,18 +295,29 @@ public static class GodotLevelBuilder
                     Visible = inst.Visible
                 };
                 bool castsShadow = false;
+                bool hasLightBeam = false;
                 for (int surface = 0; surface < sections.Length; surface++)
                 {
                     var section = sections[surface];
                     int materialRef = inst.EffectiveMaterialRef(section);
                     if (materialRef != section.MaterialRef)
                         mi.SetSurfaceOverrideMaterial(surface, matFactory.GetOrCreate(materialRef, level));
-                    if (!level.Materials.TryGetValue(materialRef, out var material) ||
-                        material.ShaderKind is not (MaterialShaderKind.LightBeam or MaterialShaderKind.Fluid))
+                    if (level.Materials.TryGetValue(materialRef, out var material))
+                    {
+                        if (material.ShaderKind == MaterialShaderKind.LightBeam)
+                            hasLightBeam = true;
+                        if (material.ShaderKind is not (MaterialShaderKind.LightBeam or MaterialShaderKind.Fluid))
+                            castsShadow = true;
+                    }
+                    else
+                    {
                         castsShadow = true;
+                    }
                 }
                 if (!castsShadow)
                     mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                if (hasLightBeam)
+                    lightBeamMeshes.Add(mi);
                 propsRoot.AddChild(mi);
                 RegisterNode(inst.ActorExportRef, mi);
                 if (inst.Visible && sections.Length > 0) meshInstances++;
@@ -276,15 +329,21 @@ public static class GodotLevelBuilder
                 body.AddChild(new CollisionShape3D { Shape = colShape });
                 propsRoot.AddChild(body);
                 RegisterNode(inst.ActorExportRef, body);
-                colliderMetadata.Add(body.GetInstanceId(), new(inst.Label ?? inst.ActorName, inst.ClassName,
+                ulong bodyId = body.GetInstanceId();
+                colliderMetadata.Add(bodyId, new(inst.Label ?? inst.ActorName, inst.ClassName,
                     inst.ActorExportRef, level.StaticMeshes[inst.StaticMeshRef].Name,
                     sections.Length > 0 ? inst.EffectiveMaterialRef(sections[0]) : 0, inst.StaticMeshRef));
+                string? surfaceType = ResolveInstanceSurfaceType(inst, sections, level);
+                if (!string.IsNullOrWhiteSpace(surfaceType))
+                    colliderSurfaceTypes[bodyId] = surfaceType;
             }
         }
 
         // 4b) Instantiate placed world SkeletalMesh actors (ReactiveAnimatedMesh, Turnstiles, SecurityCameras, etc.)
         foreach (var sk in level.PlacedSkeletalInstances)
         {
+            if (sk.ClassName.Contains("DeadBody", StringComparison.OrdinalIgnoreCase))
+                continue;
             if (!sharedSkelMeshes.TryGetValue(sk.SkeletalMeshRef, out var skMesh))
                 continue;
             var basis = new Basis(ToGodot(sk.BasisX), ToGodot(sk.BasisY), ToGodot(sk.BasisZ));
@@ -391,28 +450,67 @@ public static class GodotLevelBuilder
             }
         }
 
+        // 4e) Build localized coastal FogVolumes for deep exterior FluidVolumes (e.g. shoreline mist above water)
+        var coastalFogVolumes = new List<FogVolume>();
+        var coastalFogRoot = new Node3D { Name = "CoastalFog" };
+        root.AddChild(coastalFogRoot);
+        FogMaterial? sharedCoastalFogMat = null;
+        foreach (var vol in level.Volumes)
+        {
+            if (vol.Kind != LevelVolumeKind.Fluid || vol.InitiallyDisabled)
+                continue;
+            if (vol.HalfExtents.X < 8f || vol.HalfExtents.Z < 8f || vol.HalfExtents.Y < 0.8f)
+                continue;
+
+            sharedCoastalFogMat ??= new FogMaterial
+            {
+                Albedo = new Color(0.24f, 0.34f, 0.42f),
+                Emission = new Color(0.03f, 0.05f, 0.07f),
+                Density = 0.014f,
+                EdgeFade = 0.70f
+            };
+
+            float waterTopY = vol.Position.Y + vol.HalfExtents.Y;
+            var fogVol = new FogVolume
+            {
+                Name = $"CoastalFog_{vol.Name}",
+                Shape = RenderingServer.FogVolumeShape.Box,
+                Size = new Vector3(vol.HalfExtents.X * 2f, 4.0f, vol.HalfExtents.Z * 2f),
+                Position = new Vector3(vol.Position.X, waterTopY + 1.4f, vol.Position.Z),
+                Material = sharedCoastalFogMat
+            };
+            coastalFogRoot.AddChild(fogVol);
+            coastalFogVolumes.Add(fogVol);
+        }
+
         // 5) Clustered Forward+ Lighting — place ALL map lights with GPU DistanceFade culling!
         // Only lights within ~38m of the camera shade fragments, so every room has full Rapture lighting at high FPS.
+        // Hero beacons (IsHeroBeacon) bypass DistanceFade and keep their long authored range.
         var lightsRoot = new Node3D { Name = "Lights" };
         root.AddChild(lightsRoot);
 
         var orderedLights = level.Lights
-            .OrderByDescending(l => (l.CastShadows ? 2.2f : 1f) * l.Brightness * l.RangeMeters)
+            .OrderByDescending(l => (l.IsHeroBeacon ? 3.0f : l.CastShadows ? 2.2f : 1f) * l.Brightness * l.RangeMeters)
             .ToList();
 
         int placedLights = 0, shadowedLights = 0;
         const int MaxLights = 1200;
         const int MaxShadowedLights = 12;
+        var heroBeaconLights = new List<Light3D>();
+        var rotatingLights = new List<RotatingLightNode>();
 
         foreach (var l in orderedLights)
         {
             if (placedLights >= MaxLights) break;
             if (SkyZoneRenderer.IsSkyZoneLight(l, level.SkyZone)) continue;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
-            float range = Math.Clamp(l.RangeMeters * 1.18f, 1.5f, 34f);
+            float range = l.IsHeroBeacon
+                ? Math.Clamp(l.RangeMeters, 1.5f, 500f)
+                : Math.Clamp(l.RangeMeters * 1.18f, 1.5f, 34f);
             float energy = l.LightType == 0 ? 0f : Math.Clamp(l.Brightness * 1.35f, 0.0f, 4.8f);
             bool enableShadow = shadowedLights < MaxShadowedLights && l.CastShadows && l.RangeMeters >= 4.0f && energy >= 0.85f;
 
+            Light3D placedLightNode;
             if (l.Kind == LevelLightKind.Spot)
             {
                 var spot = new SpotLight3D
@@ -423,10 +521,10 @@ public static class GodotLevelBuilder
                     LightEnergy = l.LightType == 0 ? 0f : SpotEnergy(l.Brightness),
                     SpotRange = range,
                     SpotAngle = SpotAngle(l.ConeDegrees),
-                    SpotAttenuation = 1.50f,
+                    SpotAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f ? 0.85f : 1.50f,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
-                    DistanceFadeEnabled = true,
+                    DistanceFadeEnabled = !l.IsHeroBeacon,
                     DistanceFadeBegin = 26f,
                     DistanceFadeShadow = 18f,
                     DistanceFadeLength = 10f,
@@ -439,6 +537,7 @@ public static class GodotLevelBuilder
                 }
                 lightsRoot.AddChild(spot);
                 RegisterNode(l.ActorExportRef, spot);
+                placedLightNode = spot;
             }
             else
             {
@@ -449,18 +548,24 @@ public static class GodotLevelBuilder
                     LightColor = color,
                     LightEnergy = energy,
                     OmniRange = range,
-                    OmniAttenuation = 1.65f,
+                    OmniAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f ? 1.0f : 1.65f,
                     OmniShadowMode = OmniLight3D.ShadowMode.DualParaboloid,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
-                    DistanceFadeEnabled = true,
+                    DistanceFadeEnabled = !l.IsHeroBeacon,
                     DistanceFadeBegin = 26f,
                     DistanceFadeShadow = 18f,
                     DistanceFadeLength = 10f,
                 };
                 lightsRoot.AddChild(omni);
                 RegisterNode(l.ActorExportRef, omni);
+                placedLightNode = omni;
             }
+
+            if (l.IsHeroBeacon)
+                heroBeaconLights.Add(placedLightNode);
+            if (l.RotationRateDegreesPerSec is { } rotRate)
+                rotatingLights.Add(new RotatingLightNode(placedLightNode, ToGodot(rotRate)));
 
             placedLights++;
             if (enableShadow) shadowedLights++;
@@ -617,8 +722,57 @@ public static class GodotLevelBuilder
         {
             BlockingVolumeBodies = blockingVolumeBodies,
             BlockingVolumeShapes = blockingVolumeShapes,
-            SkyZone = skyZoneRenderer
+            SkyZone = skyZoneRenderer,
+            HeroBeaconLights = heroBeaconLights,
+            RotatingLights = rotatingLights,
+            LightBeamMeshes = lightBeamMeshes,
+            CoastalFogVolumes = coastalFogVolumes,
+            ColliderSurfaceTypes = colliderSurfaceTypes
         };
+    }
+
+    public static FogVolume CreateCoastalFogVolume(
+        Vector3 center,
+        Vector3 size,
+        Color? albedo = null,
+        float density = 0.014f,
+        float edgeFade = 0.70f)
+    {
+        var fogColor = albedo ?? new Color(0.24f, 0.34f, 0.42f);
+        return new FogVolume
+        {
+            Shape = RenderingServer.FogVolumeShape.Box,
+            Size = new Vector3(MathF.Max(0.5f, size.X), MathF.Max(0.5f, size.Y), MathF.Max(0.5f, size.Z)),
+            Position = center,
+            Material = new FogMaterial
+            {
+                Albedo = fogColor,
+                Emission = new Color(fogColor.R * 0.14f, fogColor.G * 0.15f, fogColor.B * 0.17f),
+                Density = Math.Clamp(density, 0.001f, 0.1f),
+                EdgeFade = Math.Clamp(edgeFade, 0.05f, 1.0f)
+            }
+        };
+    }
+
+    private static string? ResolveInstanceSurfaceType(
+        PlacedMeshInstance inst,
+        StaticMeshSection[] sections,
+        BsmLevelData level)
+    {
+        foreach (var section in sections)
+        {
+            if (!section.EnableCollision) continue;
+            int matRef = inst.EffectiveMaterialRef(section);
+            if (level.Materials.TryGetValue(matRef, out var rm) && !string.IsNullOrWhiteSpace(rm.SurfaceType))
+                return rm.SurfaceType;
+        }
+        foreach (var section in sections)
+        {
+            int matRef = inst.EffectiveMaterialRef(section);
+            if (level.Materials.TryGetValue(matRef, out var rm) && !string.IsNullOrWhiteSpace(rm.SurfaceType))
+                return rm.SurfaceType;
+        }
+        return null;
     }
 
     public static void ApplyZoneAtmosphere(

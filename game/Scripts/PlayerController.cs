@@ -20,8 +20,11 @@ public partial class PlayerController : CharacterBody3D
     public float Pitch => _pitch;
     public bool IsMoving { get; private set; }
     public bool IsInWater => _inWater;
+    public bool IsSwimming => _wasSwimming;
     public float WaterSurfaceY => _waterSurfaceY;
+    public float CurrentWetness => _currentWetness;
     public Rid? LastFloorRid { get; private set; }
+    public ulong? LastFloorColliderId { get; private set; }
     internal Vector3 CollisionCenter => _collider.GlobalPosition;
     public event Action? FootstepTriggered;
     public event Action<Rid>? MoverBumped;
@@ -30,8 +33,14 @@ public partial class PlayerController : CharacterBody3D
     private CapsuleShape3D _capsule = null!;
     private bool _crouching;
     private bool _inWater;
+    private bool _wasSwimming;
     private float _waterSurfaceY;
     private float _waterTime;
+    private float _currentWetness;
+    private float _swimRoll;
+    private float _swimEyeOffset;
+    private bool _pendingWaveDip;
+    private float _waterWaveDipCooldown;
     private float _yaw;
     private float _pitch;
     private float _stepAccum;
@@ -79,17 +88,32 @@ public partial class PlayerController : CharacterBody3D
 
     public void UpdateWaterImmersion(bool inWater, float waterSurfaceY, float delta)
     {
-        _inWater = inWater && float.IsFinite(waterSurfaceY);
-        if (_inWater)
+        bool validWater = inWater && float.IsFinite(waterSurfaceY);
+        float dt = float.IsFinite(delta) && delta > 0f ? delta : 0f;
+
+        if (validWater)
         {
+            if (!_inWater)
+                _pendingWaveDip = true;
             _waterSurfaceY = waterSurfaceY;
-            if (float.IsFinite(delta) && delta > 0f)
-                _waterTime += delta;
+            _waterTime += dt;
+            if (_waterWaveDipCooldown > 0f)
+                _waterWaveDipCooldown = MathF.Max(0f, _waterWaveDipCooldown - dt);
         }
         else
         {
             _waterTime = 0f;
+            _waterWaveDipCooldown = 0f;
         }
+
+        _inWater = validWater;
+    }
+
+    public bool ConsumeWaterBreachDip()
+    {
+        if (!_pendingWaveDip) return false;
+        _pendingWaveDip = false;
+        return true;
     }
 
     public void Teleport(Vector3 position, float yawRadians, float pitchRadians = 0f)
@@ -97,10 +121,17 @@ public partial class PlayerController : CharacterBody3D
         ClearCameraEffects();
         _stepEyeOffset = 0f;
         _inWater = false;
+        _wasSwimming = false;
         _waterTime = 0f;
+        _swimRoll = 0f;
+        _swimEyeOffset = 0f;
+        _pendingWaveDip = false;
+        _waterWaveDipCooldown = 0f;
+        _currentWetness = 0f;
         GlobalPosition = position;
         Velocity = Vector3.Zero;
         LastFloorRid = null;
+        LastFloorColliderId = null;
         _yaw = yawRadians;
         _pitch = Math.Clamp(pitchRadians, -1.48f, 1.48f);
         ApplyLook();
@@ -163,8 +194,8 @@ public partial class PlayerController : CharacterBody3D
         float eye = _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters;
         if (_cameraUsesPawnCenter)
             eye = _collider.Position.Y;
-        Camera.Transform = new Transform3D(Basis.FromEuler(new(_pitch, 0f, _shakeRoll)) * _cameraRotation,
-            Vector3.Up * (eye + _stepEyeOffset) + _shakeOffset + _cameraTranslation);
+        Camera.Transform = new Transform3D(Basis.FromEuler(new(_pitch, 0f, _shakeRoll + _swimRoll)) * _cameraRotation,
+            Vector3.Up * (eye + _stepEyeOffset + _swimEyeOffset) + _shakeOffset + _cameraTranslation);
     }
 
     public override void _PhysicsProcess(double delta)
@@ -173,6 +204,9 @@ public partial class PlayerController : CharacterBody3D
         if (InputLocked || _cutscenePhysicsDisabled)
         {
             SetStepEyeOffset(0f);
+            _wasSwimming = false;
+            _swimRoll = 0f;
+            _swimEyeOffset = 0f;
             IsMoving = false;
             ViewModel.UpdateRig(dt, false);
             return;
@@ -183,6 +217,9 @@ public partial class PlayerController : CharacterBody3D
         if (MovementDisabled && !Noclip)
         {
             SetStepEyeOffset(0f);
+            _wasSwimming = false;
+            _swimRoll = 0f;
+            _swimEyeOffset = 0f;
             Velocity = Vector3.Zero;
             IsMoving = false;
             ViewModel.UpdateRig(dt, false);
@@ -226,13 +263,14 @@ public partial class PlayerController : CharacterBody3D
         bool wantJump = _hasScriptedMove ? _scriptedJump : Input.IsKeyPressed(Key.Space);
         Vector3 vel = Velocity;
         float eyeHeight = _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters;
-        float waterFeetY = _waterSurfaceY - eyeHeight + 0.06f;
-        bool swimming = _inWater && !(IsOnFloor() && GlobalPosition.Y >= waterFeetY - 0.10f);
+        float waterFeetY = _waterSurfaceY + 0.16f - eyeHeight;
+        bool onWalkableFloor = IsOnFloor() && GlobalPosition.Y >= waterFeetY - 0.22f;
+        bool swimming = _inWater && !onWalkableFloor;
 
         if (swimming)
         {
             float swimSpeed = moveSpeed * 0.72f;
-            float waveBob = MathF.Sin(_waterTime * 2.1f) * 0.045f + MathF.Sin(_waterTime * 1.3f + 0.7f) * 0.025f;
+            float waveBob = MathF.Sin(_waterTime * 2.1f) * 0.025f + MathF.Sin(_waterTime * 1.3f + 0.7f) * 0.010f;
             float desiredY = waterFeetY + waveBob;
             float dragLerp = Math.Clamp(dt * 5.5f, 0f, 1f);
             vel.X = Mathf.Lerp(vel.X, wishDir.X * swimSpeed, dragLerp);
@@ -283,22 +321,59 @@ public partial class PlayerController : CharacterBody3D
         }
 
         LastFloorRid = null;
+        LastFloorColliderId = null;
         int colCount = GetSlideCollisionCount();
         for (int i = 0; i < colCount; i++)
         {
             var col = GetSlideCollision(i);
             var rid = col.GetColliderRid();
             if (col.GetNormal().Y > 0.5f)
+            {
                 LastFloorRid = rid;
+                LastFloorColliderId = col.GetColliderId();
+            }
             MoverBumped?.Invoke(rid);
         }
 
+        bool nowOnWalkableFloor = IsOnFloor() && GlobalPosition.Y >= waterFeetY - 0.22f;
+        bool nowSwimming = _inWater && !nowOnWalkableFloor;
+        if (nowSwimming)
+        {
+            float waveBob = MathF.Sin(_waterTime * 2.1f) * 0.025f + MathF.Sin(_waterTime * 1.3f + 0.7f) * 0.010f;
+            _swimRoll = MathF.Sin(_waterTime * 1.45f) * Mathf.DegToRad(1.8f);
+            _swimEyeOffset = waveBob;
+            _currentWetness = Mathf.MoveToward(_currentWetness, 1f, dt * 3.0f);
+
+            float eyeWorldY = GlobalPosition.Y + eyeHeight + _swimEyeOffset;
+            if (eyeWorldY <= _waterSurfaceY + 0.145f && _waterWaveDipCooldown <= 0f)
+            {
+                _pendingWaveDip = true;
+                _waterWaveDipCooldown = 2.6f;
+            }
+        }
+        else
+        {
+            if (_wasSwimming)
+            {
+                float prevEyeWorld = prevPos.Y + eyeHeight + _swimEyeOffset;
+                float currEyeBase = GlobalPosition.Y + eyeHeight;
+                _swimEyeOffset = Math.Clamp(prevEyeWorld - currEyeBase, -0.45f, 0.25f);
+            }
+            _swimRoll = Mathf.MoveToward(_swimRoll, 0f, dt * 0.12f);
+            _swimEyeOffset = Mathf.MoveToward(_swimEyeOffset, 0f, dt / 0.75f);
+            _currentWetness = Mathf.MoveToward(_currentWetness, _inWater ? 0.65f : 0f, dt / 10.0f);
+        }
+        if (nowSwimming || _wasSwimming || _swimRoll != 0f || _swimEyeOffset != 0f)
+            ApplyLook();
+        _wasSwimming = nowSwimming;
+
         float horizSpeed = new Vector2(Velocity.X, Velocity.Z).Length();
-        IsMoving = !swimming && IsOnFloor() && horizSpeed > 0.4f;
+        IsMoving = (IsOnFloor() && horizSpeed > 0.4f) || (nowSwimming && horizSpeed > 0.35f);
         if (IsMoving)
         {
             _stepAccum += dt;
-            if (_stepAccum >= (_crouching ? 0.62f : 0.44f))
+            float cadence = nowSwimming ? 0.68f : (_crouching ? 0.62f : 0.44f);
+            if (_stepAccum >= cadence)
             {
                 _stepAccum = 0f;
                 FootstepTriggered?.Invoke();

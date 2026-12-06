@@ -216,6 +216,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public RootMotionLibrary RootMotionLibrary { get; }
     public MoverControllerCore MoverController { get; }
     public WorldEffectsDirector EffectsDirector { get; }
+    public PackageEmitterPlayer PackageEmitters { get; }
     public WorldEffectsRenderer EffectsRenderer { get; }
     public EffectsCatalog EffectsCatalog { get; }
     public LocalizationReader Localization { get; }
@@ -233,6 +234,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public int InteractableCount => _interactables.Count;
 
     public event Action<string>? LevelChangeRequested;
+    public event Action<string>? ScreenWaterEffectTriggered;
     public event Action<ActiveSequenceActor>? SequenceStarted;
     public event Action<ActiveSequenceActor>? SequenceStopped;
     public event Action<IReadOnlyList<int>, string?, bool>? ActorVisibilityChanged;
@@ -326,11 +328,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         StoryDirector.ViewTriggerFired += OnViewTriggerFired;
 
         EffectsCatalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, classDefaults);
-        EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested);
-        EffectsRenderer = new WorldEffectsRenderer(levelRoot);
+        EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested, level.EffectEmitters);
+        PackageEmitters = new PackageEmitterPlayer(levelRoot);
+        EffectsRenderer = new WorldEffectsRenderer(levelRoot, PackageEmitters, level.EffectEmitters);
+        PackageEmitters.BuildPlacedEmitters(level, matFactory, sharedStaticMeshes);
         EffectsDirector.VisualEffectStarted += OnVisualEffectStarted;
         EffectsDirector.VisualEffectStopped += EffectsRenderer.OnEffectStopped;
         EffectsDirector.SoundEffectStopRequested += _audio.StopWorldSound;
+        EffectsDirector.ScreenWaterEffectTriggered += tag => ScreenWaterEffectTriggered?.Invoke(tag);
 
         _runtimeRoot = new Node3D { Name = "InteractiveRuntime" };
         levelRoot.AddChild(_runtimeRoot);
@@ -1433,7 +1438,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnVisualEffectStarted(ActiveVisualEffect effect)
     {
-        var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel);
+        Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
+            ? _audio.GetViewport()?.GetCamera3D()
+            : null;
+        var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
         EffectsRenderer.OnEffectStarted(effect, pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f), parent);
     }
 
@@ -1478,6 +1486,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             if (_doorsByRef.TryGetValue(actorRef, out var door))
                 return (GetDoorWorldCenter(door), door.Root);
+            if (_setpiecesByRef.TryGetValue(actorRef, out var sp) && GodotObject.IsInstanceValid(sp.Root))
+                return (sp.Root.GlobalPosition, sp.Root);
             if (_actorNodes.TryGetValue(actorRef, out var nodes))
             {
                 var n = nodes.FirstOrDefault(GodotObject.IsInstanceValid);
@@ -1488,18 +1498,45 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
         if (!string.IsNullOrWhiteSpace(actorLabel))
         {
+            if (_setpiecesByLabel.TryGetValue(actorLabel, out var sps) &&
+                sps.FirstOrDefault(sp => GodotObject.IsInstanceValid(sp.Root)) is { } spByLabel)
+                return (spByLabel.Root.GlobalPosition, spByLabel.Root);
             if (_dynamicNodesByLabel.TryGetValue(actorLabel, out var dnodes) &&
                 dnodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } dn)
                 return (dn.GlobalPosition, dn);
-            if (_liveMarkerPositions.TryGetValue(actorLabel, out var mpos))
-                return (mpos, null);
             if (_doorsByLabel.TryGetValue(actorLabel, out var door))
                 return (GetDoorWorldCenter(door), door.Root);
             if (_level.ActorsByLabel.TryGetValue(actorLabel, out var refs))
             {
                 foreach (int r in refs)
+                {
+                    if (_setpiecesByRef.TryGetValue(r, out var spByRef) && GodotObject.IsInstanceValid(spByRef.Root))
+                        return (spByRef.Root.GlobalPosition, spByRef.Root);
                     if (_actorNodes.TryGetValue(r, out var nodes) && nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
                         return (n.GlobalPosition, n);
+                }
+            }
+            if (_liveMarkerPositions.TryGetValue(actorLabel, out var mpos))
+                return (mpos, null);
+            foreach (var sk in _level.PlacedSkeletalInstances)
+            {
+                if ((string.Equals(sk.Tag, actorLabel, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(sk.AttachTag, actorLabel, StringComparison.OrdinalIgnoreCase)) &&
+                    _setpiecesByRef.TryGetValue(sk.ActorExportRef, out var spByTag) &&
+                    GodotObject.IsInstanceValid(spByTag.Root))
+                {
+                    return (spByTag.Root.GlobalPosition, spByTag.Root);
+                }
+            }
+            foreach (var inst in _level.Instances)
+            {
+                if ((string.Equals(inst.Tag, actorLabel, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(inst.AttachTag, actorLabel, StringComparison.OrdinalIgnoreCase)) &&
+                    _actorNodes.TryGetValue(inst.ActorExportRef, out var nodes) &&
+                    nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
+                {
+                    return (n.GlobalPosition, n);
+                }
             }
         }
         return (null, null);
@@ -2152,7 +2189,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         CutsceneDirector.Update(dt);
         AtmosphereDirector.Update(dt, ToCore(camPos));
         LatestCameraFeedback = EffectsDirector.Update(dt, _isWaitingForAction);
-        EffectsRenderer.Update(dt);
+        EffectsRenderer.Update(dt, camPos);
 
         // The log clock starts with the selected stream, or with its metadata in a silent run.
         if (_activeRadioLogRemaining > 0f)
@@ -2444,6 +2481,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         foreach (var d in _doors)
         {
+            if (!d.Data.CanBeUsed) continue;
             var center = GetDoorWorldCenter(d);
             float dist = camPos.DistanceTo(center);
             if (dist > 4.0f) continue;
@@ -2826,7 +2864,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 d.AnimPlayer.PlayBackwards(d.OpenClipName);
             }
         }
-        _audio.PlaySfx("door_slide");
+        _audio.PlayDoorSound(open ? d.Data.OpenSoundSchema : d.Data.CloseSoundSchema, open);
         ShowToast($"{(open ? "Opened" : "Closed")} {d.Data.Label}");
     }
 
@@ -3023,6 +3061,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private void OnActorStateVisibilityChanged(ActorVisibilityChange ch)
     {
         bool visible = !ch.IsHidden && !ch.IsDestroyed;
+        if (ch.Target.ActorRef is int emitterRef && emitterRef != 0)
+            PackageEmitters.SetActorVisibility(emitterRef, visible);
+        if (!string.IsNullOrWhiteSpace(ch.Target.Label))
+            PackageEmitters.SetActorVisibility(ch.Target.Label, visible);
         foreach (var n in ResolveTargetNodes(ch.Target))
         {
             n.Visible = visible;
