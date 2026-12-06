@@ -28,6 +28,9 @@ uniform float rim_energy = 0.0;
 uniform float base_roughness = 0.78;
 uniform float base_metallic = 0.0;
 uniform float base_specular = 0.35;
+uniform float emissive_override_multiplier = 1.0;
+uniform vec3 emissive_override_tint = vec3(1.0);
+uniform vec3 dynamic_light_emissive = vec3(0.0);
 
 float pick_ch(vec4 c, int ch) {
     if (ch < 0) return dot(c.rgb, vec3(0.299, 0.587, 0.114));
@@ -55,9 +58,12 @@ void fragment() {
     SPECULAR = clamp(base_specular * spec_m, 0.02, 0.65);
 
     vec3 em = vec3(0.0);
+    float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;
     if (has_emissive && emissive_energy > 0.001) {
-        float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;
-        em += texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m;
+        em += texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m * emissive_override_tint * emissive_override_multiplier;
+    }
+    if (dot(dynamic_light_emissive, dynamic_light_emissive) > 0.000001) {
+        em += dynamic_light_emissive * em_m;
     }
     if (has_rim && rim_energy > 0.001) {
         float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.4);

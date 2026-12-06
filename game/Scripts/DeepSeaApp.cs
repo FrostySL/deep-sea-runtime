@@ -191,8 +191,20 @@ public partial class DeepSeaApp : Node3D
         _player = new PlayerController { Name = "Player" };
         _player.FootstepTriggered += () =>
         {
-            string? surface = _player.LastFloorColliderId is ulong id ? _builtLevel?.GetColliderSurfaceType(id) : null;
-            _audio.PlaySurfaceFootstep(surface, _player.IsInWater || _player.IsSwimming);
+            if (_worldRuntime is not null)
+            {
+                _worldRuntime.OnPlayerFootstep(
+                    _player.LastFloorColliderId,
+                    _player.GlobalPosition,
+                    _player.IsInWater || _player.IsSwimming,
+                    _player.WaterSurfaceY,
+                    _player.CurrentWetness);
+            }
+            else
+            {
+                string? surface = _player.LastFloorColliderId is ulong id ? _builtLevel?.GetColliderSurfaceType(id) : null;
+                _audio.PlaySurfaceFootstep(surface, _player.CurrentWetness > 0.12f || _player.IsInWater || _player.IsSwimming);
+            }
         };
         _player.MoverBumped += rid => _worldRuntime?.TryBumpMover(rid);
         AddChild(_player);
@@ -332,7 +344,7 @@ public partial class DeepSeaApp : Node3D
             data, _builtLevel.Root, _builtLevel.ActorNodes,
             _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
             _rigLoader, _builtLevel.MaterialFactory,
-            _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player, _config);
+            _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player, _config, _builtLevel);
         _worldRuntime.LevelChangeRequested += nextMap =>
         {
             if (_worldRuntime.CutsceneDirector.IsFadeActive)
@@ -560,6 +572,8 @@ public partial class DeepSeaApp : Node3D
                         _player.Noclip ? null : _player.CollisionCenter);
                     _binkOverlay?.Advance(dtStep, syncFastForward: true);
                     _builtLevel.AdvanceRotatingLights(dtStep);
+                    if (_lightingMode != 2)
+                        _worldRuntime.ApplyCurrentAtmosphere();
                     if (!_player.Noclip)
                     {
                         bool inWater = _worldRuntime.TryQueryWaterAt(_player.GlobalPosition, out float waterY);
@@ -572,6 +586,10 @@ public partial class DeepSeaApp : Node3D
                         if (_player.CurrentWetness > 0f && _waterPostFx is not null)
                             _waterPostFx.SetWetness(MathF.Max(_waterPostFx.Wetness, _player.CurrentWetness));
                     }
+                    bool simEyeSubmerged = !_player.Noclip &&
+                        _worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float simEyeWaterY) &&
+                        _player.Camera.GlobalPosition.Y < simEyeWaterY;
+                    _worldRuntime.UpdateAcoustics(dtStep, space, _player.Camera.GlobalPosition, simEyeSubmerged);
                     _waterPostFx?.Advance(dtStep);
                     _player.AdvanceCameraEffects(dtStep);
                     FlushDueInjectedEvents();
@@ -1370,29 +1388,8 @@ public partial class DeepSeaApp : Node3D
                 skyZone.SyncToCamera(_player.Camera);
             _builtLevel?.AdvanceRotatingLights(dt);
 
-            if (_lightingMode != 2 &&
-                _builtLevel?.Environment.Environment is { } env &&
-                _worldRuntime.AtmosphereDirector.ActiveZone is not null)
-            {
-                var atmo = _worldRuntime.AtmosphereDirector;
-                var amb = new UnrealColor(
-                    (byte)Math.Clamp(MathF.Round(atmo.AmbientColor.X * 255f), 0f, 255f),
-                    (byte)Math.Clamp(MathF.Round(atmo.AmbientColor.Y * 255f), 0f, 255f),
-                    (byte)Math.Clamp(MathF.Round(atmo.AmbientColor.Z * 255f), 0f, 255f),
-                    255);
-                var fog = new UnrealColor(
-                    (byte)Math.Clamp(MathF.Round(atmo.FogColor.X * 255f), 0f, 255f),
-                    (byte)Math.Clamp(MathF.Round(atmo.FogColor.Y * 255f), 0f, 255f),
-                    (byte)Math.Clamp(MathF.Round(atmo.FogColor.Z * 255f), 0f, 255f),
-                    255);
-                float fogEnd = atmo.DistanceFogEnabled && float.IsFinite(atmo.FogEndMeters) && atmo.FogEndMeters > 0f
-                    ? Math.Clamp(atmo.FogEndMeters, 18f, 60f)
-                    : 38f;
-                float density = atmo.DistanceFogEnabled
-                    ? Math.Clamp(0.0085f + Math.Clamp(atmo.MaxFogContribution, 0f, 1f) * 0.006f, 0.004f, 0.022f)
-                    : 0.0085f;
-                GodotLevelBuilder.ApplyZoneAtmosphere(env, amb, fog, density, fogEnd);
-            }
+            if (_lightingMode != 2)
+                _worldRuntime.ApplyCurrentAtmosphere();
 
             if (!_player.Noclip && !_player.MovementDisabled)
             {
@@ -1427,6 +1424,14 @@ public partial class DeepSeaApp : Node3D
                 _player.UpdateWaterImmersion(false, 0f, dt);
                 _shockDamageAccum = 0f;
             }
+            PhysicsDirectSpaceState3D? spaceState = !_shuttingDown && IsInsideTree() && _builtLevel is not null &&
+                GodotObject.IsInstanceValid(_builtLevel.Root)
+                ? GetWorld3D()?.DirectSpaceState
+                : null;
+            bool isEyeSubmerged = !_player.Noclip &&
+                _worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float eyeWaterY) &&
+                _player.Camera.GlobalPosition.Y < eyeWaterY;
+            _worldRuntime.UpdateAcoustics(dt, spaceState, _player.Camera.GlobalPosition, isEyeSubmerged);
             _waterPostFx?.Advance(dt);
 
             if (_pendingLevelChange is { } pendingMap && !_worldRuntime.CutsceneDirector.IsFadeActive)

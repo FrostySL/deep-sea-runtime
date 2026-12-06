@@ -102,6 +102,39 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
+    private sealed class RuntimeLightState
+    {
+        public LevelLight Data { get; }
+        public List<Light3D> Nodes { get; } = new();
+        public bool IsSpot { get; }
+        public bool IsTriggerLight { get; }
+        public float BaseEnergy;
+        public float Brightness;
+        public Color LightColor;
+        public byte LightType;
+        public byte Period;
+        public byte Phase;
+        public byte OnLightType;
+        public float OnBrightness;
+        public float Seed;
+
+        public RuntimeLightState(LevelLight data, bool isSpot, bool isTriggerLight, float baseEnergy, Color lightColor, float seed)
+        {
+            Data = data;
+            IsSpot = isSpot;
+            IsTriggerLight = isTriggerLight;
+            BaseEnergy = baseEnergy;
+            Brightness = data.Brightness;
+            LightColor = lightColor;
+            LightType = data.LightType;
+            Period = data.LightPeriod;
+            Phase = data.LightPhase;
+            OnLightType = data.LightType != 0 ? data.LightType : (byte)1;
+            OnBrightness = data.Brightness > 0.01f ? data.Brightness : 1f;
+            Seed = seed;
+        }
+    }
+
     private sealed class AnimatedLightState
     {
         public float BaseEnergy;
@@ -147,6 +180,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     }
 
     private readonly BsmLevelData _level;
+    private readonly GodotLevelBuilder.BuiltLevel? _builtLevel;
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
     private readonly ScriptedPropDynamics _propDynamics;
     private readonly Dictionary<int, ArrayMesh> _sharedStaticMeshes;
@@ -178,6 +212,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<string, List<Node3D>> _dynamicNodesByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<int>> _dynamicRefsByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RootMotionTrack?> _rootMotionTrackCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, RuntimeLightState> _lightStatesByRef = new();
+    private readonly Dictionary<string, List<int>> _lightRefsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
     private readonly Dictionary<int, MoverState> _lastMoverStates = new();
@@ -257,9 +293,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Action<string> toast,
         HandControlProfile? handProfile = null,
         CharacterBody3D? player = null,
-        ConfigIniArchive? config = null)
+        ConfigIniArchive? config = null,
+        GodotLevelBuilder.BuiltLevel? builtLevel = null)
     {
         _level = level;
+        _builtLevel = builtLevel;
         _actorNodes = actorNodes;
         _sharedStaticMeshes = sharedStaticMeshes;
         _sharedStaticShapes = sharedStaticShapes;
@@ -353,7 +391,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
         ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
         BuildAliveSpawns();
-        InitializeAnimatedLights();
+        InitializeLights();
 
         var movers = ScriptableMoverReader.Read(level.Package, classDefaults);
         MoverController = new MoverControllerCore(movers);
@@ -382,27 +420,84 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _toast(message);
     }
 
-    private void InitializeAnimatedLights()
+    private void InitializeLights()
     {
+        var placementByRef = new Dictionary<int, ActorPlacementMetadata>(_level.PlacementMetadata.Count);
+        foreach (var meta in _level.PlacementMetadata)
+            placementByRef.TryAdd(meta.Actor.Index, meta);
+
+        void RegisterLightKey(string? key, int exportRef)
+        {
+            if (string.IsNullOrWhiteSpace(key) || key.Equals("None", StringComparison.OrdinalIgnoreCase))
+                return;
+            string trimmed = key.Trim();
+            if (!_lightRefsByKey.TryGetValue(trimmed, out var refs))
+                _lightRefsByKey[trimmed] = refs = new List<int>(2);
+            if (!refs.Contains(exportRef))
+                refs.Add(exportRef);
+        }
+
         foreach (var l in _level.Lights)
         {
-            if (l.LightType is not (4 or 9 or 0)) continue;
-            if (!_actorNodes.TryGetValue(l.ActorExportRef, out var nodes)) continue;
-            foreach (var n in nodes)
+            RegisterLightKey(l.ActorName, l.ActorExportRef);
+            RegisterLightKey(l.AttachTag, l.ActorExportRef);
+
+            bool isTriggerLight = false;
+            if (placementByRef.TryGetValue(l.ActorExportRef, out var meta))
             {
-                if (n is not Light3D lt) continue;
-                float baseEnergy = Math.Clamp(l.Brightness * 1.35f, 0f, 4.8f);
-                _animatedLights[lt] = new AnimatedLightState
-                {
-                    BaseEnergy = baseEnergy,
-                    LightType = l.LightType,
-                    Period = l.LightPeriod,
-                    Phase = l.LightPhase,
-                    Seed = (float)(lt.GetInstanceId() % 997) * 0.13f
-                };
-                if (l.LightType == 0)
-                    lt.LightEnergy = 0f;
+                isTriggerLight = meta.ClassName.Contains("TriggerLight", StringComparison.OrdinalIgnoreCase);
+                RegisterLightKey(meta.Label, l.ActorExportRef);
+                RegisterLightKey(meta.Actor.Name, l.ActorExportRef);
+                var props = meta.EffectiveProperties.Properties;
+                RegisterLightKey(props.GetString("Tag"), l.ActorExportRef);
+                RegisterLightKey(props.GetString("Group"), l.ActorExportRef);
             }
+
+            bool isSpot = l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0;
+            float baseEnergy = isSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : Math.Clamp(l.Brightness * 1.35f, 0f, 4.8f);
+            var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
+            float seed = 0f;
+
+            var st = new RuntimeLightState(l, isSpot, isTriggerLight, baseEnergy, color, seed);
+            if (_actorNodes.TryGetValue(l.ActorExportRef, out var nodes))
+            {
+                foreach (var n in nodes)
+                {
+                    if (n is not Light3D lt) continue;
+                    st.Nodes.Add(lt);
+                    if (st.Seed == 0f)
+                        st.Seed = (float)(lt.GetInstanceId() % 997) * 0.13f;
+                    lt.Visible = l.LightType != 0;
+                    lt.LightEnergy = l.LightType == 0 ? 0f : baseEnergy;
+                }
+            }
+
+            _lightStatesByRef[l.ActorExportRef] = st;
+            _builtLevel?.SetBoundMaterialLightState(l.ActorExportRef, l.LightType != 0, l.Brightness, color);
+        }
+    }
+
+    private void ResetLightsToInitial()
+    {
+        foreach (var (lightRef, st) in _lightStatesByRef)
+        {
+            var l = st.Data;
+            st.LightType = l.LightType;
+            st.Brightness = l.Brightness;
+            st.LightColor = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
+            st.Period = l.LightPeriod;
+            st.Phase = l.LightPhase;
+            st.BaseEnergy = st.IsSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : Math.Clamp(l.Brightness * 1.35f, 0f, 4.8f);
+
+            foreach (var lt in st.Nodes)
+            {
+                if (!GodotObject.IsInstanceValid(lt)) continue;
+                lt.LightColor = st.LightColor;
+                lt.ShadowEnabled = l.CastShadows;
+                lt.Visible = l.LightType != 0;
+                lt.LightEnergy = l.LightType == 0 ? 0f : st.BaseEnergy;
+            }
+            _builtLevel?.SetBoundMaterialLightState(lightRef, l.LightType != 0, l.Brightness, st.LightColor);
         }
     }
 
@@ -2026,6 +2121,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 Shape = new BoxShape3D { Size = boxSize },
                 Position = boxCenter
             };
+            if (!d.BlocksPlayers)
+            {
+                col.Disabled = !d.CanBeUsed;
+                if (!d.CanBeUsed)
+                    body.CollisionLayer = 0u;
+            }
             body.AddChild(col);
             panel.AddChild(body);
 
@@ -2209,7 +2310,31 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             new System.Numerics.Vector3(camPos.X, camPos.Y, camPos.Z),
             new System.Numerics.Vector3(camForward.X, camForward.Y, camForward.Z));
 
-        // Update animated flicker/pulse lights controlled by ActionSetLightProperties.
+        // Update animated flicker/pulse lights controlled by authored defaults or ActionSetLightProperties.
+        foreach (var (lightRef, st) in _lightStatesByRef)
+        {
+            if (st.LightType is not (4 or 9)) continue;
+            float mult;
+            if (st.LightType == 4) // LT_Flicker
+            {
+                float wave = 0.5f + 0.5f * MathF.Sin(_bobTime * (14f + st.Period * 0.12f) + st.Seed) *
+                             MathF.Cos(_bobTime * 27.3f + st.Seed * 1.7f);
+                mult = wave > 0.28f ? 1.0f : 0.12f;
+            }
+            else // LT_Pulse (9)
+            {
+                float freq = st.Period > 0 ? 64f / st.Period : 2.2f;
+                float phase = st.Phase * (MathF.Tau / 256f);
+                mult = 0.55f + 0.45f * MathF.Sin(_bobTime * freq + phase);
+            }
+            foreach (var lt in st.Nodes)
+            {
+                if (GodotObject.IsInstanceValid(lt))
+                    lt.LightEnergy = st.BaseEnergy * mult;
+            }
+            _builtLevel?.SetBoundMaterialLightState(lightRef, enabled: true, st.Brightness * mult, st.LightColor);
+        }
+
         foreach (var (lt, st) in _animatedLights)
         {
             if (!GodotObject.IsInstanceValid(lt)) continue;
@@ -2327,7 +2452,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (d.ScriptedPlayback is { } playback)
             {
                 bool canPass = playback.CanPass(d.Open);
-                d.Collider.Disabled = canPass;
+                d.Collider.Disabled = !d.Data.BlocksPlayers ? !d.Data.CanBeUsed : canPass;
                 d.OpenFraction = canPass ? 1f : 0f;
                 if (playback.CompletedSequence is { } sequence)
                     CutsceneDirector.CompleteSequence(sequence);
@@ -2348,7 +2473,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     d.Panel.Position = d.SlideOffset * d.OpenFraction;
                 }
             }
-            d.Collider.Disabled = d.OpenFraction > 0.55f;
+            d.Collider.Disabled = !d.Data.BlocksPlayers ? !d.Data.CanBeUsed : d.OpenFraction > 0.55f;
         }
 
         foreach (var item in _interactables)
@@ -2422,6 +2547,95 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     public float QueryDamagePerSecondAt(Vector3 playerPos) =>
         VolumeDirector.QueryDamagePerSecondAt(ToCore(playerPos));
+
+    public void ApplyCurrentAtmosphere()
+    {
+        if (_builtLevel is null || AtmosphereDirector.ActiveZone is null)
+            return;
+
+        var amb = new UnrealColor(
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.AmbientColor.X * 255f), 0f, 255f),
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.AmbientColor.Y * 255f), 0f, 255f),
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.AmbientColor.Z * 255f), 0f, 255f),
+            255);
+        var fog = new UnrealColor(
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.X * 255f), 0f, 255f),
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.Y * 255f), 0f, 255f),
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.Z * 255f), 0f, 255f),
+            255);
+        float fogEnd = AtmosphereDirector.DistanceFogEnabled && float.IsFinite(AtmosphereDirector.FogEndMeters) && AtmosphereDirector.FogEndMeters > 0f
+            ? Math.Clamp(AtmosphereDirector.FogEndMeters, 18f, 60f)
+            : 38f;
+        float density = AtmosphereDirector.DistanceFogEnabled
+            ? Math.Clamp(0.0085f + Math.Clamp(AtmosphereDirector.MaxFogContribution, 0f, 1f) * 0.006f, 0.004f, 0.022f)
+            : 0.0085f;
+        _builtLevel.ApplyAtmosphere(amb, fog, density, fogEnd, AtmosphereDirector.AmbientEnergyScale);
+    }
+
+    public void OnPlayerFootstep(
+        ulong? floorColliderId,
+        Vector3 playerPos,
+        bool isInWater,
+        float waterSurfaceY,
+        float currentWetness)
+    {
+        string? surfaceType = floorColliderId is ulong id ? _builtLevel?.GetColliderSurfaceType(id) : null;
+        bool inFluidVolume = TryQueryWaterAt(playerPos, out float queriedSurfaceY);
+        bool isInFluid = isInWater || inFluidVolume;
+        float waterDepthMeters = isInWater
+            ? MathF.Max(0f, waterSurfaceY - playerPos.Y)
+            : (inFluidVolume ? MathF.Max(0f, queriedSurfaceY - playerPos.Y) : 0f);
+        bool isWetSurface = currentWetness > 0.12f || isInFluid;
+        _audio.PlaySurfaceFootstep(surfaceType, isWetSurface, waterDepthMeters);
+    }
+
+    public void UpdateAcoustics(
+        float dt,
+        PhysicsDirectSpaceState3D? spaceState,
+        Vector3 listenerEyePos,
+        bool isEyeSubmerged)
+    {
+        _ = listenerEyePos;
+        Func<Vector3, Vector3, float>? occlusionProbe = null;
+        if (spaceState is not null)
+        {
+            const uint mask = ScriptedPropSurfaces.WorldLayer | ScriptedPropSurfaces.BlockingVolumeLayer;
+            occlusionProbe = (listenerPos, sourcePos) =>
+            {
+                Vector3 delta = sourcePos - listenerPos;
+                float dist = delta.Length();
+                if (!float.IsFinite(dist) || dist <= 0.65f)
+                    return 0f;
+
+                Vector3 dir = delta / dist;
+                var horiz = new Vector3(dir.X, 0f, dir.Z);
+                Vector3 lateral = horiz.LengthSquared() > 1e-6f
+                    ? new Vector3(-horiz.Z, 0f, horiz.X).Normalized() * 0.30f
+                    : Vector3.Right * 0.30f;
+
+                int hits = 0;
+                for (int s = -1; s <= 1; s++)
+                {
+                    Vector3 origin = listenerPos + lateral * s;
+                    float rayLen = (sourcePos - origin).Length();
+                    if (!float.IsFinite(rayLen) || rayLen <= 0.65f)
+                        continue;
+
+                    var query = PhysicsRayQueryParameters3D.Create(origin, sourcePos, mask);
+                    var hit = spaceState.IntersectRay(query);
+                    if (hit.Count > 0 && hit.TryGetValue("position", out var posVar))
+                    {
+                        Vector3 hitPos = posVar.AsVector3();
+                        if (origin.DistanceTo(hitPos) >= 0.25f && sourcePos.DistanceTo(hitPos) >= 0.40f)
+                            hits++;
+                    }
+                }
+                return hits / 3f;
+            };
+        }
+
+        _audio.UpdateAcoustics(dt, AtmosphereDirector.ActiveReverbName, isEyeSubmerged, occlusionProbe);
+    }
 
     public IReadOnlyList<string> GetInsideTriggerLabels(Vector3 playerPos, Vector3? playerCollisionCenter)
     {
@@ -3002,11 +3216,27 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             case "ActionFadeVolumeOverride":
                 {
-                    float targetVol = ReadActionFloat(req.Args, 0f,
-                        "TargetVolume", "Volume", "FadeToVolume", "VolumeOverride");
-                    float duration = ReadActionFloat(req.Args, 1f,
-                        "Duration", "FadeTime", "Time", "DurationSeconds");
-                    _audio.FadeVolumeOverride(targetVol, duration);
+                    if (req.Args.ContainsKey("FadeToVolume") || req.Args.ContainsKey("Time"))
+                    {
+                        float targetVol = ReadActionFloat(req.Args, 0f,
+                            "TargetVolume", "Volume", "FadeToVolume", "VolumeOverride", "NewVolume", "TargetLinearVolume");
+                        if (targetVol > 1f) targetVol = Math.Clamp(targetVol / 100f, 0f, 1f);
+                        float duration = ReadActionFloat(req.Args, 0f,
+                            "Duration", "FadeTime", "Time", "DurationSeconds", "Seconds");
+                        _audio.FadeVolumeOverride(targetVol, duration);
+                    }
+                    else
+                    {
+                        _audio.Director.HandleWorldAction(req);
+                    }
+                    break;
+                }
+
+            case "ActionSendTriggerMessage":
+            case "ActionTriggerEvent":
+            case "ActionTrigger":
+                {
+                    ToggleMatchingTriggerLights(req);
                     break;
                 }
 
@@ -3113,11 +3343,116 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ActorVisibilityChanged?.Invoke(refList, ch.Target.Label, visible);
     }
 
+    private void ToggleMatchingTriggerLights(WorldActionRequest req)
+    {
+        var matchedRefs = new HashSet<int>();
+        foreach (int r in req.TargetActorRefs)
+        {
+            if (_lightStatesByRef.TryGetValue(r, out var st) && st.IsTriggerLight)
+                matchedRefs.Add(r);
+        }
+
+        foreach (string key in new[] { "TriggerLabel", "Event", "EventName", "EventLabel", "TargetLabel", "Target" })
+        {
+            if (req.Args.TryGetValue(key, out var raw) && raw is string lbl &&
+                !string.IsNullOrWhiteSpace(lbl) && !lbl.Equals("None", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_lightRefsByKey.TryGetValue(lbl.Trim(), out var byKey))
+                {
+                    foreach (int r in byKey)
+                    {
+                        if (_lightStatesByRef.TryGetValue(r, out var st) && st.IsTriggerLight)
+                            matchedRefs.Add(r);
+                    }
+                }
+            }
+        }
+
+        foreach (int lightRef in matchedRefs)
+        {
+            var st = _lightStatesByRef[lightRef];
+            bool turnOn = st.LightType == 0;
+            st.LightType = turnOn ? (st.OnLightType != 0 ? st.OnLightType : (byte)1) : (byte)0;
+            if (turnOn && st.Brightness <= 0.01f)
+                st.Brightness = st.OnBrightness > 0.01f ? st.OnBrightness : 1f;
+
+            st.BaseEnergy = st.IsSpot
+                ? GodotLevelBuilder.SpotEnergy(st.Brightness)
+                : (st.Brightness <= 0.001f ? 0f : Math.Clamp(st.Brightness * 1.45f, 0f, 5.2f));
+
+            foreach (var lt in st.Nodes)
+            {
+                if (!GodotObject.IsInstanceValid(lt)) continue;
+                lt.Visible = turnOn;
+                lt.LightEnergy = turnOn ? st.BaseEnergy : 0f;
+            }
+            _builtLevel?.SetBoundMaterialLightState(lightRef, turnOn, st.Brightness, st.LightColor);
+        }
+    }
+
     private void OnActorStateLightChanged(ActorLightChange ch)
     {
+        var matchedLightRefs = new HashSet<int>();
+        if (ch.Target.ActorRef is int directRef && _lightStatesByRef.ContainsKey(directRef))
+            matchedLightRefs.Add(directRef);
+
+        if (!string.IsNullOrWhiteSpace(ch.Target.Label))
+        {
+            string lbl = ch.Target.Label.Trim();
+            if (_lightRefsByKey.TryGetValue(lbl, out var byKey))
+                matchedLightRefs.UnionWith(byKey);
+            if (_level.ActorsByLabel.TryGetValue(lbl, out var byActors))
+            {
+                foreach (int r in byActors)
+                    if (_lightStatesByRef.ContainsKey(r))
+                        matchedLightRefs.Add(r);
+            }
+        }
+
+        var handledNodes = new HashSet<Light3D>();
+        foreach (int lightRef in matchedLightRefs)
+        {
+            var st = _lightStatesByRef[lightRef];
+            if (ch.Properties.LightColor is { } col)
+                st.LightColor = new Color(col.R / 255f, col.G / 255f, col.B / 255f);
+            if (ch.Properties.LightBrightness is float br)
+            {
+                st.Brightness = Math.Max(0f, br);
+                if (st.Brightness > 0.01f)
+                    st.OnBrightness = st.Brightness;
+            }
+            if (ch.Properties.LightPeriod is byte per)
+                st.Period = per;
+            if (ch.Properties.LightPhase is byte ph)
+                st.Phase = ph;
+            if (ch.Properties.LightType is byte ltType)
+            {
+                st.LightType = ltType;
+                if (ltType != 0)
+                    st.OnLightType = ltType;
+            }
+
+            st.BaseEnergy = st.IsSpot
+                ? GodotLevelBuilder.SpotEnergy(st.Brightness)
+                : (st.Brightness <= 0.001f ? 0f : Math.Clamp(st.Brightness * 1.45f, 0f, 5.2f));
+
+            foreach (var lt in st.Nodes)
+            {
+                if (!GodotObject.IsInstanceValid(lt)) continue;
+                handledNodes.Add(lt);
+                lt.LightColor = st.LightColor;
+                if (ch.Properties.CastsShadowMapShadows is bool cast)
+                    lt.ShadowEnabled = cast;
+                lt.Visible = st.LightType != 0;
+                lt.LightEnergy = st.LightType == 0 ? 0f : st.BaseEnergy;
+            }
+
+            _builtLevel?.SetBoundMaterialLightState(lightRef, st.LightType != 0, st.Brightness, st.LightColor);
+        }
+
         foreach (var n in ResolveTargetNodes(ch.Target))
         {
-            if (n is not Light3D lt) continue;
+            if (n is not Light3D lt || handledNodes.Contains(lt)) continue;
             if (!_animatedLights.TryGetValue(lt, out var st))
             {
                 st = new AnimatedLightState
@@ -3143,6 +3478,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (ch.Properties.LightType is byte ltType)
                 st.LightType = ltType;
 
+            lt.Visible = st.LightType != 0;
             if (st.LightType == 0)
                 lt.LightEnergy = 0f;
             else if (st.LightType == 1)
@@ -3559,7 +3895,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             {
                 d.Panel.Position = d.SlideOffset * d.OpenFraction;
             }
-            d.Collider.Disabled = d.Open;
+            d.Collider.Disabled = !d.Data.BlocksPlayers ? !d.Data.CanBeUsed : d.Open;
         }
         var collected = new HashSet<string>(save.CollectedPickups, StringComparer.OrdinalIgnoreCase);
         foreach (var p in _interactables)
@@ -3596,6 +3932,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         else
             EffectsDirector.StopAll();
         LatestCameraFeedback = EffectsDirector.Update(0f);
+        ResetLightsToInitial();
         if (save.ActorStateSnapshot is not null)
         {
             ActorStateDirector.RestoreSnapshot(save.ActorStateSnapshot);

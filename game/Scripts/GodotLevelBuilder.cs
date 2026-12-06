@@ -16,6 +16,12 @@ public static class GodotLevelBuilder
 
     public sealed record RotatingLightNode(Light3D Light, Vector3 RotationRateDegreesPerSec);
 
+    public sealed record LightBoundMaterialTarget(
+        ShaderMaterial Material,
+        Color BaseEmissiveColor,
+        float BaseEmissiveEnergy,
+        bool HasStaticEmissive);
+
     public sealed record BuiltLevel(
         Node3D Root,
         WorldEnvironment Environment,
@@ -44,6 +50,9 @@ public static class GodotLevelBuilder
         public IReadOnlyList<RotatingLightNode> RotatingLights { get; init; } = [];
         public IReadOnlyList<MeshInstance3D> LightBeamMeshes { get; init; } = [];
         public IReadOnlyList<FogVolume> CoastalFogVolumes { get; init; } = [];
+        public IReadOnlyList<FogVolume> MistFogVolumes { get; init; } = [];
+        public IReadOnlyDictionary<int, IReadOnlyList<LightBoundMaterialTarget>> LightBoundMaterials { get; init; } =
+            new Dictionary<int, IReadOnlyList<LightBoundMaterialTarget>>();
         public IReadOnlyDictionary<ulong, string> ColliderSurfaceTypes { get; init; } =
             new Dictionary<ulong, string>();
 
@@ -77,11 +86,17 @@ public static class GodotLevelBuilder
         }
 
         public void ApplyAtmosphere(UnrealColor ambientColor, UnrealColor fogColor,
-            float fogDensity = 0.0085f, float fogLength = 38f) =>
-            ApplyZoneAtmosphere(Environment.Environment, ambientColor, fogColor, fogDensity, fogLength);
+            float fogDensity = 0.0085f, float fogLength = 38f, float ambientEnergyScale = 1f) =>
+            ApplyZoneAtmosphere(Environment.Environment, ambientColor, fogColor, fogDensity, fogLength, ambientEnergyScale);
 
-        public void ApplyAtmosphere(ZoneAtmosphereProfile profile) =>
-            ApplyZoneAtmosphere(Environment.Environment, profile);
+        public void ApplyAtmosphere(ZoneAtmosphereProfile profile, float ambientEnergyScale = 1f) =>
+            ApplyZoneAtmosphere(Environment.Environment, profile, ambientEnergyScale);
+
+        public void SetBoundMaterialLightState(int lightExportRef, bool enabled, float brightness, Color lightColor)
+        {
+            if (LightBoundMaterials.TryGetValue(lightExportRef, out var targets))
+                ApplyBoundMaterialLightState(targets, enabled, brightness, lightColor);
+        }
     }
 
     public static BuiltLevel Build(BsmLevelData level)
@@ -249,6 +264,8 @@ public static class GodotLevelBuilder
         var doorRefs = level.Doors.Select(d => d.ActorExportRef).ToHashSet();
         var skyInstances = new List<(PlacedMeshInstance Inst, ArrayMesh Mesh)>();
         var lightBeamMeshes = new List<MeshInstance3D>();
+        var lightBoundRaw = new Dictionary<int, List<LightBoundMaterialTarget>>();
+        var lightClonedCache = new Dictionary<(int LightExportRef, Material SourceMaterial), LightBoundMaterialTarget>();
 
         foreach (var inst in level.Instances)
         {
@@ -318,6 +335,60 @@ public static class GodotLevelBuilder
                     mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
                 if (hasLightBeam)
                     lightBeamMeshes.Add(mi);
+
+                if (inst.MaterialLightBindings is { Count: > 0 })
+                {
+                    int surfaceCount = layout.Mesh.GetSurfaceCount();
+                    foreach (var binding in inst.MaterialLightBindings)
+                    {
+                        int surface = -1;
+                        for (int s = 0; s < sections.Length; s++)
+                        {
+                            if (sections[s].MaterialIndex == binding.MaterialSlot)
+                            {
+                                surface = s;
+                                break;
+                            }
+                        }
+                        if (surface < 0 && (uint)binding.MaterialSlot < (uint)surfaceCount)
+                            surface = binding.MaterialSlot;
+                        if ((uint)surface >= (uint)surfaceCount)
+                            continue;
+
+                        Material? sourceMat = mi.GetSurfaceOverrideMaterial(surface) ?? layout.Mesh.SurfaceGetMaterial(surface);
+                        if (sourceMat is null)
+                            continue;
+
+                        var cloneKey = (binding.LightExportRef, sourceMat);
+                        if (!lightClonedCache.TryGetValue(cloneKey, out var target))
+                        {
+                            if (GodotMaterialFactory.CloneForDynamicLightBinding(sourceMat) is not ShaderMaterial clonedShader)
+                                continue;
+
+                            Variant hasEmVar = clonedShader.GetShaderParameter("has_emissive");
+                            Variant emEnergyVar = clonedShader.GetShaderParameter("emissive_energy");
+                            Variant emColorVar = clonedShader.GetShaderParameter("emissive_color");
+                            float baseEmEnergy = emEnergyVar.VariantType is Variant.Type.Float or Variant.Type.Int
+                                ? emEnergyVar.AsSingle()
+                                : 0f;
+                            bool hasStaticEmissive = hasEmVar.VariantType == Variant.Type.Bool
+                                && hasEmVar.AsBool()
+                                && baseEmEnergy > 0.001f;
+                            Color baseEmColor = emColorVar.VariantType == Variant.Type.Color
+                                ? emColorVar.AsColor()
+                                : Colors.White;
+
+                            target = new LightBoundMaterialTarget(clonedShader, baseEmColor, baseEmEnergy, hasStaticEmissive);
+                            lightClonedCache[cloneKey] = target;
+                            if (!lightBoundRaw.TryGetValue(binding.LightExportRef, out var list))
+                                lightBoundRaw[binding.LightExportRef] = list = new List<LightBoundMaterialTarget>(2);
+                            list.Add(target);
+                        }
+
+                        mi.SetSurfaceOverrideMaterial(surface, target.Material);
+                    }
+                }
+
                 propsRoot.AddChild(mi);
                 RegisterNode(inst.ActorExportRef, mi);
                 if (inst.Visible && sections.Length > 0) meshInstances++;
@@ -483,6 +554,44 @@ public static class GodotLevelBuilder
             coastalFogVolumes.Add(fogVol);
         }
 
+        // 4f) Build low-lying dock/floor mist FogVolumes data-driven from placed MistLow / Arc_KillFog emitters
+        var mistFogVolumes = new List<FogVolume>();
+        var mistFogRoot = new Node3D { Name = "MistLowFog" };
+        root.AddChild(mistFogRoot);
+        FogMaterial? sharedMistFogMat = null;
+        foreach (var em in level.PlacedEmitters)
+        {
+            if (em.InitiallyHidden)
+                continue;
+
+            bool isLowMist =
+                (em.Tag?.Contains("MistLow", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (em.Label?.Contains("MistLow", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                ((em.Tag?.Equals("Arc_KillFog", StringComparison.OrdinalIgnoreCase) ?? false) &&
+                 !em.ActorName.Contains("Dust", StringComparison.OrdinalIgnoreCase));
+            if (!isLowMist)
+                continue;
+
+            sharedMistFogMat ??= new FogMaterial
+            {
+                Albedo = new Color(0.48f, 0.52f, 0.56f),
+                Emission = new Color(0.03f, 0.035f, 0.04f),
+                Density = 0.075f,
+                EdgeFade = 0.75f
+            };
+
+            var mistVol = new FogVolume
+            {
+                Name = $"MistLow_{em.ActorName}",
+                Shape = RenderingServer.FogVolumeShape.Box,
+                Size = new Vector3(6.0f, 1.4f, 6.0f),
+                Position = ToGodot(em.Position) + new Vector3(0f, 0.45f, 0f),
+                Material = sharedMistFogMat
+            };
+            mistFogRoot.AddChild(mistVol);
+            mistFogVolumes.Add(mistVol);
+        }
+
         // 5) Clustered Forward+ Lighting — place ALL map lights with GPU DistanceFade culling!
         // Only lights within ~38m of the camera shade fragments, so every room has full Rapture lighting at high FPS.
         // Hero beacons (IsHeroBeacon) bypass DistanceFade and keep their long authored range.
@@ -504,15 +613,19 @@ public static class GodotLevelBuilder
             if (placedLights >= MaxLights) break;
             if (SkyZoneRenderer.IsSkyZoneLight(l, level.SkyZone)) continue;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
+            bool isSpot = l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0;
             float range = l.IsHeroBeacon
                 ? Math.Clamp(l.RangeMeters, 1.5f, 500f)
                 : Math.Clamp(l.RangeMeters * 1.18f, 1.5f, 34f);
             float energy = l.LightType == 0 ? 0f : Math.Clamp(l.Brightness * 1.35f, 0.0f, 4.8f);
-            bool enableShadow = shadowedLights < MaxShadowedLights && l.CastShadows && l.RangeMeters >= 4.0f && energy >= 0.85f;
+            float effectiveEnergy = isSpot && l.LightType != 0 ? SpotEnergy(l.Brightness) : energy;
+            bool enableShadow = shadowedLights < MaxShadowedLights && l.LightType != 0 && l.CastShadows &&
+                                l.RangeMeters >= 4.0f && effectiveEnergy >= 0.85f;
 
             Light3D placedLightNode;
-            if (l.Kind == LevelLightKind.Spot)
+            if (isSpot)
             {
+                var projectorTex = l.ProjectionTextureRef > 0 ? matFactory.GetTexture(l.ProjectionTextureRef, level) : null;
                 var spot = new SpotLight3D
                 {
                     Name = l.ActorName,
@@ -521,7 +634,10 @@ public static class GodotLevelBuilder
                     LightEnergy = l.LightType == 0 ? 0f : SpotEnergy(l.Brightness),
                     SpotRange = range,
                     SpotAngle = SpotAngle(l.ConeDegrees),
-                    SpotAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f ? 0.85f : 1.50f,
+                    SpotAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f
+                        ? 0.85f
+                        : (l.RangeMeters >= 12f || projectorTex is not null ? 1.15f : 1.45f),
+                    LightProjector = projectorTex,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
                     DistanceFadeEnabled = !l.IsHeroBeacon,
@@ -714,6 +830,27 @@ public static class GodotLevelBuilder
             landmarks.Add(new LevelLandmark($"Setpiece ({setpiece.Label ?? setpiece.ActorName})", viewPos, lookYaw));
         }
 
+        var lightBoundMaterials = new Dictionary<int, IReadOnlyList<LightBoundMaterialTarget>>(lightBoundRaw.Count);
+        if (lightBoundRaw.Count > 0)
+        {
+            var lightsByRef = new Dictionary<int, LevelLight>(level.Lights.Count);
+            foreach (var l in level.Lights)
+                lightsByRef.TryAdd(l.ActorExportRef, l);
+
+            foreach (var (lightRef, targets) in lightBoundRaw)
+            {
+                lightBoundMaterials[lightRef] = targets;
+                if (lightsByRef.TryGetValue(lightRef, out var boundLight))
+                {
+                    ApplyBoundMaterialLightState(
+                        targets,
+                        boundLight.LightType != 0 && boundLight.Brightness > 0.01f,
+                        boundLight.Brightness,
+                        new Color(boundLight.Color.Rf, boundLight.Color.Gf, boundLight.Color.Bf));
+                }
+            }
+        }
+
         var initial = landmarks.Count > 0 ? landmarks[0] : new LevelLandmark("Origin", new Vector3(0, 2, 0), 0f);
 
         return new BuiltLevel(root, worldEnv, fillLight, initial.Position, initial.Yaw, landmarks, actorNodes,
@@ -727,8 +864,46 @@ public static class GodotLevelBuilder
             RotatingLights = rotatingLights,
             LightBeamMeshes = lightBeamMeshes,
             CoastalFogVolumes = coastalFogVolumes,
+            MistFogVolumes = mistFogVolumes,
+            LightBoundMaterials = lightBoundMaterials,
             ColliderSurfaceTypes = colliderSurfaceTypes
         };
+    }
+
+    internal static void ApplyBoundMaterialLightState(
+        IReadOnlyList<LightBoundMaterialTarget> targets,
+        bool enabled,
+        float brightness,
+        Color lightColor)
+    {
+        bool active = enabled && float.IsFinite(brightness) && brightness > 0.01f;
+        float staticMult = active ? Math.Clamp(brightness * 1.15f, 0.35f, 3.0f) : 0.0f;
+        float dynScale = active ? Math.Clamp(brightness * 1.4f, 0.45f, 3.2f) : 0.0f;
+        var tint = new Vector3(lightColor.R, lightColor.G, lightColor.B);
+        var dynColor = active ? tint * dynScale : Vector3.Zero;
+
+        foreach (var target in targets)
+        {
+            if (!GodotObject.IsInstanceValid(target.Material))
+                continue;
+
+            if (!active)
+            {
+                target.Material.SetShaderParameter("emissive_override_multiplier", 0.0f);
+                target.Material.SetShaderParameter("dynamic_light_emissive", Vector3.Zero);
+            }
+            else if (target.HasStaticEmissive)
+            {
+                target.Material.SetShaderParameter("emissive_override_multiplier", staticMult);
+                target.Material.SetShaderParameter("emissive_override_tint", tint);
+                target.Material.SetShaderParameter("dynamic_light_emissive", Vector3.Zero);
+            }
+            else
+            {
+                target.Material.SetShaderParameter("emissive_override_multiplier", 1.0f);
+                target.Material.SetShaderParameter("dynamic_light_emissive", dynColor);
+            }
+        }
     }
 
     public static FogVolume CreateCoastalFogVolume(
@@ -780,7 +955,8 @@ public static class GodotLevelBuilder
         UnrealColor ambientColor,
         UnrealColor fogColor,
         float fogDensity = 0.0085f,
-        float fogLength = 38f)
+        float fogLength = 38f,
+        float ambientEnergyScale = 1f)
     {
         if (environment is null || environment.TonemapMode == Godot.Environment.ToneMapper.Linear)
             return;
@@ -788,6 +964,8 @@ public static class GodotLevelBuilder
         var ambColor = ClampAmbientColor(ambientColor);
         var clampedFog = ClampFogColor(fogColor);
         environment.AmbientLightColor = ambColor;
+        if (float.IsFinite(ambientEnergyScale))
+            environment.AmbientLightEnergy = Math.Clamp(0.30f * ambientEnergyScale, 0.04f, 0.55f);
         environment.VolumetricFogAlbedo = clampedFog;
         environment.VolumetricFogEmission = new Color(clampedFog.R * 0.18f, clampedFog.G * 0.22f, clampedFog.B * 0.20f);
         if (float.IsFinite(fogDensity) && fogDensity > 0f)
@@ -796,7 +974,7 @@ public static class GodotLevelBuilder
             environment.VolumetricFogLength = Math.Clamp(fogLength, 16f, 64f);
     }
 
-    public static void ApplyZoneAtmosphere(Godot.Environment? environment, ZoneAtmosphereProfile profile)
+    public static void ApplyZoneAtmosphere(Godot.Environment? environment, ZoneAtmosphereProfile profile, float ambientEnergyScale = 1f)
     {
         float fogEnd = profile.DistanceFogEnabled && float.IsFinite(profile.FogEndMeters) && profile.FogEndMeters > 0f
             ? Math.Clamp(profile.FogEndMeters, 18f, 60f)
@@ -804,7 +982,7 @@ public static class GodotLevelBuilder
         float density = profile.DistanceFogEnabled
             ? Math.Clamp(0.0085f + Math.Clamp(profile.MaxFogContribution, 0f, 1f) * 0.006f, 0.004f, 0.022f)
             : 0.0085f;
-        ApplyZoneAtmosphere(environment, profile.AmbientColor, profile.FogColor, density, fogEnd);
+        ApplyZoneAtmosphere(environment, profile.AmbientColor, profile.FogColor, density, fogEnd, ambientEnergyScale);
     }
 
     private static Color ClampAmbientColor(UnrealColor c) => new(
@@ -889,6 +1067,7 @@ public static class GodotLevelBuilder
             VolumetricFogEmissionEnergy = 0.10f,
             VolumetricFogAnisotropy = 0.55f,
             VolumetricFogLength = 38f,
+            VolumetricFogSkyAffect = 0.0f,
         };
     }
 
@@ -929,7 +1108,7 @@ public static class GodotLevelBuilder
     }
 
     internal static float SpotEnergy(float brightness) => Math.Clamp(brightness * 1.35f, 0f, 4.8f) * 1.25f;
-    internal static float SpotAngle(float degrees) => Math.Clamp(degrees * 1.05f, 14f, 78f);
+    internal static float SpotAngle(float degrees) => Math.Clamp(degrees * 1.05f, 8f, 78f);
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 

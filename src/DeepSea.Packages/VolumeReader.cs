@@ -32,7 +32,13 @@ public sealed record ZoneAtmosphereProfile(
     float FogEndMeters,
     float MaxFogContribution,
     bool DistanceFogEnabled,
-    string? ReverbName);
+    string? ReverbName)
+{
+    public float AmbientHighMultiplier { get; init; } = 1f;
+    public float AmbientLowMultiplier { get; init; } = 1f;
+    public float AmbientContrastPower { get; init; } = 1f;
+    public float AmbientGroundRatio { get; init; } = 0.5f;
+}
 
 public sealed record SkyZoneInfoData(
     int ExportRef,
@@ -72,14 +78,25 @@ public sealed class VolumeReader
         return map;
     }
 
-    public LevelVolume? TryReadVolume(UnrealPackage pkg, ExportEntry exp, PropertyBag instanceProps, string? label)
+    internal bool TryComputeTransformedBrushBounds(
+        UnrealPackage pkg, ExportEntry exp, PropertyBag instanceProps,
+        out Vector3 center, out Vector3 halfExtents) =>
+        TryComputeTransformedBrushGeometry(pkg, exp, instanceProps, 0.25f, out center, out halfExtents, out _, out _);
+
+    private bool TryComputeTransformedBrushGeometry(
+        UnrealPackage pkg, ExportEntry exp, PropertyBag instanceProps, float minHalfExtent,
+        out Vector3 center, out Vector3 halfExtents, out Vector3[] worldTris, out PropertyBag effective)
     {
+        center = default;
+        halfExtents = default;
+        worldTris = [];
+
         int brushRef = instanceProps.GetObjectRef("Brush", 0);
-        var effective = ResolveEffectiveProperties(pkg, exp.ClassIndex, instanceProps);
+        effective = ResolveEffectiveProperties(pkg, exp.ClassIndex, instanceProps);
         if (brushRef <= 0)
             brushRef = effective.GetObjectRef("Brush", 0);
         if (brushRef <= 0)
-            return null;
+            return false;
 
         BspModel brushModel;
         try
@@ -88,7 +105,7 @@ public sealed class VolumeReader
         }
         catch (InvalidDataException)
         {
-            return null;
+            return false;
         }
 
         var location = effective.GetVector3("Location") ?? Vector3.Zero;
@@ -106,7 +123,7 @@ public sealed class VolumeReader
         if (localTris.Length == 0 && brushModel.Nodes.Length > 0)
             localTris = BuildFallbackBrushTriangles(brushModel);
 
-        var worldTris = new Vector3[localTris.Length];
+        worldTris = new Vector3[localTris.Length];
         if (localTris.Length > 0)
         {
             float det = Vector3.Dot(bx, Vector3.Cross(by, bz));
@@ -145,10 +162,19 @@ public sealed class VolumeReader
         }
 
         if (!IsFinite(min) || !IsFinite(max))
-            return null;
+            return false;
 
-        var position = (min + max) * 0.5f;
-        var halfExtents = Vector3.Max((max - min) * 0.5f, new Vector3(0.05f, 0.05f, 0.05f));
+        center = (min + max) * 0.5f;
+        halfExtents = Vector3.Max((max - min) * 0.5f, new Vector3(minHalfExtent, minHalfExtent, minHalfExtent));
+        return true;
+    }
+
+    public LevelVolume? TryReadVolume(UnrealPackage pkg, ExportEntry exp, PropertyBag instanceProps, string? label)
+    {
+        if (!TryComputeTransformedBrushGeometry(
+                pkg, exp, instanceProps, 0.05f,
+                out var position, out var halfExtents, out var worldTris, out var effective))
+            return null;
 
         float damagePerSec = effective.TryGet("DamagePerSec", out var dpsProp) && dpsProp.Value is float dps
             ? dps
@@ -242,6 +268,23 @@ public sealed class VolumeReader
 
         string? reverbName = ReadReverbName(pkg, effective);
 
+        float ambientHighMult = effective.GetFloat("CurrentAmbientColorHighMultiplier", 1f);
+        if (!float.IsFinite(ambientHighMult) || ambientHighMult < 0f)
+            ambientHighMult = 1f;
+
+        float ambientLowMult = effective.GetFloat("CurrentAmbientColorLowMultiplier", 1f);
+        if (!float.IsFinite(ambientLowMult) || ambientLowMult < 0f)
+            ambientLowMult = 1f;
+
+        float ambientContrast = effective.GetFloat("CurrentAmbientContrastPower", 1f);
+        if (!float.IsFinite(ambientContrast) || ambientContrast <= 0f)
+            ambientContrast = 1f;
+
+        float ambientGroundRatio = effective.GetFloat("CurrentAmbientXGroundRatio", 0.5f);
+        if (!float.IsFinite(ambientGroundRatio))
+            ambientGroundRatio = 0.5f;
+        ambientGroundRatio = Math.Clamp(ambientGroundRatio, 0f, 1f);
+
         return new ZoneAtmosphereProfile(
             exp.Index,
             exp.Name,
@@ -253,7 +296,13 @@ public sealed class VolumeReader
             fogEndUu * UnrealCoords.UnitToMeters,
             maxFogContribution,
             distanceFogEnabled,
-            reverbName);
+            reverbName)
+        {
+            AmbientHighMultiplier = ambientHighMult,
+            AmbientLowMultiplier = ambientLowMult,
+            AmbientContrastPower = ambientContrast,
+            AmbientGroundRatio = ambientGroundRatio
+        };
     }
 
     public SkyZoneInfoData ReadSkyZoneInfo(UnrealPackage pkg, ExportEntry exp, PropertyBag instanceProps)

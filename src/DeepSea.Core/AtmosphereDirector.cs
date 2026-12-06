@@ -84,6 +84,20 @@ public sealed class AtmosphereDirector
     public float FogEndMeters { get; private set; }
     public float MaxFogContribution { get; private set; }
     public bool DistanceFogEnabled { get; private set; }
+    public float AmbientEnergyScale { get; private set; } = 1f;
+
+    public static float ComputeAmbientEnergyScale(ZoneAtmosphereProfile zone)
+    {
+        ArgumentNullException.ThrowIfNull(zone);
+        float multH = zone.AmbientHighMultiplier;
+        if (!float.IsFinite(multH) || multH <= 1f)
+        {
+            bool interiorDarkZone = !string.IsNullOrWhiteSpace(zone.ReverbName) && !zone.DistanceFogEnabled;
+            return interiorDarkZone ? 0.35f : 0.65f;
+        }
+
+        return Math.Clamp(0.65f + 0.16f * MathF.Log2(multH), 0.65f, 1.55f);
+    }
 
     public ZoneAtmosphereProfile? ResolveZoneAt(Vector3 godotPos)
     {
@@ -139,6 +153,7 @@ public sealed class AtmosphereDirector
         FogEndMeters = Lerp(FogEndMeters, target.FogEndMeters, blend);
         MaxFogContribution = Lerp(MaxFogContribution, target.MaxFogContribution, blend);
         DistanceFogEnabled = target.DistanceFogEnabled;
+        AmbientEnergyScale = Lerp(AmbientEnergyScale, ComputeAmbientEnergyScale(target), blend);
     }
 
     private ZoneAtmosphereProfile? TryResolveBspZone(Vector3 godotPos)
@@ -223,6 +238,7 @@ public sealed class AtmosphereDirector
         FogEndMeters = zone.FogEndMeters;
         MaxFogContribution = zone.MaxFogContribution;
         DistanceFogEnabled = zone.DistanceFogEnabled;
+        AmbientEnergyScale = ComputeAmbientEnergyScale(zone);
     }
 
     private static Vector3 ToLinearRgb(UnrealColor c) => new(c.Rf, c.Gf, c.Bf);

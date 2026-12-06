@@ -80,6 +80,13 @@ public sealed class GodotMaterialFactory
         return _materialCache[key] = created;
     }
 
+    public static Material CloneForDynamicLightBinding(Material source)
+    {
+        if (source is ShaderMaterial shaderMat)
+            return (ShaderMaterial)shaderMat.Duplicate(false);
+        return (Material)source.Duplicate(false);
+    }
+
     internal Material GetFirstPersonEffect(int materialRef, BsmLevelData level, MaterialBlendMode? emitterBlend)
     {
         if (!level.Materials.TryGetValue(materialRef, out var source))
@@ -234,16 +241,25 @@ public sealed class GodotMaterialFactory
                                     ContainsAny(m.FullName, "agg_", "aggressor", "toasty", "rosebud", "ladysmith",
                                         "babyjane", "thug", "splicer", "gatherer", "cohen", "steinman", "atlas",
                                         "ryan", "skin", "face", "hair", "hand", "human", "corpse", "body");
+        bool isMetalSurfaceType = m.SurfaceType is "ThickMetal" or "ThinMetal" or "ElectricalMetal" or "Metal";
+        bool isStoneSurfaceType = m.SurfaceType is "Stone" or "Concrete";
+        bool looksExplicitNonMetal = ContainsAny(m.FullName, "travertine", "granite", "marble", "stone", "slate",
+                                         "concrete", "plaster", "stucco", "brick", "carpet", "rug", "cloth",
+                                         "fabric", "wood", "paper", "cardboard", "wall_");
+        bool hasSpecDetail = m.SpecularBrightness >= 1.5f || m.SpecularTextureRef > 0 || m.SpecularMaskRef > 0;
         bool looksMatteTextileOrStone = ContainsAny(m.FullName, "carpet", "rug", "cloth", "fabric", "velvet",
                                             "curtain", "drape", "paper", "poster", "cardboard", "book", "wood",
-                                            "plaster", "stucco", "brick", "concrete", "dirt", "rubble", "debris",
+                                            "plaster", "stucco", "brick", "dirt", "rubble", "debris",
                                             "leather", "luggage", "suitcase", "couch", "sofa", "chair", "bed",
-                                            "towel", "pillow", "mattress", "canvas", "chalk", "wall_");
-        bool looksPolishedStone = ContainsAny(m.FullName, "marble", "granite", "tile", "porcelain", "ceramic");
+                                            "towel", "pillow", "mattress", "canvas", "chalk", "wall_") ||
+                                        (ContainsAny(m.FullName, "concrete") && !hasSpecDetail);
+        bool looksWetOrPolishedStone = ContainsAny(m.FullName, "marble", "granite", "tile", "porcelain", "ceramic", "wet", "slate", "travertine") ||
+                                       (isStoneSurfaceType && hasSpecDetail);
         bool looksMetallic = !looksCharacterOrSkin && !looksMatteTextileOrStone &&
-                             ContainsAny(m.FullName, "metal", "brass", "gold", "chrome", "steel", "pipe",
-                                 "iron", "copper", "bronze", "bathysphere", "bouncer", "drill", "wrench",
-                                 "pistol", "gunmetal", "shutter", "elevator", "grate", "grille", "railing", "gear");
+                             ((isMetalSurfaceType && !looksExplicitNonMetal) ||
+                              ContainsAny(m.FullName, "metal", "brass", "gold", "chrome", "steel", "pipe",
+                                  "iron", "copper", "bronze", "bathysphere", "bouncer", "drill", "wrench",
+                                  "pistol", "gunmetal", "shutter", "elevator", "grate", "grille", "railing", "gear"));
 
         if (isGlass)
         {
@@ -251,7 +267,7 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("base_metallic", 0.10f);
             mat.SetShaderParameter("opacity_scale", 0.55f);
         }
-        else if (looksMatteTextileOrStone && !looksPolishedStone)
+        else if (looksMatteTextileOrStone && !looksWetOrPolishedStone)
         {
             mat.SetShaderParameter("base_roughness", Math.Clamp(MathF.Max(roughness, 0.85f), 0.85f, 0.96f));
             mat.SetShaderParameter("base_metallic", 0.0f);
@@ -266,15 +282,18 @@ public sealed class GodotMaterialFactory
         }
         else if (looksMetallic)
         {
-            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.68f, 0.22f, 0.58f));
-            mat.SetShaderParameter("base_metallic", 0.68f);
-            mat.SetShaderParameter("base_specular", 0.55f);
+            bool warmBrassOrBronze = ContainsAny(m.FullName, "brass", "bronze", "gold", "chrome", "statue", "lamp", "plaque", "medallion")
+                                     || m.SurfaceType == "ThickMetal";
+            float metalBase = warmBrassOrBronze ? 0.76f : 0.64f;
+            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.62f, 0.22f, 0.48f));
+            mat.SetShaderParameter("base_metallic", metalBase);
+            mat.SetShaderParameter("base_specular", Math.Clamp(0.46f + specFactor * 0.16f, 0.44f, 0.62f));
         }
-        else if (looksPolishedStone)
+        else if (looksWetOrPolishedStone)
         {
-            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.88f, 0.34f, 0.68f));
+            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.84f, 0.32f, 0.68f));
             mat.SetShaderParameter("base_metallic", 0.0f);
-            mat.SetShaderParameter("base_specular", Math.Clamp(0.24f + specFactor * 0.22f, 0.22f, 0.46f));
+            mat.SetShaderParameter("base_specular", Math.Clamp(0.26f + specFactor * 0.24f, 0.24f, 0.50f));
         }
         else
         {
@@ -298,6 +317,7 @@ public sealed class GodotMaterialFactory
         }
 
         // Exact masked emission: never light up entire pillars/frames when EmissiveMask selects only a tiny sconce!
+        bool boundEmissiveMask = false;
         bool maskedColorEmission = m.HasFacingColorEmission && m.EmissiveMaskRef > 0;
         if ((m.EmissionTextureRef > 0 || maskedColorEmission) && m.EmissiveBrightness > 0.01f)
         {
@@ -318,8 +338,17 @@ public sealed class GodotMaterialFactory
                     mat.SetShaderParameter("has_emissive_mask", true);
                     mat.SetShaderParameter("emissive_mask_tex", emMask);
                     mat.SetShaderParameter("emissive_mask_ch", m.EmissiveMaskChannel);
+                    boundEmissiveMask = true;
                 }
             }
+        }
+
+        if (!boundEmissiveMask && m.EmissiveMaskRef > 0 && (shader == _pbrOpaque || shader == _pbrOpaque2S) &&
+            GetTexture(m.EmissiveMaskRef, level) is { } dynamicEmMask)
+        {
+            mat.SetShaderParameter("has_emissive_mask", true);
+            mat.SetShaderParameter("emissive_mask_tex", dynamicEmMask);
+            mat.SetShaderParameter("emissive_mask_ch", m.EmissiveMaskChannel);
         }
 
         // FacingShader grazing-angle Fresnel rim highlight — keep subtle so skin/cloth doesn't look like shiny latex!

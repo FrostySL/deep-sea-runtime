@@ -3,6 +3,8 @@ using static DeepSea.Packages.ScriptedSequenceReader;
 
 namespace DeepSea.Packages;
 
+public readonly record struct MaterialLightBinding(int LightExportRef, int MaterialSlot);
+
 public sealed record PlacedMeshInstance(
     int ActorExportRef,
     string ActorName,
@@ -18,6 +20,7 @@ public sealed record PlacedMeshInstance(
 {
     /// <summary>Level material keys by native mesh slot. Missing and zero slots use the mesh material.</summary>
     public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
+    public IReadOnlyList<MaterialLightBinding>? MaterialLightBindings { get; init; }
     public string? Tag { get; init; }
     public string? AttachTag { get; init; }
 
@@ -149,6 +152,7 @@ public sealed record LevelDoor(
     public string? OpenAnimationName { get; init; }
     public string? CloseAnimationName { get; init; }
     public bool CanBeUsed { get; init; } = true;
+    public bool BlocksPlayers { get; init; } = true;
     public string? OpenSoundSchema { get; init; }
     public string? CloseSoundSchema { get; init; }
 }
@@ -867,14 +871,18 @@ public static class BsmLevelLoader
             if (cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
                 cls.EndsWith("Light", StringComparison.OrdinalIgnoreCase))
             {
-                var light = TryBuildLight(exp, sceneProps);
+                var light = TryBuildLight(exp, sceneProps, props.Contains("LightCone"));
                 if (light is not null && actorInfo?.EffectiveProperties is { } metadata &&
                     metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
                     defaults.ResolveExport(new(owner, metadata.Properties.GetObjectRef("ShadowProjectionMask")), pkg) is { } mask)
                 {
                     int textureId = LevelRef(mask);
                     textureOwners.TryAdd(textureId, mask);
-                    light = light with { ProjectionTextureRef = textureId };
+                    light = light with
+                    {
+                        ProjectionTextureRef = textureId,
+                        Kind = light.Kind == LevelLightKind.Omni ? LevelLightKind.Spot : light.Kind
+                    };
                 }
                 if (light is not null) lights.Add(light);
                 continue;
@@ -883,7 +891,7 @@ public static class BsmLevelLoader
             if (cls.Equals("TriggerVolume", StringComparison.OrdinalIgnoreCase) ||
                 cls.Equals("TriggerRadius", StringComparison.OrdinalIgnoreCase))
             {
-                var tz = TryBuildTriggerZone(pkg, exp, cls, props, actorLabel);
+                var tz = TryBuildTriggerZone(pkg, exp, cls, props, actorLabel, volumeReader);
                 if (tz is not null) triggerZones.Add(tz);
                 continue;
             }
@@ -923,7 +931,10 @@ public static class BsmLevelLoader
                 float width = Math.Clamp(props.GetFloat("PathCollisionRadius", 85f) * 2f * UnrealCoords.UnitToMeters, 1.4f, 4.2f);
                 float height = Math.Clamp(props.GetFloat("CollisionHeight", 125f) * 2f * UnrealCoords.UnitToMeters, 2.2f, 4.2f);
                 bool locked = props.GetBool("bLocked", false);
-                doors.Add(new LevelDoor(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(dloc), dyaw, width, height, locked));
+                doors.Add(new LevelDoor(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(dloc), dyaw, width, height, locked)
+                {
+                    BlocksPlayers = sceneProps.GetBool("bBlockPlayers", true)
+                });
             }
             else if (TryClassifyEnemySpawn(cls) is { } ekind && props.GetVector3("Location") is { } eloc)
             {
@@ -977,6 +988,7 @@ public static class BsmLevelLoader
                 pos, bx, by, bz, !hidden, collidable)
             {
                 MaterialOverrideRefs = LoadSkinMaterials(actorInfo?.EffectiveProperties),
+                MaterialLightBindings = ReadMaterialLightBindings(pkg, defaults, sceneProps),
                 AttachTag = ReadCleanName(sceneProps, "AttachTag"),
                 Tag = ReadCleanName(sceneProps, "Tag")
             });
@@ -1006,6 +1018,7 @@ public static class BsmLevelLoader
                         info.Position, info.BasisX, info.BasisY, info.BasisZ, info.Visible, col)
                     {
                         MaterialOverrideRefs = LoadSkinMaterials(info.EffectiveProperties),
+                        MaterialLightBindings = ReadMaterialLightBindings(pkg, defaults, props),
                         AttachTag = ReadCleanName(props, "AttachTag"),
                         Tag = ReadCleanName(props, "Tag")
                     });
@@ -1298,6 +1311,7 @@ public static class BsmLevelLoader
                              !fullDoorProps.GetBool("bOnlyOpenWithScript", false) &&
                              !fullDoorProps.GetBool("bDisabled", false) &&
                              (isShockDoor || hasUsedReactions || showHudElements);
+            bool blocksPlayers = fullDoorProps.GetBool("bBlockPlayers", true);
 
             var (openSchema, closeSchema) = ResolveDoorSoundSchemas(pkg, info.Actor.ClassIndex, doorSoundSchemas, fullDoorProps);
 
@@ -1318,6 +1332,7 @@ public static class BsmLevelLoader
                 OpenAnimationName = ReadCleanName(metadata.Properties, "OpenAnimationName"),
                 CloseAnimationName = ReadCleanName(metadata.Properties, "CloseAnimationName"),
                 CanBeUsed = canBeUsed,
+                BlocksPlayers = blocksPlayers,
                 OpenSoundSchema = openSchema,
                 CloseSoundSchema = closeSchema
             };
@@ -1916,7 +1931,7 @@ public static class BsmLevelLoader
     }
 
     private static LevelTriggerZone? TryBuildTriggerZone(
-        UnrealPackage pkg, ExportEntry exp, string cls, PropertyBag props, string? label)
+        UnrealPackage pkg, ExportEntry exp, string cls, PropertyBag props, string? label, VolumeReader volumeReader)
     {
         var loc = props.GetVector3("Location") ?? Vector3.Zero;
         bool onlyOnce = props.GetBool("TriggerOnlyOnce", false);
@@ -1929,30 +1944,10 @@ public static class BsmLevelLoader
                 UnrealCoords.ToGodotPoint(loc), new Vector3(rad, rad, rad), rad);
         }
 
-        int brushRef = props.GetObjectRef("Brush", 0);
-        if (brushRef > 0)
+        if (volumeReader.TryComputeTransformedBrushBounds(pkg, exp, props, out var center, out var half) &&
+            float.IsFinite(center.X) && half.X < 150f && half.Y < 150f && half.Z < 150f)
         {
-            try
-            {
-                var model = BspModelReader.ReadBspModel(pkg, brushRef);
-                if (model.Points.Length > 0)
-                {
-                    var prePivot = props.GetVector3("PrePivot") ?? Vector3.Zero;
-                    var min = new Vector3(float.PositiveInfinity);
-                    var max = new Vector3(float.NegativeInfinity);
-                    foreach (var pt in model.Points)
-                    {
-                        var g = UnrealCoords.ToGodotPoint(pt + loc - prePivot);
-                        min = Vector3.Min(min, g);
-                        max = Vector3.Max(max, g);
-                    }
-                    var center = (min + max) * 0.5f;
-                    var half = Vector3.Max((max - min) * 0.5f, new Vector3(0.4f, 0.4f, 0.4f));
-                    if (float.IsFinite(center.X) && half.X < 150f && half.Y < 150f && half.Z < 150f)
-                        return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce, center, half, 0f);
-                }
-            }
-            catch { }
+            return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce, center, half, 0f);
         }
 
         // Fallback box around Location
@@ -1962,7 +1957,42 @@ public static class BsmLevelLoader
             UnrealCoords.ToGodotPoint(loc), new Vector3(cr, ch, cr), 0f);
     }
 
-    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props)
+    private static IReadOnlyList<MaterialLightBinding>? ReadMaterialLightBindings(
+        UnrealPackage pkg, ClassDefaultsReader defaults, PropertyBag props)
+    {
+        var modifierRefs = props.GetObjectRefArray("MaterialModifiers");
+        if (modifierRefs is null || modifierRefs.Count == 0)
+            return null;
+
+        List<MaterialLightBinding>? bindings = null;
+        foreach (int modRef in modifierRefs)
+        {
+            if (modRef <= 0 || pkg.GetExport(modRef) is not { } modExp)
+                continue;
+
+            string cls = pkg.GetClassName(modExp);
+            if (!cls.Equals("MaterialColorFromLight", StringComparison.OrdinalIgnoreCase) &&
+                !defaults.IsDerivedFrom(pkg, modExp.ClassIndex, "MaterialColorFromLight"))
+                continue;
+
+            try
+            {
+                var modProps = PropertyReader.ReadObjectProperties(pkg, modExp, out _, isActor: false);
+                int lightRef = modProps.GetObjectRef("LightActor", 0);
+                if (lightRef <= 0)
+                    continue;
+
+                int slot = Math.Max(0, modProps.GetInt("MaterialSlot", 0));
+                bindings ??= new List<MaterialLightBinding>(modifierRefs.Count);
+                bindings.Add(new MaterialLightBinding(lightRef, slot));
+            }
+            catch (InvalidDataException) { }
+        }
+
+        return bindings?.AsReadOnly();
+    }
+
+    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props, bool hasExplicitLightCone = false)
     {
         int lightType = props.GetInt("LightType", 1); // LT_Steady = 1 (keep LT_None = 0 so scripts can turn them on!)
         float brightness = props.GetFloat("LightBrightness", 1.0f);
@@ -1976,7 +2006,9 @@ public static class BsmLevelLoader
         var rot = props.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
         var color = props.GetColor("LightColor") ?? new UnrealColor(255, 255, 255, 255);
         int effect = props.GetInt("LightEffect", 0);
+        bool hasCone = props.TryGet("LightCone", out var coneProp) && coneProp.Value is int or byte;
         int coneByte = props.GetInt("LightCone", 128);
+        int projMaskRef = props.GetObjectRef("ShadowProjectionMask", 0);
         byte period = (byte)Math.Clamp(props.GetInt("LightPeriod", 32), 0, 255);
         byte phase = (byte)Math.Clamp(props.GetInt("LightPhase", 0), 0, 255);
         bool castShadows = props.GetBool("bCastsShadowMapShadows", false) ||
@@ -1984,11 +2016,13 @@ public static class BsmLevelLoader
                            props.GetBool("bCastDynamicShadows", false) ||
                            props.GetBool("bCastStaticShadow", false);
 
+        bool isSpot = effect == 2 ||
+            (effect is not (1 or 3) && (projMaskRef != 0 || hasExplicitLightCone || (hasCone && coneByte > 0 && coneByte != 128)));
         var kind = effect switch
         {
             2 => LevelLightKind.Spot,
             1 or 3 => LevelLightKind.Directional,
-            _ => LevelLightKind.Omni
+            _ => isSpot ? LevelLightKind.Spot : LevelLightKind.Omni
         };
 
         var (_, bx, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, rot, 1f, Vector3.One, Vector3.Zero);

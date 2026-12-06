@@ -15,6 +15,7 @@ public sealed class PackageEmitterPlayer
         public Node3D Root { get; }
         public Vector3 WorldPosition { get; }
         public List<CpuParticles3D> Particles { get; }
+        public float CullDistanceMeters { get; }
         public bool ScriptVisible { get; set; }
         public bool DistancePaused { get; set; }
 
@@ -23,13 +24,15 @@ public sealed class PackageEmitterPlayer
             Node3D root,
             Vector3 worldPosition,
             List<CpuParticles3D> particles,
-            bool scriptVisible)
+            bool scriptVisible,
+            float cullDistanceMeters)
         {
             Data = data;
             Root = root;
             WorldPosition = worldPosition;
             Particles = particles;
             ScriptVisible = scriptVisible;
+            CullDistanceMeters = cullDistanceMeters;
         }
     }
 
@@ -51,7 +54,7 @@ public sealed class PackageEmitterPlayer
     }
 
     private const float MaxActiveDistanceMeters = 220f;
-    private const float MaxActiveDistanceSq = MaxActiveDistanceMeters * MaxActiveDistanceMeters;
+    private const float MinUniformSpriteMeters = 0.032f;
 
     private readonly Node3D _placedRoot;
     private readonly Node3D _effectRoot;
@@ -110,6 +113,14 @@ public sealed class PackageEmitterPlayer
         ConfigureResources(level, matFactory, sharedStaticMeshes);
         ClearPlacedEmitters();
 
+        var cullDistancesMeters = new Dictionary<int, float>();
+        foreach (var meta in level.PlacementMetadata)
+        {
+            float cullUu = meta.EffectiveProperties.Properties.GetFloat("CullDistance", 0f);
+            if (float.IsFinite(cullUu) && cullUu > 0f)
+                cullDistancesMeters[meta.Actor.Index] = cullUu * 0.01f;
+        }
+
         foreach (var placed in level.PlacedEmitters)
         {
             if (placed.SubEmitters.Count == 0)
@@ -130,7 +141,8 @@ public sealed class PackageEmitterPlayer
             };
 
             bool startVisible = !placed.InitiallyHidden;
-            var particles = BuildSubEmitterNodes(root, placed.SubEmitters, startVisible);
+            float cullMeters = cullDistancesMeters.GetValueOrDefault(placed.ActorExportRef);
+            var particles = BuildSubEmitterNodes(root, placed.SubEmitters, startVisible, cullMeters);
             if (particles.Count == 0)
             {
                 root.QueueFree();
@@ -140,7 +152,7 @@ public sealed class PackageEmitterPlayer
             root.Visible = startVisible;
             _placedRoot.AddChild(root);
 
-            var entry = new PlacedEmitterEntry(placed, root, pos, particles, startVisible);
+            var entry = new PlacedEmitterEntry(placed, root, pos, particles, startVisible, cullMeters);
             _placed.Add(entry);
             _placedByActorRef[placed.ActorExportRef] = entry;
 
@@ -166,7 +178,8 @@ public sealed class PackageEmitterPlayer
         Vector3 worldPos,
         Node3D? attachParent,
         bool attachToSource,
-        long instanceId)
+        long instanceId,
+        float cullDistanceMeters = 0f)
     {
         if (template.SubEmitters.Count == 0)
             return false;
@@ -185,7 +198,7 @@ public sealed class PackageEmitterPlayer
             _effectRoot.AddChild(root);
         }
 
-        var particles = BuildSubEmitterNodes(root, template.SubEmitters, emitting: true);
+        var particles = BuildSubEmitterNodes(root, template.SubEmitters, emitting: true, cullDistanceMeters);
         if (particles.Count == 0)
         {
             root.QueueFree();
@@ -276,7 +289,10 @@ public sealed class PackageEmitterPlayer
             }
 
             Vector3 pos = entry.Root.IsInsideTree() ? entry.Root.GlobalPosition : entry.WorldPosition;
-            bool inRange = pos.DistanceSquaredTo(cameraPos) <= MaxActiveDistanceSq;
+            float maxDist = entry.CullDistanceMeters > 0f
+                ? MathF.Min(MaxActiveDistanceMeters, entry.CullDistanceMeters + 3f)
+                : MaxActiveDistanceMeters;
+            bool inRange = pos.DistanceSquaredTo(cameraPos) <= maxDist * maxDist;
             if (inRange != !entry.DistancePaused)
             {
                 entry.DistancePaused = !inRange;
@@ -359,13 +375,14 @@ public sealed class PackageEmitterPlayer
     private List<CpuParticles3D> BuildSubEmitterNodes(
         Node3D parent,
         IReadOnlyList<SubEmitterTemplate> subEmitters,
-        bool emitting)
+        bool emitting,
+        float cullDistanceMeters)
     {
         var nodes = new List<CpuParticles3D>(subEmitters.Count);
         for (int i = 0; i < subEmitters.Count; i++)
         {
             var sub = subEmitters[i];
-            var p = CreateSubEmitterNode(sub, i, emitting);
+            var p = CreateSubEmitterNode(sub, i, emitting, cullDistanceMeters);
             if (p is null)
                 continue;
             parent.AddChild(p);
@@ -374,7 +391,8 @@ public sealed class PackageEmitterPlayer
         return nodes;
     }
 
-    private CpuParticles3D? CreateSubEmitterNode(SubEmitterTemplate sub, int index, bool emitting)
+    private CpuParticles3D? CreateSubEmitterNode(
+        SubEmitterTemplate sub, int index, bool emitting, float cullDistanceMeters)
     {
         float lifeMin = MathF.Max(0.05f, sub.LifetimeMin);
         float lifeMax = MathF.Max(lifeMin, sub.LifetimeMax);
@@ -405,20 +423,10 @@ public sealed class PackageEmitterPlayer
         else
         {
             var mat = GetOrCreateParticleMaterial(sub, !oneShot);
-            float maxX = MathF.Max(MathF.Abs(sub.SizeMin.X), MathF.Abs(sub.SizeMax.X));
-            float maxY = MathF.Max(MathF.Abs(sub.SizeMin.Y), MathF.Abs(sub.SizeMax.Y));
-            float maxZ = MathF.Max(MathF.Abs(sub.SizeMin.Z), MathF.Abs(sub.SizeMax.Z));
-            float width = maxX > 1e-4f ? maxX : (maxZ > 1e-4f ? maxZ : 0.25f);
-            float height = maxY > 1e-4f ? maxY : width;
-            width = Math.Clamp(width, 0.01f, 24f);
-            height = Math.Clamp(height, 0.01f, 24f);
-
+            var (width, height, sMin, sMax) = ComputeSpriteQuadSizeAndScale(sub);
             mesh = new QuadMesh { Size = new Vector2(width, height), Material = mat };
-
-            float minMag = MathF.Max(MathF.Abs(sub.SizeMin.X), MathF.Abs(sub.SizeMin.Y));
-            float maxMag = MathF.Max(width, height);
-            scaleMax = 1f;
-            scaleMin = (minMag > 1e-4f && maxMag > 1e-4f) ? Math.Clamp(minMag / maxMag, 0.1f, 1f) : 1f;
+            scaleMin = sMin;
+            scaleMax = sMax;
         }
 
         var velMin = ToGodot(sub.VelocityMin);
@@ -511,7 +519,73 @@ public sealed class PackageEmitterPlayer
             p.AnimSpeedMax = 1f;
         }
 
+        if (cullDistanceMeters > 0f)
+        {
+            p.VisibilityRangeEnd = cullDistanceMeters;
+            p.VisibilityRangeEndMargin = MathF.Min(2.5f, cullDistanceMeters * 0.15f);
+            p.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
+        }
+        else
+        {
+            p.VisibilityRangeEnd = 0f;
+        }
+
         return p;
+    }
+
+    private static (float Width, float Height, float ScaleMin, float ScaleMax) ComputeSpriteQuadSizeAndScale(
+        SubEmitterTemplate sub)
+    {
+        float rawMinX = MathF.Abs(sub.SizeMin.X);
+        float rawMaxX = MathF.Abs(sub.SizeMax.X);
+        float rawMinZ = MathF.Abs(sub.SizeMin.Z);
+        float rawMaxZ = MathF.Abs(sub.SizeMax.Z);
+
+        // UE SpriteEmitter authors width in UE.X (Godot.X) and height in UE.Y (Godot.Z),
+        // while UE.Z (Godot.Y) is an unused 3D axis default (0.0 or 1.0 m).
+        // When UE.Y was left untouched at 0 or 100 UU (1.0 m), size the quad uniformly from X.
+        bool untouchedZ =
+            (rawMinZ < 1e-4f && rawMaxZ < 1e-4f) ||
+            (MathF.Abs(rawMinZ - 1f) < 1e-3f && MathF.Abs(rawMaxZ - 1f) < 1e-3f);
+
+        float maxW = MathF.Max(rawMinX, rawMaxX);
+        float minW = MathF.Min(rawMinX, rawMaxX);
+        if (maxW < 1e-4f)
+        {
+            maxW = untouchedZ ? 0.25f : MathF.Max(rawMinZ, rawMaxZ);
+            minW = untouchedZ ? maxW : MathF.Min(rawMinZ, rawMaxZ);
+        }
+
+        float maxH;
+        float minH;
+        if (untouchedZ)
+        {
+            if (maxW < 0.025f)
+            {
+                float ratio = minW > 1e-5f ? Math.Clamp(minW / maxW, 0.25f, 1f) : 0.7f;
+                maxW = MinUniformSpriteMeters;
+                minW = maxW * ratio;
+            }
+            maxH = maxW;
+            minH = minW;
+        }
+        else
+        {
+            maxH = MathF.Max(rawMinZ, rawMaxZ);
+            minH = MathF.Min(rawMinZ, rawMaxZ);
+            if (maxH < 1e-4f)
+            {
+                maxH = maxW;
+                minH = minW;
+            }
+        }
+
+        float width = Math.Clamp(maxW, 0.01f, 24f);
+        float height = Math.Clamp(maxH, 0.01f, 24f);
+        float minRatioW = width > 1e-4f ? minW / width : 1f;
+        float minRatioH = height > 1e-4f ? minH / height : 1f;
+        float scaleMin = Math.Clamp(untouchedZ ? minRatioW : (minRatioW + minRatioH) * 0.5f, 0.1f, 1f);
+        return (width, height, scaleMin, 1f);
     }
 
     private StandardMaterial3D GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook)
