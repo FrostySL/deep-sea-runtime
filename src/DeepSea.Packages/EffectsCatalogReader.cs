@@ -17,12 +17,24 @@ public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyLi
     public int VolumeCategory { get; init; }
 }
 
+public sealed record VisualEffectLightBinding(
+    UnrealColor Color,
+    float Brightness,
+    float RadiusMeters,
+    byte LightType,
+    byte LightEffect,
+    float ConeDegrees,
+    byte LightPeriod,
+    float LifeSpanSeconds,
+    string? SpawnedLabel);
+
 public sealed record VisualEffectBinding(string Tag, string SpecName, string? EffectClassName,
     VisualEffectKind Kind, string? AttachmentBone, bool AttachToSource)
 {
     public CameraAnimationBinding? CameraAnimation { get; init; }
     public FacingEmissionEffectBinding? FacingEmission { get; init; }
     public DepthOfFieldEffectBinding? DepthOfField { get; init; }
+    public VisualEffectLightBinding? SpawnedLight { get; init; }
 }
 
 public sealed record CameraAnimationBinding(string ClipName, bool Loop, bool ApplyRotationToPlayer)
@@ -51,6 +63,7 @@ public sealed record AliveVisualSpawnBinding(string SourceClassName, string Spec
     public float SpawnedLightBrightness { get; init; }
     public float SpawnedLightRadius { get; init; }
     public byte SpawnedLightType { get; init; }
+    public byte SpawnedLightEffect { get; init; }
     public float SpawnedLightConeDegrees { get; init; }
     public IReadOnlyList<PackageObjectReference>? DefaultSkinReferences { get; init; }
     public IReadOnlyList<int>? DefaultSkinMaterialRefs { get; init; }
@@ -128,6 +141,7 @@ public static partial class EffectsCatalogReader
         float SpawnedLightBrightness,
         float SpawnedLightRadius,
         byte SpawnedLightType,
+        byte SpawnedLightEffect,
         float SpawnedLightConeDegrees,
         IReadOnlyList<PackageObjectReference>? DefaultSkinReferences);
 
@@ -148,6 +162,7 @@ public static partial class EffectsCatalogReader
         var handEffectClasses = new Dictionary<int, FirstPersonEffectClass?>();
         var cameraSettings = new Dictionary<int, CameraAnimationBinding?>();
         var depthOfFieldSettings = new Dictionary<int, DepthOfFieldEffectBinding?>();
+        var lightSettings = new Dictionary<int, VisualEffectLightBinding?>();
         var modSpecs = new Dictionary<string, ModEffectBinding>(StringComparer.OrdinalIgnoreCase);
         var boundSoundSpecs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var responses = new List<(ExportEntry Export, string SpecClass)>();
@@ -224,12 +239,16 @@ public static partial class EffectsCatalogReader
                                     if (!depthOfFieldSettings.TryGetValue(effect.Reference, out var depthOfField))
                                         depthOfFieldSettings[effect.Reference] = depthOfField =
                                             ReadDepthOfField(package, defaults, effect.Reference);
+                                    if (!lightSettings.TryGetValue(effect.Reference, out var spawnedLight))
+                                        lightSettings[effect.Reference] = spawnedLight =
+                                            ReadVisualEffectLight(package, defaults, effect.Reference);
                                     Add(visuals, tag, new VisualEffectBinding(tag, specification.Name, effect.Name,
                                         kind, specification.AttachmentBone, specification.AttachToSource)
                                     {
                                         CameraAnimation = camera,
                                         FacingEmission = ReadFacingEmission(package, defaults, specification, effect.Reference),
-                                        DepthOfField = depthOfField
+                                        DepthOfField = depthOfField,
+                                        SpawnedLight = spawnedLight
                                     });
                                     AddVisualFeedback(mods, tag, specification.Name, effect.Name);
                                     if (handSource)
@@ -287,6 +306,32 @@ public static partial class EffectsCatalogReader
             SpawnedVisualSpawnBindings = spawnedSpawns.AsReadOnly(),
             FirstPersonVisualEffects = Freeze(handVisuals)
         };
+    }
+
+    private static VisualEffectLightBinding? ReadVisualEffectLight(
+        UnrealPackage package, ClassDefaultsReader defaults, int reference)
+    {
+        if (defaults.ResolveExport(new(package, reference), package) is not { } resolved ||
+            resolved.Package.GetExport(resolved.Index) is not { ClassIndex: 0 } ||
+            !defaults.IsDerivedFrom(resolved.Package, resolved.Index, "Light"))
+            return null;
+
+        var props = defaults.ResolveClass(resolved.Package, resolved.Index).Properties;
+        var color = props.GetColor("LightColor") ?? new UnrealColor(255, 255, 255, 255);
+        float rawBright = props.GetFloat("LightBrightness", 0.35f);
+        float brightness = float.IsFinite(rawBright) && rawBright >= 0f ? rawBright : 0.35f;
+        float rawRad = props.GetFloat("LightRadius", 512f);
+        float radius = float.IsFinite(rawRad) && rawRad > 0f
+            ? Math.Clamp(rawRad * UnrealCoords.UnitToMeters, 0.5f, 45f)
+            : 5.12f;
+        byte lightType = (byte)Math.Clamp(props.GetInt("LightType", 1), 0, 255);
+        byte lightEffect = (byte)Math.Clamp(props.GetInt("LightEffect", 0), 0, 255);
+        float coneDeg = BsmLevelLoader.ComputeSpotConeHalfAngleDegrees(props.GetInt("LightCone", 128));
+        byte period = (byte)Math.Clamp(props.GetInt("LightPeriod", 32), 0, 255);
+        float rawLife = props.GetFloat("LifeSpan", 0f);
+        float lifeSpan = float.IsFinite(rawLife) && rawLife > 0f ? rawLife : 0f;
+        string? label = BsmLevelLoader.ResolveClassLabel(defaults, resolved);
+        return new(color, brightness, radius, lightType, lightEffect, coneDeg, period, lifeSpan, label);
     }
 
     private static CameraAnimationBinding? ReadCameraAnimation(UnrealPackage package, ClassDefaultsReader defaults, int reference)
@@ -396,6 +441,7 @@ public static partial class EffectsCatalogReader
                     float lightBrightness = 0f;
                     float lightRadius = 0f;
                     byte lightType = 0;
+                    byte lightEffect = 0;
                     float lightCone = 0f;
                     if (isLight)
                     {
@@ -407,7 +453,8 @@ public static partial class EffectsCatalogReader
                             ? Math.Clamp(rawRad * UnrealCoords.UnitToMeters, 0.5f, 45f)
                             : 5.12f;
                         lightType = (byte)Math.Clamp(classDefaults.Properties.GetInt("LightType", 1), 0, 255);
-                        lightCone = Math.Clamp(classDefaults.Properties.GetInt("LightCone", 128) / 255f * 90f, 10f, 80f);
+                        lightEffect = (byte)Math.Clamp(classDefaults.Properties.GetInt("LightEffect", 0), 0, 255);
+                        lightCone = BsmLevelLoader.ComputeSpotConeHalfAngleDegrees(classDefaults.Properties.GetInt("LightCone", 128));
                     }
 
                     PackageObjectReference[]? skinRefs = classDefaults.Skins.Count > 0
@@ -425,6 +472,7 @@ public static partial class EffectsCatalogReader
                         lightBrightness,
                         lightRadius,
                         lightType,
+                        lightEffect,
                         lightCone,
                         skinRefs);
                 }
@@ -447,6 +495,7 @@ public static partial class EffectsCatalogReader
                 SpawnedLightBrightness = metadata.SpawnedLightBrightness,
                 SpawnedLightRadius = metadata.SpawnedLightRadius,
                 SpawnedLightType = metadata.SpawnedLightType,
+                SpawnedLightEffect = metadata.SpawnedLightEffect,
                 SpawnedLightConeDegrees = metadata.SpawnedLightConeDegrees,
                 DefaultSkinReferences = metadata.DefaultSkinReferences,
                 DefaultSkinMaterialRefs = localSkinRefs

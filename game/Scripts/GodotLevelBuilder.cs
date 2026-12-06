@@ -619,10 +619,11 @@ public static class GodotLevelBuilder
             float distanceFadeLength = isExtendedLight ? MathF.Max(14f, distanceFadeBegin * 0.25f) : 10f;
             float range = l.IsHeroBeacon
                 ? Math.Clamp(l.RangeMeters, 1.5f, 500f)
-                : Math.Clamp(l.RangeMeters * 1.18f, 1.5f, isExtendedLight ? 45f : 34f);
-            float energy = l.LightType == 0 ? 0f : Math.Clamp(l.Brightness * 1.35f, 0.0f, 4.8f);
-            float effectiveEnergy = isSpot && l.LightType != 0 ? SpotEnergy(l.Brightness) : energy;
-            bool enableShadow = shadowedLights < MaxShadowedLights && l.LightType != 0 && l.CastShadows &&
+                : Math.Clamp(l.RangeMeters * 1.25f, 1.5f, isExtendedLight ? 48f : 36f);
+            bool initialEnabled = l.LightType != 0 && l.Brightness > 0.001f;
+            float energy = initialEnabled ? OmniEnergy(l.Brightness) : 0f;
+            float effectiveEnergy = isSpot && initialEnabled ? SpotEnergy(l.Brightness) : energy;
+            bool enableShadow = shadowedLights < MaxShadowedLights && initialEnabled && l.CastShadows &&
                                 l.RangeMeters >= 4.0f && effectiveEnergy >= 0.85f;
 
             Light3D placedLightNode;
@@ -634,15 +635,16 @@ public static class GodotLevelBuilder
                     Name = l.ActorName,
                     Position = ToGodot(l.Position),
                     LightColor = color,
-                    LightEnergy = l.LightType == 0 ? 0f : SpotEnergy(l.Brightness),
+                    LightEnergy = effectiveEnergy,
                     SpotRange = range,
                     SpotAngle = SpotAngle(l.ConeDegrees),
                     SpotAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f
                         ? 0.85f
-                        : (l.RangeMeters >= 12f || projectorTex is not null ? 1.15f : 1.45f),
+                        : (l.RangeMeters >= 12f || projectorTex is not null ? 1.00f : 1.15f),
                     LightProjector = projectorTex,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
+                    Visible = initialEnabled,
                     DistanceFadeEnabled = !l.IsHeroBeacon,
                     DistanceFadeBegin = distanceFadeBegin,
                     DistanceFadeShadow = 18f,
@@ -667,10 +669,11 @@ public static class GodotLevelBuilder
                     LightColor = color,
                     LightEnergy = energy,
                     OmniRange = range,
-                    OmniAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f ? 1.0f : 1.65f,
+                    OmniAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f ? 1.0f : 1.05f,
                     OmniShadowMode = OmniLight3D.ShadowMode.DualParaboloid,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
+                    Visible = initialEnabled,
                     DistanceFadeEnabled = !l.IsHeroBeacon,
                     DistanceFadeBegin = distanceFadeBegin,
                     DistanceFadeShadow = 18f,
@@ -1123,8 +1126,11 @@ public static class GodotLevelBuilder
         return mesh;
     }
 
-    internal static float SpotEnergy(float brightness) => Math.Clamp(brightness * 1.35f, 0f, 4.8f) * 1.25f;
-    internal static float SpotAngle(float degrees) => Math.Clamp(degrees * 1.05f, 8f, 78f);
+    internal static float OmniEnergy(float brightness) =>
+        brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.95f, 0f, 6.2f);
+    internal static float SpotEnergy(float brightness) =>
+        brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.85f, 0f, 6.2f) * 1.25f;
+    internal static float SpotAngle(float degrees) => Math.Clamp(degrees, 8f, 82f);
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 

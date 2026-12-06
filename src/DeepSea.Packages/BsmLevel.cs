@@ -884,7 +884,7 @@ public static class BsmLevelLoader
             if (cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
                 cls.EndsWith("Light", StringComparison.OrdinalIgnoreCase))
             {
-                var light = TryBuildLight(exp, sceneProps, props.Contains("LightCone"));
+                var light = TryBuildLight(exp, sceneProps);
                 if (light is not null && actorInfo?.EffectiveProperties is { } metadata &&
                     metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
                     defaults.ResolveExport(new(owner, metadata.Properties.GetObjectRef("ShadowProjectionMask")), pkg) is { } mask)
@@ -2074,21 +2074,30 @@ public static class BsmLevelLoader
         return bindings?.AsReadOnly();
     }
 
-    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props, bool hasExplicitLightCone = false)
+    /// <summary>
+    /// Converts a serialized UE2/BioShock LightCone byte (0..255, cosine threshold 1 - c/255)
+    /// into the spotlight outer half-angle in degrees.
+    /// </summary>
+    public static float ComputeSpotConeHalfAngleDegrees(int coneByte)
     {
-        int lightType = props.GetInt("LightType", 1); // LT_Steady = 1 (keep LT_None = 0 so scripts can turn them on!)
+        int clamped = Math.Clamp(coneByte, 1, 254);
+        float cosHalf = 1f - clamped / 255f;
+        float deg = MathF.Acos(Math.Clamp(cosHalf, -1f, 1f)) * (180f / MathF.PI);
+        return Math.Clamp(deg, 8f, 82f);
+    }
+
+    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props)
+    {
+        int lightType = props.GetInt("LightType", 1); // LT_Steady = 1 (keep LT_None = 0 and dim lights so scripts can turn them on!)
         float brightness = props.GetFloat("LightBrightness", 1.0f);
         float radiusUu = props.GetFloat("LightRadius", 512f);
         if (!float.IsFinite(brightness) || brightness < 0f || !float.IsFinite(radiusUu) || radiusUu <= 1f)
-            return null;
-        if (lightType != 0 && brightness <= 0.01f)
             return null;
 
         var loc = props.GetVector3("Location") ?? Vector3.Zero;
         var rot = props.GetRotator("Rotation") ?? new UnrealRotator(0, 0, 0);
         var color = props.GetColor("LightColor") ?? new UnrealColor(255, 255, 255, 255);
         int effect = props.GetInt("LightEffect", 0);
-        bool hasCone = props.TryGet("LightCone", out var coneProp) && coneProp.Value is int or byte;
         int coneByte = props.GetInt("LightCone", 128);
         int projMaskRef = props.GetObjectRef("ShadowProjectionMask", 0);
         byte period = (byte)Math.Clamp(props.GetInt("LightPeriod", 32), 0, 255);
@@ -2098,8 +2107,8 @@ public static class BsmLevelLoader
                            props.GetBool("bCastDynamicShadows", false) ||
                            props.GetBool("bCastStaticShadow", false);
 
-        bool isSpot = effect == 2 ||
-            (effect is not (1 or 3) && (projMaskRef != 0 || hasExplicitLightCone || (hasCone && coneByte > 0 && coneByte != 128)));
+        // In UE2/BioShock, LightCone is ignored unless LightEffect == LE_Spotlight (2) or a projection mask is assigned.
+        bool isSpot = effect == 2 || (effect is not (1 or 3) && projMaskRef != 0);
         var kind = effect switch
         {
             2 => LevelLightKind.Spot,
@@ -2123,7 +2132,7 @@ public static class BsmLevelLoader
                             props.GetBool("bDirectionalCorona", false);
 
         float rangeMeters = Math.Clamp(radiusUu * UnrealCoords.UnitToMeters, 0.5f, isHeroBeacon ? 500f : 45f);
-        float coneDeg = Math.Clamp(coneByte / 255f * 90f, 10f, 80f);
+        float coneDeg = ComputeSpotConeHalfAngleDegrees(coneByte);
 
         return new LevelLight(
             exp.Index, exp.Name, kind, UnrealCoords.ToGodotPoint(loc), dir,

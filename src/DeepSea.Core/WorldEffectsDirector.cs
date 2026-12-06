@@ -13,6 +13,7 @@ public sealed record ActiveVisualEffect(
     public CameraAnimationBinding? CameraAnimation { get; init; }
     public FacingEmissionEffectBinding? FacingEmission { get; init; }
     public DepthOfFieldEffectBinding? DepthOfField { get; init; }
+    public VisualEffectLightBinding? Light { get; init; }
     public float? DepthOfFieldReleaseTime { get; init; }
 
     /// <summary>The lifetime of a one-shot effect. A null lifetime requires an explicit stop.</summary>
@@ -269,6 +270,8 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             lifetime = (float)duration;
         else if (depthOfField is not null)
             lifetime = looping != true ? depthOfField.DurationSeconds : null;
+        else if (binding.SpawnedLight is { } spawnedLight)
+            lifetime = PositiveFinite(spawnedLight.LifeSpanSeconds) ? spawnedLight.LifeSpanSeconds : null;
         else if (looping != true && cameraAnimation is null)
         {
             // Rumble and screen classes are catalogued as visuals as well as camera feedback.
@@ -285,6 +288,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             CameraAnimation = cameraAnimation,
             FacingEmission = binding.FacingEmission,
             DepthOfField = depthOfField,
+            Light = binding.SpawnedLight,
             DurationSeconds = lifetime
         };
         _visuals.Add(effect.InstanceId, effect);

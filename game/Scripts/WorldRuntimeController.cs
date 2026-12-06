@@ -216,6 +216,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<int, RuntimeLightState> _lightStatesByRef = new();
     private readonly Dictionary<string, List<int>> _lightRefsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
+    private readonly Dictionary<long, (Light3D Node, int LightRef)> _effectLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
     private readonly Dictionary<int, MoverState> _lastMoverStates = new();
     private readonly List<long> _startedSequenceIdsThisAction = new();
@@ -385,7 +386,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         EffectsRenderer = new WorldEffectsRenderer(levelRoot, PackageEmitters, level.EffectEmitters);
         PackageEmitters.BuildPlacedEmitters(level, matFactory, sharedStaticMeshes);
         EffectsDirector.VisualEffectStarted += OnVisualEffectStarted;
-        EffectsDirector.VisualEffectStopped += EffectsRenderer.OnEffectStopped;
+        EffectsDirector.VisualEffectStopped += OnVisualEffectStopped;
         EffectsDirector.SoundEffectStopRequested += _audio.StopWorldSound;
         EffectsDirector.ScreenWaterEffectTriggered += tag => ScreenWaterEffectTriggered?.Invoke(tag);
 
@@ -473,7 +474,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
 
             bool isSpot = l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0;
-            float baseEnergy = isSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : Math.Clamp(l.Brightness * 1.35f, 0f, 4.8f);
+            float baseEnergy = isSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness);
+            bool initialEnabled = l.LightType != 0 && l.Brightness > 0.001f;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             float seed = 0f;
 
@@ -486,18 +488,26 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     st.Nodes.Add(lt);
                     if (st.Seed == 0f)
                         st.Seed = (float)(lt.GetInstanceId() % 997) * 0.13f;
-                    lt.Visible = l.LightType != 0;
-                    lt.LightEnergy = l.LightType == 0 ? 0f : baseEnergy;
+                    lt.Visible = initialEnabled;
+                    lt.LightEnergy = initialEnabled ? baseEnergy : 0f;
                 }
             }
 
             _lightStatesByRef[l.ActorExportRef] = st;
-            _builtLevel?.SetBoundMaterialLightState(l.ActorExportRef, l.LightType != 0, l.Brightness, color);
+            _builtLevel?.SetBoundMaterialLightState(l.ActorExportRef, initialEnabled, l.Brightness, color);
         }
     }
 
     private void ResetLightsToInitial()
     {
+        foreach (var (_, (node, lightRef)) in _effectLights)
+        {
+            _lightStatesByRef.Remove(lightRef);
+            if (GodotObject.IsInstanceValid(node))
+                node.QueueFree();
+        }
+        _effectLights.Clear();
+
         foreach (var (lightRef, st) in _lightStatesByRef)
         {
             var l = st.Data;
@@ -506,17 +516,18 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             st.LightColor = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             st.Period = l.LightPeriod;
             st.Phase = l.LightPhase;
-            st.BaseEnergy = st.IsSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : Math.Clamp(l.Brightness * 1.35f, 0f, 4.8f);
+            st.BaseEnergy = st.IsSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness);
+            bool enabled = l.LightType != 0 && l.Brightness > 0.001f;
 
             foreach (var lt in st.Nodes)
             {
                 if (!GodotObject.IsInstanceValid(lt)) continue;
                 lt.LightColor = st.LightColor;
                 lt.ShadowEnabled = l.CastShadows;
-                lt.Visible = l.LightType != 0;
-                lt.LightEnergy = l.LightType == 0 ? 0f : st.BaseEnergy;
+                lt.Visible = enabled;
+                lt.LightEnergy = enabled ? st.BaseEnergy : 0f;
             }
-            _builtLevel?.SetBoundMaterialLightState(lightRef, l.LightType != 0, l.Brightness, st.LightColor);
+            _builtLevel?.SetBoundMaterialLightState(lightRef, enabled, l.Brightness, st.LightColor);
         }
     }
 
@@ -1098,15 +1109,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var unrealColor = binding.SpawnedLightColor ?? new UnrealColor(255, 255, 255, 255);
         var lightColor = new Color(unrealColor.Rf, unrealColor.Gf, unrealColor.Bf);
         float brightness = Math.Max(0f, binding.SpawnedLightBrightness);
-        float range = Math.Clamp(binding.SpawnedLightRadius > 0.1f ? binding.SpawnedLightRadius : 5.12f, 0.5f, 45f);
-        const float defaultLightConeDeg = 128f / 255f * 90f;
-        bool isSpot = binding.SpawnedLightConeDegrees > 0f &&
-            (MathF.Abs(binding.SpawnedLightConeDegrees - defaultLightConeDeg) > 0.25f ||
-             binding.EffectClassName.Contains("Spot", StringComparison.OrdinalIgnoreCase));
+        float range = Math.Clamp(binding.SpawnedLightRadius > 0.1f ? binding.SpawnedLightRadius * 1.25f : 5.12f, 0.5f, 45f);
+        // In UE2/BioShock, only LightEffect == LE_Spotlight (2) creates a spotlight; LE_None (0) is an omni light.
+        bool isSpot = binding.SpawnedLightEffect == 2;
         bool enabled = binding.SpawnedLightType != 0 && brightness > 0.001f;
         float baseEnergy = isSpot
             ? GodotLevelBuilder.SpotEnergy(brightness)
-            : (brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.35f, 0f, 4.8f));
+            : GodotLevelBuilder.OmniEnergy(brightness);
 
         Light3D lightNode = isSpot
             ? new SpotLight3D
@@ -1116,7 +1125,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightEnergy = enabled ? baseEnergy : 0f,
                 SpotRange = range,
                 SpotAngle = GodotLevelBuilder.SpotAngle(binding.SpawnedLightConeDegrees),
-                SpotAttenuation = 1.15f,
+                SpotAttenuation = 1.05f,
+                Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
                 Visible = enabled
             }
             : new OmniLight3D
@@ -1800,11 +1810,114 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnVisualEffectStarted(ActiveVisualEffect effect)
     {
+        if (effect.Light is { } lightSpec)
+        {
+            SpawnEffectLight(effect, lightSpec);
+            return;
+        }
+
         Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
             ? _audio.GetViewport()?.GetCamera3D()
             : null;
         var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
         EffectsRenderer.OnEffectStarted(effect, pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f), parent);
+    }
+
+    private void OnVisualEffectStopped(ActiveVisualEffect effect)
+    {
+        if (_effectLights.Remove(effect.InstanceId, out var spawned))
+        {
+            _lightStatesByRef.Remove(spawned.LightRef);
+            if (GodotObject.IsInstanceValid(spawned.Node))
+                spawned.Node.QueueFree();
+        }
+        EffectsRenderer.OnEffectStopped(effect);
+    }
+
+    private void SpawnEffectLight(ActiveVisualEffect effect, VisualEffectLightBinding spec)
+    {
+        var lightColor = new Color(spec.Color.Rf, spec.Color.Gf, spec.Color.Bf);
+        float brightness = Math.Max(0f, spec.Brightness);
+        float range = Math.Clamp(spec.RadiusMeters > 0.1f ? spec.RadiusMeters * 1.25f : 6.4f, 0.5f, 48f);
+        bool isSpot = spec.LightEffect == 2;
+        bool enabled = spec.LightType != 0 && brightness > 0.001f;
+        float baseEnergy = isSpot ? GodotLevelBuilder.SpotEnergy(brightness) : GodotLevelBuilder.OmniEnergy(brightness);
+        string label = !string.IsNullOrWhiteSpace(spec.SpawnedLabel) ? spec.SpawnedLabel : (effect.EffectClassName ?? effect.Tag);
+
+        Light3D lightNode = isSpot
+            ? new SpotLight3D
+            {
+                Name = $"EffectSpot_{label}_{effect.InstanceId}",
+                LightColor = lightColor,
+                LightEnergy = enabled ? baseEnergy : 0f,
+                SpotRange = range,
+                SpotAngle = GodotLevelBuilder.SpotAngle(spec.ConeDegrees),
+                SpotAttenuation = range >= 12f ? 1.05f : 1.20f,
+                Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
+                Visible = enabled
+            }
+            : new OmniLight3D
+            {
+                Name = $"EffectOmni_{label}_{effect.InstanceId}",
+                LightColor = lightColor,
+                LightEnergy = enabled ? baseEnergy : 0f,
+                OmniRange = range,
+                OmniAttenuation = 1.15f,
+                Visible = enabled
+            };
+
+        bool attached = false;
+        if (effect.AttachToSource && !string.IsNullOrWhiteSpace(effect.AttachmentBone))
+        {
+            SetpieceRigState? targetRig = _setpieces.FirstOrDefault(sp =>
+                (effect.ActorRef > 0 && sp.ActorExportRef == effect.ActorRef) ||
+                (!string.IsNullOrWhiteSpace(effect.ActorLabel) &&
+                 (string.Equals(sp.Label, effect.ActorLabel, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(sp.ClassName, effect.ActorLabel, StringComparison.OrdinalIgnoreCase))));
+            if (targetRig?.NativeRig is { } rig &&
+                rig.AttachChildNodeToBone(effect.AttachmentBone, lightNode, System.Numerics.Vector3.Zero,
+                    new UnrealRotator(0, 0, 0), $"EffectLight_{label}_{effect.InstanceId}", label) is not null)
+            {
+                rig.SyncBoneAttachments();
+                attached = true;
+            }
+        }
+
+        if (!attached)
+        {
+            Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
+                ? _audio.GetViewport()?.GetCamera3D()
+                : null;
+            var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
+            if (effect.AttachToSource && parent is not null && GodotObject.IsInstanceValid(parent))
+            {
+                parent.AddChild(lightNode);
+            }
+            else
+            {
+                lightNode.Position = pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f);
+                _runtimeRoot.AddChild(lightNode);
+            }
+        }
+
+        int lightRef = RegisterDynamicNode(label, lightNode);
+        var levelLight = new LevelLight(
+            lightRef, label, isSpot ? LevelLightKind.Spot : LevelLightKind.Omni,
+            System.Numerics.Vector3.Zero, System.Numerics.Vector3.UnitZ,
+            spec.Color, brightness, range, spec.ConeDegrees, CastShadows: false)
+        {
+            LightType = spec.LightType,
+            LightPeriod = spec.LightPeriod,
+            LightPhase = 0
+        };
+        var state = new RuntimeLightState(
+            levelLight, isSpot, isTriggerLight: false, baseEnergy, lightColor,
+            (float)(lightNode.GetInstanceId() % 997) * 0.13f);
+        state.Nodes.Add(lightNode);
+        _lightStatesByRef[lightRef] = state;
+        _effectLights[effect.InstanceId] = (lightNode, lightRef);
+        RegisterDynamicLightKey(label, lightRef);
+        RegisterDynamicLightKey(effect.Tag, lightRef);
     }
 
     private Task OnSoundEffectRequested(SoundEffectRequest req, EffectPlaybackStart? start)
@@ -3763,7 +3876,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             st.BaseEnergy = st.IsSpot
                 ? GodotLevelBuilder.SpotEnergy(st.Brightness)
-                : (st.Brightness <= 0.001f ? 0f : Math.Clamp(st.Brightness * 1.45f, 0f, 5.2f));
+                : GodotLevelBuilder.OmniEnergy(st.Brightness);
 
             foreach (var lt in st.Nodes)
             {
@@ -3823,7 +3936,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             st.BaseEnergy = st.IsSpot
                 ? GodotLevelBuilder.SpotEnergy(st.Brightness)
-                : (st.Brightness <= 0.001f ? 0f : Math.Clamp(st.Brightness * 1.45f, 0f, 5.2f));
+                : GodotLevelBuilder.OmniEnergy(st.Brightness);
 
             foreach (var lt in st.Nodes)
             {
@@ -3859,7 +3972,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (ch.Properties.CastsShadowMapShadows is bool cast)
                 lt.ShadowEnabled = cast;
             if (ch.Properties.LightBrightness is float br)
-                st.BaseEnergy = br <= 0.001f ? 0f : Math.Clamp(br * 1.45f, 0f, 5.2f);
+                st.BaseEnergy = lt is SpotLight3D ? GodotLevelBuilder.SpotEnergy(br) : GodotLevelBuilder.OmniEnergy(br);
             if (ch.Properties.LightPeriod is byte per)
                 st.Period = per;
             if (ch.Properties.LightPhase is byte ph)
