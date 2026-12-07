@@ -9,15 +9,15 @@ internal sealed class DoorState
 {
     public LevelDoor Data { get; }
     public Node3D Root { get; }
-    public StandardMaterial3D StatusMat { get; }
     public Vector3 LocalCenter { get; }
     public ScriptedDoorPlayback? ScriptedPlayback { get; }
-    public bool Locked { get; set; }
+    public bool Locked { get; private set; }
     public bool Open { get; private set; }
     public float OpenFraction { get; private set; }
 
     private readonly Node3D _panel;
     private readonly CollisionShape3D _collider;
+    private readonly StandardMaterial3D _statusMaterial;
     private readonly Vector3 _slideOffset;
     private readonly AnimationPlayer? _animPlayer;
     private readonly NativeRigPlayer? _nativeRig;
@@ -37,12 +37,12 @@ internal sealed class DoorState
     {
         Data = data;
         Root = root;
-        StatusMat = statusMat;
         LocalCenter = localCenter;
         ScriptedPlayback = scriptedPlayback;
         Locked = data.InitiallyLocked;
         _panel = panel;
         _collider = collider;
+        _statusMaterial = statusMat;
         _slideOffset = slideOffset;
         _animPlayer = animPlayer;
         _nativeRig = nativeRig;
@@ -79,6 +79,16 @@ internal sealed class DoorState
         }
         _collider.Disabled = OpenFraction > 0.55f;
         return null;
+    }
+
+    public void SetLocked(bool locked)
+    {
+        Locked = locked;
+        var color = locked
+            ? (Data.IsShockable ? new Color(0.25f, 0.80f, 1.0f) : new Color(1f, 0.20f, 0.14f))
+            : new Color(0.20f, 0.95f, 0.50f);
+        _statusMaterial.AlbedoColor = color;
+        _statusMaterial.Emission = color;
     }
 
     public bool TrySetOpen(bool open, CutsceneDirector cutscenes)

@@ -1274,168 +1274,21 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void BuildDoors()
     {
-        var frameMat = new StandardMaterial3D { AlbedoColor = new Color(0.24f, 0.22f, 0.19f), Metallic = 0.65f, Roughness = 0.42f };
-        var panelMat = new StandardMaterial3D { AlbedoColor = new Color(0.18f, 0.26f, 0.25f), Metallic = 0.58f, Roughness = 0.36f };
-
         var builder = new DoorSceneBuilder(_level, _rigLoader, _matFactory, _sharedStaticMeshes, _sharedSkeletalMeshes);
         foreach (var d in _level.Doors)
         {
-            var root = new Node3D { Name = $"Door_{d.Label}" };
-            if (d.BasisX is { } bx && d.BasisY is { } by && d.BasisZ is { } bz)
-            {
-                var basis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
-                root.Transform = MathF.Abs(basis.Determinant()) > 1e-6f
-                    ? new Transform3D(basis, ToGodot(d.Position))
-                    : new Transform3D(Basis.FromEuler(new Vector3(0f, d.YawRadians, 0f)), ToGodot(d.Position));
-            }
-            else
-            {
-                root.Position = ToGodot(d.Position);
-                root.Rotation = new Vector3(0f, d.YawRadians, 0f);
-            }
-
-            var panel = new Node3D { Name = "DoorPanel" };
-            bool isLoadRoomDoor = d.ClassName.Equals("LoadRoomDoor", StringComparison.OrdinalIgnoreCase);
-
-            ArrayMesh? authenticMesh = null;
-            if (d.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var skm))
-                authenticMesh = skm;
-            else if (d.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(d.StaticMeshRef, out var stm))
-                authenticMesh = stm;
-
-            Vector3 boxCenter;
-            Vector3 boxSize;
-            Vector3 slideOffset;
-            AnimationPlayer? doorAnimPlayer = null;
-            NativeRigPlayer? nativeDoorRig = null;
-            string? openClipName = null;
-            string? closeClipName = null;
-            var splitLeaves = new List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)>();
-
-            var rig = builder.TryBuildRig(d, panel, isLoadRoomDoor);
-            if (rig is not null)
-            {
-                AuthenticMeshDoorCount++;
-                DoorAttachmentCount += rig.AttachmentCount;
-                if (rig.OpenClipName is not null)
-                    AnimatedDoorCount++;
-                boxCenter = rig.BoxCenter;
-                boxSize = rig.BoxSize;
-                slideOffset = rig.SlideOffset;
-                splitLeaves = rig.SplitLeaves;
-                nativeDoorRig = rig.NativeRig;
-                doorAnimPlayer = rig.AnimationPlayer;
-                openClipName = rig.OpenClipName;
-                closeClipName = rig.CloseClipName;
-            }
-            else if (authenticMesh is not null && !isLoadRoomDoor)
-            {
-                AuthenticMeshDoorCount++;
-                var doorMi = new MeshInstance3D { Name = "DoorMesh", Mesh = authenticMesh };
-                panel.AddChild(doorMi);
-                var combinedAabb = authenticMesh.GetAabb();
-
-                foreach (var att in d.Attachments)
-                {
-                    ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                        ? sm
-                        : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var sk) ? sk : null);
-                    if (attMesh is null) continue;
-                    var (_, abx, aby, abz) = UnrealCoords.ComputeActorTransform(
-                        System.Numerics.Vector3.Zero, att.RotationOffset, 1f, System.Numerics.Vector3.One, System.Numerics.Vector3.Zero);
-                    var ab = new Basis(ToGodot(abx), ToGodot(aby), ToGodot(abz));
-                    if (MathF.Abs(ab.Determinant()) < 1e-6f) ab = Basis.Identity;
-                    panel.AddChild(new MeshInstance3D
-                    {
-                        Name = $"DoorLeaf_{att.SocketName}",
-                        Mesh = attMesh,
-                        Transform = new Transform3D(ab, ToGodot(att.LocationOffsetMeters))
-                    });
-                    combinedAabb = combinedAabb.Merge(attMesh.GetAabb());
-                    DoorAttachmentCount++;
-                }
-
-                boxSize = new Vector3(
-                    Math.Clamp(combinedAabb.Size.X, 0.22f, 6.5f),
-                    Math.Clamp(combinedAabb.Size.Y, 1.5f, 5.5f),
-                    Math.Clamp(combinedAabb.Size.Z, 0.22f, 6.5f));
-                boxCenter = combinedAabb.GetCenter();
-
-                bool verticalGate = d.ClassName.Contains("Bulkhead", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Elevator", StringComparison.OrdinalIgnoreCase);
-                slideOffset = verticalGate
-                    ? new Vector3(0f, Math.Clamp(boxSize.Y * 0.92f, 2.0f, 3.8f), 0f)
-                    : (boxSize.X >= boxSize.Z
-                        ? new Vector3(boxSize.X * 0.90f, 0f, 0f)
-                        : new Vector3(0f, 0f, boxSize.Z * 0.90f));
-            }
-            else
-            {
-                float w = d.BoundsSizeMeters is { } b ? Math.Clamp(MathF.Max(b.X, b.Z), 1.4f, 4.2f) : d.WidthMeters;
-                float h = d.BoundsSizeMeters is { } b2 ? Math.Clamp(b2.Y, 2.0f, 4.2f) : d.HeightMeters;
-                boxSize = new Vector3(w * 0.92f, h * 0.96f, 0.16f);
-                boxCenter = new Vector3(0f, h * 0.48f, 0f);
-                slideOffset = new Vector3(w * 0.92f, 0f, 0f);
-
-                panel.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = boxSize },
-                    MaterialOverride = panelMat,
-                    Position = boxCenter
-                });
-                panel.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = new Vector3(w * 0.94f, 0.14f, 0.20f) },
-                    MaterialOverride = frameMat,
-                    Position = boxCenter
-                });
-            }
-
-            // Status indicator lamp only on synthetic fallback doors (authentic doors use real BioShock frames + crosshair prompt)
-            Color initColor = d.InitiallyLocked
-                ? (d.IsShockable ? new Color(0.25f, 0.80f, 1.0f) : new Color(1f, 0.22f, 0.16f))
-                : new Color(0.22f, 0.95f, 0.52f);
-            var statusMat = new StandardMaterial3D
-            {
-                AlbedoColor = initColor,
-                EmissionEnabled = true,
-                Emission = initColor,
-                EmissionEnergyMultiplier = 2.4f
-            };
-            if (rig is null && (authenticMesh is null || isLoadRoomDoor))
-            {
-                root.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = new Vector3(0.26f, 0.06f, 0.18f) },
-                    MaterialOverride = statusMat,
-                    Position = boxCenter + new Vector3(0f, boxSize.Y * 0.42f, 0f)
-                });
-            }
-
-            var body = new StaticBody3D();
-            var col = new CollisionShape3D
-            {
-                Shape = new BoxShape3D { Size = boxSize },
-                Position = boxCenter
-            };
-            body.AddChild(col);
-            panel.AddChild(body);
-
-            root.AddChild(panel);
-            _runtimeRoot.AddChild(root);
-
-            var st = new DoorState(d, root, panel, col, statusMat, boxCenter, slideOffset,
-                doorAnimPlayer, openClipName, closeClipName, splitLeaves, nativeDoorRig,
-                isLoadRoomDoor && nativeDoorRig is not null ? new ScriptedDoorPlayback(nativeDoorRig) : null);
-            _doors.Add(st);
+            var door = builder.Build(d, _runtimeRoot);
+            if (door.HasAuthenticMesh) AuthenticMeshDoorCount++;
+            if (door.IsAnimated) AnimatedDoorCount++;
+            DoorAttachmentCount += door.AttachmentCount;
+            _doors.Add(door.State);
             _level.SkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var diagnosticMesh);
             int doorMaterialRef = diagnosticMesh?.Sections.FirstOrDefault()?.MaterialRef ?? 0;
-            _dynamicColliderMetadata.Add(body.GetInstanceId(),
+            _dynamicColliderMetadata.Add(door.Body.GetInstanceId(),
                 new(d.Label, d.ClassName, d.ActorExportRef, diagnosticMesh?.Name, doorMaterialRef, d.StaticMeshRef));
-            _doorsByRef[d.ActorExportRef] = st;
-            _doorsByLabel[d.Label] = st;
-            _doorsByLabel[d.ActorName] = st;
+            _doorsByRef[d.ActorExportRef] = door.State;
+            _doorsByLabel[d.Label] = door.State;
+            _doorsByLabel[d.ActorName] = door.State;
         }
     }
 
@@ -1907,7 +1760,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 var center = GetDoorWorldCenter(d);
                 if (d.Locked && center.DistanceTo(hitPos) < 3.8f)
                 {
-                    SetDoorLocked(d, false);
+                    d.SetLocked(false);
                     SetDoorOpen(d, true);
                     ShowToast($"Short-circuited & unlocked {d.Data.Label}!");
                     ScriptRuntime.PublishMessage("MessageRAReacted", d.Data.Label, d.Data.ActorExportRef,
@@ -1976,7 +1829,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             foreach (var ld in linkedDoors)
             {
-                SetDoorLocked(ld, false);
+                ld.SetLocked(false);
                 SetDoorOpen(ld, true);
             }
             string verb = viaShock ? "Short-circuited" : "Activated";
@@ -1990,7 +1843,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             .FirstOrDefault();
         if (nearestLocked is not null && GetDoorWorldCenter(nearestLocked).DistanceTo(sw.Root.GlobalPosition) < 18f)
         {
-            SetDoorLocked(nearestLocked, false);
+            nearestLocked.SetLocked(false);
             SetDoorOpen(nearestLocked, true);
             ShowToast($"Activated {sw.Data.Label} -> Unlocked {nearestLocked.Data.Label}");
         }
@@ -1998,16 +1851,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             ShowToast($"Activated {sw.Data.Label}");
         }
-    }
-
-    private void SetDoorLocked(DoorState d, bool locked)
-    {
-        d.Locked = locked;
-        var c = locked
-            ? (d.Data.IsShockable ? new Color(0.25f, 0.80f, 1.0f) : new Color(1f, 0.20f, 0.14f))
-            : new Color(0.20f, 0.95f, 0.50f);
-        d.StatusMat.AlbedoColor = c;
-        d.StatusMat.Emission = c;
     }
 
     private void SetDoorOpen(DoorState d, bool open)
@@ -2091,9 +1934,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         _doorsByRef.TryGetValue(req.TargetActorRefs[0], out target);
                     if (target is not null)
                     {
-                        if (req.ActionClass == "ActionUnlockDoor") SetDoorLocked(target, false);
-                        else if (req.ActionClass == "ActionLockDoor") SetDoorLocked(target, true);
-                        else if (req.ActionClass == "ActionOpenDoor") { SetDoorLocked(target, false); SetDoorOpen(target, true); }
+                        if (req.ActionClass == "ActionUnlockDoor") target.SetLocked(false);
+                        else if (req.ActionClass == "ActionLockDoor") target.SetLocked(true);
+                        else if (req.ActionClass == "ActionOpenDoor") { target.SetLocked(false); SetDoorOpen(target, true); }
                         else if (req.ActionClass == "ActionCloseDoor") SetDoorOpen(target, false);
                     }
                     break;
@@ -2426,7 +2269,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var opened = new HashSet<string>(save.OpenedDoors, StringComparer.OrdinalIgnoreCase);
         foreach (var d in _doors)
         {
-            SetDoorLocked(d, !unlocked.Contains(d.Data.Label));
+            d.SetLocked(!unlocked.Contains(d.Data.Label));
             d.RestoreOpenState(opened.Contains(d.Data.Label));
         }
         var collected = new HashSet<string>(save.CollectedPickups, StringComparer.OrdinalIgnoreCase);

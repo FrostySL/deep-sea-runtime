@@ -12,13 +12,155 @@ internal sealed class DoorSceneBuilder(
     IReadOnlyDictionary<int, ArrayMesh> staticMeshes,
     IReadOnlyDictionary<int, ArrayMesh> skeletalMeshes)
 {
-    internal sealed record RigBuild(
+    private sealed record RigBuild(
         Vector3 BoxCenter, Vector3 BoxSize, Vector3 SlideOffset,
         List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)> SplitLeaves,
         NativeRigPlayer? NativeRig, AnimationPlayer? AnimationPlayer,
         string? OpenClipName, string? CloseClipName, int AttachmentCount);
 
-    public RigBuild? TryBuildRig(LevelDoor d, Node3D panel, bool isLoadRoomDoor)
+    private readonly StandardMaterial3D _frameMaterial = new StandardMaterial3D { AlbedoColor = new Color(0.24f, 0.22f, 0.19f), Metallic = 0.65f, Roughness = 0.42f };
+    private readonly StandardMaterial3D _panelMaterial = new StandardMaterial3D { AlbedoColor = new Color(0.18f, 0.26f, 0.25f), Metallic = 0.58f, Roughness = 0.36f };
+
+    internal sealed record BuiltDoor(
+        DoorState State, StaticBody3D Body, bool HasAuthenticMesh, bool IsAnimated, int AttachmentCount);
+
+    public BuiltDoor Build(LevelDoor d, Node3D runtimeRoot)
+    {
+        var root = new Node3D { Name = $"Door_{d.Label}" };
+        if (d.BasisX is { } bx && d.BasisY is { } by && d.BasisZ is { } bz)
+        {
+            var basis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
+            root.Transform = MathF.Abs(basis.Determinant()) > 1e-6f
+                ? new Transform3D(basis, ToGodot(d.Position))
+                : new Transform3D(Basis.FromEuler(new Vector3(0f, d.YawRadians, 0f)), ToGodot(d.Position));
+        }
+        else
+        {
+            root.Position = ToGodot(d.Position);
+            root.Rotation = new Vector3(0f, d.YawRadians, 0f);
+        }
+
+        var panel = new Node3D { Name = "DoorPanel" };
+        bool isLoadRoomDoor = d.ClassName.Equals("LoadRoomDoor", StringComparison.OrdinalIgnoreCase);
+
+        ArrayMesh? authenticMesh = null;
+        if (d.SkeletalMeshRef > 0 && skeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var skm))
+            authenticMesh = skm;
+        else if (d.StaticMeshRef > 0 && staticMeshes.TryGetValue(d.StaticMeshRef, out var stm))
+            authenticMesh = stm;
+
+        Vector3 boxCenter;
+        Vector3 boxSize;
+        Vector3 slideOffset;
+        int attachmentCount = 0;
+        bool hasAuthenticMesh = true;
+
+        var rig = TryBuildRig(d, panel, isLoadRoomDoor);
+        if (rig is not null)
+        {
+            boxCenter = rig.BoxCenter;
+            boxSize = rig.BoxSize;
+            slideOffset = rig.SlideOffset;
+            attachmentCount = rig.AttachmentCount;
+        }
+        else if (authenticMesh is not null && !isLoadRoomDoor)
+        {
+            var doorMi = new MeshInstance3D { Name = "DoorMesh", Mesh = authenticMesh };
+            panel.AddChild(doorMi);
+            var combinedAabb = authenticMesh.GetAabb();
+
+            foreach (var att in d.Attachments)
+            {
+                if (FindAttachmentMesh(att) is not { } attMesh) continue;
+                var (_, abx, aby, abz) = UnrealCoords.ComputeActorTransform(
+                    System.Numerics.Vector3.Zero, att.RotationOffset, 1f, System.Numerics.Vector3.One, System.Numerics.Vector3.Zero);
+                var ab = new Basis(ToGodot(abx), ToGodot(aby), ToGodot(abz));
+                if (MathF.Abs(ab.Determinant()) < 1e-6f) ab = Basis.Identity;
+                panel.AddChild(new MeshInstance3D
+                {
+                    Name = $"DoorLeaf_{att.SocketName}",
+                    Mesh = attMesh,
+                    Transform = new Transform3D(ab, ToGodot(att.LocationOffsetMeters))
+                });
+                combinedAabb = combinedAabb.Merge(attMesh.GetAabb());
+                attachmentCount++;
+            }
+
+            boxSize = new Vector3(
+                Math.Clamp(combinedAabb.Size.X, 0.22f, 6.5f),
+                Math.Clamp(combinedAabb.Size.Y, 1.5f, 5.5f),
+                Math.Clamp(combinedAabb.Size.Z, 0.22f, 6.5f));
+            boxCenter = combinedAabb.GetCenter();
+
+            slideOffset = IsVerticalGate(d.ClassName)
+                ? new Vector3(0f, Math.Clamp(boxSize.Y * 0.92f, 2.0f, 3.8f), 0f)
+                : (boxSize.X >= boxSize.Z
+                    ? new Vector3(boxSize.X * 0.90f, 0f, 0f)
+                    : new Vector3(0f, 0f, boxSize.Z * 0.90f));
+        }
+        else
+        {
+            hasAuthenticMesh = false;
+            float w = d.BoundsSizeMeters is { } b ? Math.Clamp(MathF.Max(b.X, b.Z), 1.4f, 4.2f) : d.WidthMeters;
+            float h = d.BoundsSizeMeters is { } b2 ? Math.Clamp(b2.Y, 2.0f, 4.2f) : d.HeightMeters;
+            boxSize = new Vector3(w * 0.92f, h * 0.96f, 0.16f);
+            boxCenter = new Vector3(0f, h * 0.48f, 0f);
+            slideOffset = new Vector3(w * 0.92f, 0f, 0f);
+
+            panel.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = boxSize },
+                MaterialOverride = _panelMaterial,
+                Position = boxCenter
+            });
+            panel.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(w * 0.94f, 0.14f, 0.20f) },
+                MaterialOverride = _frameMaterial,
+                Position = boxCenter
+            });
+        }
+
+        // Status indicator lamp only on synthetic fallback doors (authentic doors use real BioShock frames + crosshair prompt)
+        Color initColor = d.InitiallyLocked
+            ? (d.IsShockable ? new Color(0.25f, 0.80f, 1.0f) : new Color(1f, 0.22f, 0.16f))
+            : new Color(0.22f, 0.95f, 0.52f);
+        var statusMat = new StandardMaterial3D
+        {
+            AlbedoColor = initColor,
+            EmissionEnabled = true,
+            Emission = initColor,
+            EmissionEnergyMultiplier = 2.4f
+        };
+        if (!hasAuthenticMesh)
+        {
+            root.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(0.26f, 0.06f, 0.18f) },
+                MaterialOverride = statusMat,
+                Position = boxCenter + new Vector3(0f, boxSize.Y * 0.42f, 0f)
+            });
+        }
+
+        var body = new StaticBody3D();
+        var col = new CollisionShape3D
+        {
+            Shape = new BoxShape3D { Size = boxSize },
+            Position = boxCenter
+        };
+        body.AddChild(col);
+        panel.AddChild(body);
+
+        root.AddChild(panel);
+        runtimeRoot.AddChild(root);
+
+        var state = new DoorState(d, root, panel, col, statusMat, boxCenter, slideOffset,
+            rig?.AnimationPlayer, rig?.OpenClipName, rig?.CloseClipName, rig?.SplitLeaves ?? [], rig?.NativeRig,
+            isLoadRoomDoor && rig?.NativeRig is { } nativeRig ? new ScriptedDoorPlayback(nativeRig) : null);
+        return new BuiltDoor(state, body, hasAuthenticMesh, rig?.OpenClipName is not null, attachmentCount);
+    }
+
+    private RigBuild? TryBuildRig(LevelDoor d, Node3D panel, bool isLoadRoomDoor)
     {
         SkeletalMeshData? doorLevelMesh = d.SkeletalMeshRef > 0 ? level.SkeletalMeshes.GetValueOrDefault(d.SkeletalMeshRef) : null;
         var nativeRig = d.MeshReference is { } doorMeshSource
@@ -224,4 +366,6 @@ internal sealed class DoorSceneBuilder(
         foreach (Node child in node.GetChildren())
             CollectMeshes(child, output);
     }
+
+    private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 }
