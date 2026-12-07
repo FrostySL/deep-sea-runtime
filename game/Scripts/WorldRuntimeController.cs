@@ -156,17 +156,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private readonly SoundZoneRuntime _soundZones;
     private float _bobTime;
-    private double _activeRadioLogRemaining;
-    private double? _activeRadioLogDuration;
-    private RadioLogPlaybackRequest? _dispatchingRadioLog;
-    private RadioLogAndViewTriggerSnapshot? _pendingStoryRestore;
+    private readonly RadioLogPlayback _radioLogs;
     private Vector3 _lastPlayerPos;
     private bool _playerOnFloor = true;
 
     public LevelScriptRuntime ScriptRuntime { get; }
     public DiagnosticEventRingBuffer DiagnosticsBuffer { get; } = new();
     public string ActiveSoundZone => _soundZones.ActiveLabel;
-    public string? ActiveRadioLogSummary { get; private set; }
+    public string? ActiveRadioLogSummary => _radioLogs.Summary;
     public PlayerInventoryDirector InventoryDirector { get; }
     public CutsceneDirector CutsceneDirector { get; }
     public SceneChoreographyDirector ChoreographyDirector { get; }
@@ -264,7 +261,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var radioLogs = StoryTriggerAndLogReader.ReadRadioLogs(level.Package, classDefaults);
         var viewTriggers = StoryTriggerAndLogReader.ReadViewTriggers(level.Package, classDefaults);
         StoryDirector = new RadioLogAndViewTriggerDirector(radioLogs, viewTriggers);
-        StoryDirector.RadioLogStarted += OnRadioLogStarted;
         StoryDirector.ViewTriggerFired += OnViewTriggerFired;
 
         EffectsCatalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, classDefaults);
@@ -310,6 +306,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         ScriptRuntime = LevelScriptRuntime.FromPackage(level.Package, this, level.MapName, classDefaults);
         _triggerVolumes = new TriggerVolumeRuntime(level.TriggerZones, ScriptRuntime);
+        _radioLogs = new RadioLogPlayback(StoryDirector, EffectsDirector, CutsceneDirector, Localization, ScriptRuntime);
+        StoryDirector.RadioLogStarted += _radioLogs.Start;
         _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
@@ -1293,27 +1291,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         Vector3? LocateSource() => ResolveEffectLocation(req.ActorRef, req.ActorLabel,
             _audio.GetViewport().GetCamera3D(), resolveMarkerByRef: true).Position;
-        var radio = _activeRadioLogDuration is null ? _dispatchingRadioLog : null;
-        void CompleteSound()
-        {
-            EffectsDirector.CompleteSoundEffect(req.RequestId);
-            if (radio is not null && ReferenceEquals(StoryDirector.ActiveRadioLog, radio) &&
-                _activeRadioLogDuration is not null && _activeRadioLogRemaining <= 0)
-                _activeRadioLogRemaining = 5.5;
-        }
-        bool started = _audio.TryPlayWorldSound(req, LocateSource, start, CompleteSound, out var playback,
-            radio is null ? null : duration =>
-            {
-                if (!ReferenceEquals(StoryDirector.ActiveRadioLog, radio) || !double.IsFinite(duration) || duration <= 0)
-                    return;
-                _activeRadioLogDuration = duration;
-                _activeRadioLogRemaining = 0;
-            },
-            radio is null ? null : duration =>
-            {
-                if (ReferenceEquals(StoryDirector.ActiveRadioLog, radio))
-                    _activeRadioLogRemaining = double.IsFinite(duration) && duration > 0 ? duration : 5.5;
-            });
+        var callbacks = _radioLogs.BindSoundCallbacks(() => EffectsDirector.CompleteSoundEffect(req.RequestId));
+        bool started = _audio.TryPlayWorldSound(req, LocateSource, start, callbacks.Complete, out var playback,
+            callbacks.Prepared, callbacks.Started);
         if (!started)
             EffectsDirector.CompleteSoundEffect(req.RequestId);
         return playback;
@@ -1816,27 +1796,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _lastPlayerPos = playerPos;
         _playerOnFloor = playerOnFloor;
         _bobTime += dt;
-        if (_pendingStoryRestore is { } storySnapshot)
-        {
-            _pendingStoryRestore = null;
-            StoryDirector.RestoreSnapshot(storySnapshot);
-        }
+        _radioLogs.ApplyPendingRestore();
         ScriptRuntime.Advance(dt);
         CutsceneDirector.Update(dt);
         LatestCameraFeedback = EffectsDirector.Update(dt, _isWaitingForAction);
         EffectsRenderer.Update(dt);
 
-        // The log clock starts with the selected stream, or with its metadata in a silent run.
-        if (_activeRadioLogRemaining > 0f)
-        {
-            _activeRadioLogRemaining -= dt;
-            if (_activeRadioLogRemaining <= 0f)
-            {
-                ActiveRadioLogSummary = null;
-                _activeRadioLogDuration = null;
-                StoryDirector.CompleteActiveRadioLog();
-            }
-        }
+        _radioLogs.Advance(dt);
 
         // Evaluate placed InPlayerViewTriggers against the live camera frustum.
         StoryDirector.UpdateViewTriggers(
@@ -2594,34 +2560,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             SetCollisionShapesDisabledRecursive(child, disabled);
     }
 
-    private void OnRadioLogStarted(RadioLogPlaybackRequest req)
-    {
-        _activeRadioLogDuration = null;
-        _activeRadioLogRemaining = 5.5;
-        _dispatchingRadioLog = req;
-        try
-        {
-            EffectsDirector.HandleWorldAction(new WorldActionRequest(
-                ScriptRuntime.TimeSeconds, 0, 0, "ActionPlayEffect",
-                new Dictionary<string, object?> { ["EffectTag"] = req.EffectTag, ["ActorLabel"] = "Player" },
-                Array.Empty<int>()));
-        }
-        finally
-        {
-            _dispatchingRadioLog = null;
-        }
-
-        string? body = Localization.TryGetDiaryText(req.ClassName);
-        string title = !string.IsNullOrWhiteSpace(req.FriendlyTitle) ? req.FriendlyTitle : Localization.ResolveDisplayName(req.ClassName);
-        string speaker = !string.IsNullOrWhiteSpace(req.SpeakerName) ? req.SpeakerName : "Radio";
-        ActiveRadioLogSummary = $"{speaker}: {title}";
-        string subtitle = !string.IsNullOrWhiteSpace(body) ? $"{speaker}: \"{body}\"" : $"{speaker}: {title}";
-        CutsceneDirector.HandleWorldAction(new WorldActionRequest(
-            ScriptRuntime.TimeSeconds, 0, 0, "ActionAISpeech",
-            new Dictionary<string, object?> { ["Subtitle"] = subtitle, ["Duration"] = _activeRadioLogDuration ?? 6.0 },
-            Array.Empty<int>()));
-    }
-
     private void OnViewTriggerFired(LevelViewTrigger trigger)
     {
         ScriptRuntime.PublishMessage("MessageTrigger", trigger.Label, trigger.ActorExportRef);
@@ -2680,7 +2618,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     }
 
     public double? GetExpectedWorldActionDuration(WorldActionRequest request) =>
-        _actionWaits.GetExpectedDuration(request, _activeRadioLogDuration, GetExpectedDoorSequenceDuration);
+        _actionWaits.GetExpectedDuration(request, _radioLogs.Duration, GetExpectedDoorSequenceDuration);
 
     private double GetExpectedDoorSequenceDuration(IReadOnlyList<long> sequenceIds) =>
         _doors.Select(door => door.ScriptedPlayback)
@@ -2868,11 +2806,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
         if (save.StorySnapshot is not null)
-        {
-            ActiveRadioLogSummary = null;
-            // The app binds the map's sound sources after restoring the other world state.
-            _pendingStoryRestore = save.StorySnapshot;
-        }
+            _radioLogs.QueueRestore(save.StorySnapshot);
     }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
