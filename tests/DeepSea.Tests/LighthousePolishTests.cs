@@ -943,38 +943,62 @@ internal static class LighthousePolishTests
 
     private static void CheckDescentGlassSpecMaskAndSkylightContracts(Action<string, bool, string?> check)
     {
-        var cabinLight = new AliveVisualSpawnBinding(
-            "Vehicle_Bathysphere", "CabinDome", "BathLight8", 0, "InLight8", "BathyInLight4",
-            AttachToSource: true, Vector3.Zero, new UnrealRotator(0, 0, 0), 0, 0)
-        {
-            IsSpawnedLight = true,
-            SpawnedLightColor = new UnrealColor(255, 196, 128, 255),
-            SpawnedLightBrightness = 0.25f,
-            SpawnedLightRadius = 3.0f,
-            SpawnedLightType = 1,
-            SpawnedLightEffect = 0
-        };
+        // 1. Opaque DXT1 / L8 channel-0 specular/gloss masks resolve to RGB luminance (-1),
+        //    while DXT5 alpha masks and normal maps bound as ch=0 stay untouched.
+        int dxt1SpecCh = Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(101, 0, 202, PackagePixelFormat.Dxt1);
+        int l8SpecCh = Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(101, 0, 202, PackagePixelFormat.L8);
+        int dxt5AlphaCh = Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(101, 0, 202, PackagePixelFormat.Dxt5);
+        int dxt1NormalCh = Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(202, 0, 202, PackagePixelFormat.Dxt1);
+        int explicitCh = Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(101, 3, 202, PackagePixelFormat.Dxt1);
+        bool maskChannelOk = dxt1SpecCh == -1 && l8SpecCh == -1 && dxt5AlphaCh == 0 && dxt1NormalCh == 0 && explicitCh == 3;
 
-        bool steadyBoneOmni = cabinLight.IsSpawnedLight &&
-                              cabinLight.SpawnedLightEffect != 2 &&
-                              cabinLight.SpawnedLightType == 1 &&
-                              !string.IsNullOrWhiteSpace(cabinLight.AttachmentBone) &&
-                              cabinLight.SpawnedLightRadius >= 2.5f &&
-                              cabinLight.SpawnedLightBrightness <= 0.45f;
+        // 2. Specular mask gain compensates low-value DXT1 spec maps paired with SpecularBrightness > 1
+        //    while remaining neutral (1.0) for low/matte SpecularBrightness <= 1.
+        float matteGain = Ue2PbrMaterialRules.ComputeSpecularMaskGain(0.5f);
+        float bronzeGain = Ue2PbrMaterialRules.ComputeSpecularMaskGain(1.9f);
+        float highMetalGain = Ue2PbrMaterialRules.ComputeSpecularMaskGain(10.0f);
+        bool specGainOk = matteGain == 1.0f &&
+                          bronzeGain > 1.2f && bronzeGain < 1.5f &&
+                          highMetalGain > 2.0f && highMetalGain <= 2.25f;
 
-        // Verify UE2 gamma-space EmissiveColor * EmissiveBrightness compensation stays neutral for
-        // full-range tints (peak >= 0.85) and lifts dark sRGB tints boosted by EmissiveBrightness > 1.
-        float darkPeak = 60f / 255f;
-        float srgbBoosted = darkPeak * 4.28f;
-        float linearCompensated = srgbBoosted <= 1.0f
-            ? MathF.Pow(srgbBoosted, 2.2f)
-            : 1.0f + (srgbBoosted - 1.0f) * 1.15f;
-        float uncompensatedLinear = MathF.Pow(darkPeak, 2.2f) * 4.0f;
-        bool gammaEmissiveLiftOk = linearCompensated > 1.0f && linearCompensated > uncompensatedLinear * 4.0f;
+        // 3. UE2 gamma-space EmissiveColor * EmissiveBrightness lifts dark sRGB tints without
+        //    introducing a discontinuity near emPeak = 0.85 or altering white tints.
+        var skylightEm = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(60, 35, 26, 255), 4.28f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        var whiteEm = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(255, 255, 255, 255), 4.28f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        var belowThreshold = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(216, 170, 120, 255), 1.02f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        var aboveThreshold = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(218, 172, 121, 255), 1.02f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        float belowLinearPeak = MathF.Pow(belowThreshold.ColorR, 2.2f) * belowThreshold.Energy;
+        float aboveLinearPeak = MathF.Pow(aboveThreshold.ColorR, 2.2f) * aboveThreshold.Energy;
+        float rawSkylightLinear = MathF.Pow(60f / 255f, 2.2f) * 4.0f;
+        bool gammaEmissiveOk = skylightEm.ColorR >= 0.999f &&
+                               skylightEm.Energy > rawSkylightLinear * 4.0f &&
+                               MathF.Abs(whiteEm.Energy - 4.0f) < 0.01f &&
+                               MathF.Abs(belowLinearPeak - aboveLinearPeak) < 0.05f;
+
+        // 4. Bone-attached cabin omni keeps exact 1.0x radius + shadows + warm lift, and
+        //    long-range effect spotlight widens range/flattens cone without extreme energy spike.
+        var cabinScaling = Ue2PbrMaterialRules.ComputeAttachedSpawnedLightScaling(
+            isSpot: false, enabled: true, attachmentBone: "BathyInLight4", lightType: 1, radiusMeters: 3.0f, brightness: 0.25f);
+        var smallOmniScaling = Ue2PbrMaterialRules.ComputeAttachedSpawnedLightScaling(
+            isSpot: false, enabled: true, attachmentBone: null, lightType: 1, radiusMeters: 3.0f, brightness: 0.25f);
+        var headlightScaling = Ue2PbrMaterialRules.ComputeEffectLightScaling(isSpot: true, radiusMeters: 25.0f);
+        var shortSpotScaling = Ue2PbrMaterialRules.ComputeEffectLightScaling(isSpot: true, radiusMeters: 8.0f);
+        bool lightScalingOk = MathF.Abs(cabinScaling.RangeMeters - 3.0f) < 0.01f &&
+                              cabinScaling.EnableShadows &&
+                              cabinScaling.EnergyScale > 1.5f && cabinScaling.EnergyScale <= 2.6f &&
+                              !smallOmniScaling.EnableShadows && MathF.Abs(smallOmniScaling.RangeMeters - 3.75f) < 0.01f &&
+                              headlightScaling.RangeMeters >= 40f &&
+                              headlightScaling.EnergyScale > 1.0f && headlightScaling.EnergyScale <= 1.25f &&
+                              headlightScaling.SpotAngleAttenuationOverride is > 0.4f and < 0.7f &&
+                              shortSpotScaling.EnergyScale == 1.0f;
 
         check("polish_b1_descent_glass_spec_mask_and_skylight_contracts",
-            steadyBoneOmni && gammaEmissiveLiftOk,
-            $"steadyBoneOmni={steadyBoneOmni}, linearComp={linearCompensated:F2}, rawLinear={uncompensatedLinear:F2}");
+            maskChannelOk && specGainOk && gammaEmissiveOk && lightScalingOk,
+            $"maskCh={maskChannelOk}, specGain={specGainOk}, gammaEm={gammaEmissiveOk} (skyE={skylightEm.Energy:F2}, contDiff={MathF.Abs(belowLinearPeak - aboveLinearPeak):F3}), lights={lightScalingOk}");
     }
 
     private static void CheckThreeMapsDescentGlassSpecMaskAndSkylight(string originalRoot, Action<string, bool, string?> check)

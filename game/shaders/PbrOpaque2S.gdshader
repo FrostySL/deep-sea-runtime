@@ -28,6 +28,7 @@ uniform float rim_energy = 0.0;
 uniform float base_roughness = 0.78;
 uniform float base_metallic = 0.0;
 uniform float base_specular = 0.35;
+uniform float spec_mask_gain = 1.0;
 uniform vec3 specular_color_tint = vec3(1.0);
 uniform float specular_tint_strength = 0.0;
 uniform float specular_energy_boost = 1.0;
@@ -89,7 +90,7 @@ void fragment() {
         NORMAL_MAP_DEPTH = 1.0;
     }
 
-    float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, anim_uv), spec_mask_ch) : 1.0;
+    float spec_m = has_spec_mask ? clamp(pick_ch(texture(spec_mask_tex, anim_uv), spec_mask_ch) * spec_mask_gain, 0.0, 1.0) : 1.0;
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, anim_uv), gloss_mask_ch) : 1.0;
     if (specular_tint_strength > 0.001) {
         ALBEDO *= mix(vec3(1.0), specular_color_tint, clamp(spec_m * specular_tint_strength * 0.28, 0.0, 0.26));
@@ -132,7 +133,7 @@ void light() {
         DIFFUSE_LIGHT += (1.0 / PI) * fdV * fdL * cNdotL * ATTENUATION * LIGHT_COLOR;
 
         // Schlick-GGX specular with UE2 SpecularColor tinting on direct highlights.
-        float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, animate_uv(UV)), spec_mask_ch) : 1.0;
+        float spec_m = has_spec_mask ? clamp(pick_ch(texture(spec_mask_tex, animate_uv(UV)), spec_mask_ch) * spec_mask_gain, 0.0, 1.0) : 1.0;
         float mat_spec = clamp(base_specular * spec_m, 0.02, 0.65);
         float alpha = max(0.002, ROUGHNESS * ROUGHNESS);
         float alpha2 = alpha * alpha;

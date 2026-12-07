@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_add, depth_draw_never, unshaded, cull_back;
+render_mode blend_mix, depth_draw_never, unshaded, cull_back;
 
 uniform sampler2D slide_tex : source_color, filter_linear_mipmap;
 uniform bool has_slide_tex = false;
@@ -65,7 +65,7 @@ void fragment() {
         projected = mix(projected, vec3(1.0, 0.96, 0.88) * 1.10, clamp(flash_white, 0.0, 1.0));
 
         float intensity = frame_mask * gate_mask * lamp;
-        ALBEDO = projected * intensity;
+        ALBEDO = projected;
         ALPHA = intensity;
     }
 }

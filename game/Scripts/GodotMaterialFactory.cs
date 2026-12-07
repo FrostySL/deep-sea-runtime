@@ -360,11 +360,13 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("normal_tex", normal);
         }
 
+        bool hasBoundSpecMask = false;
         if (GetTexture(m.SpecularMaskRef, level) is { } specMask)
         {
             mat.SetShaderParameter("has_spec_mask", true);
             mat.SetShaderParameter("spec_mask_tex", specMask);
-            mat.SetShaderParameter("spec_mask_ch", ResolveMaskChannel(m.SpecularMaskRef, m.SpecularMaskChannel, level));
+            mat.SetShaderParameter("spec_mask_ch", ResolveMaskChannel(m.SpecularMaskRef, m.SpecularMaskChannel, m.NormalTextureRef, level));
+            hasBoundSpecMask = true;
         }
         else if (GetTexture(m.SpecularTextureRef, level) is { } specTex)
         {
@@ -373,13 +375,14 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("has_spec_mask", true);
             mat.SetShaderParameter("spec_mask_tex", specTex);
             mat.SetShaderParameter("spec_mask_ch", -1);
+            hasBoundSpecMask = true;
         }
 
         if (GetTexture(m.GlossMaskRef, level) is { } glossMask)
         {
             mat.SetShaderParameter("has_gloss_mask", true);
             mat.SetShaderParameter("gloss_mask_tex", glossMask);
-            mat.SetShaderParameter("gloss_mask_ch", ResolveMaskChannel(m.GlossMaskRef, m.GlossMaskChannel, level));
+            mat.SetShaderParameter("gloss_mask_ch", ResolveMaskChannel(m.GlossMaskRef, m.GlossMaskChannel, m.NormalTextureRef, level));
         }
 
         // Convert BioShock UE2.5 Glossiness + SpecularBrightness into physically-grounded PBR Roughness, Metallic & Specular.
@@ -503,40 +506,10 @@ public sealed class GodotMaterialFactory
 
             if (emTex is not null && !maskMissing)
             {
-                Color emissiveColor = new(m.EmissiveColor.Rf, m.EmissiveColor.Gf, m.EmissiveColor.Bf, 1f);
-                float emissiveEnergy;
-                if (maskedColorEmission)
-                {
-                    emissiveEnergy = m.EmissiveBrightness;
-                }
-                else
-                {
-                    // UE2 evaluates EmissiveColor * EmissiveBrightness in gamma/sRGB space before
-                    // tone mapping, whereas Godot converts source_color uniforms to linear before
-                    // multiplying by emissive_energy. Compensate dark sRGB tints boosted by
-                    // EmissiveBrightness > 1 (e.g. stained glass / backlit skylights) so sRGB->linear
-                    // does not crush them into dark brown.
-                    float emPeak = MathF.Max(emissiveColor.R, MathF.Max(emissiveColor.G, emissiveColor.B));
-                    if (m.EmissiveBrightness > 1.0f && emPeak > 0.01f && emPeak < 0.85f)
-                    {
-                        emissiveColor = new Color(
-                            emissiveColor.R / emPeak,
-                            emissiveColor.G / emPeak,
-                            emissiveColor.B / emPeak,
-                            1f);
-                        float srgbPeak = emPeak * m.EmissiveBrightness;
-                        float linearPeak = srgbPeak <= 1.0f
-                            ? MathF.Pow(srgbPeak, 2.2f)
-                            : 1.0f + (srgbPeak - 1.0f) * 1.15f;
-                        emissiveEnergy = Math.Clamp(linearPeak * (emMask is not null ? 2.4f : 1.0f), 0.22f, 4.0f);
-                    }
-                    else
-                    {
-                        emissiveEnergy = emMask is not null
-                            ? Math.Clamp(m.EmissiveBrightness * 0.95f, 0.35f, 4.0f)
-                            : Math.Clamp(m.EmissiveBrightness * 0.45f, 0.22f, 3.0f);
-                    }
-                }
+                var emParams = DeepSea.Core.Ue2PbrMaterialRules.ComputeEmissiveParameters(
+                    m.EmissiveColor, m.EmissiveBrightness, emMask is not null, maskedColorEmission);
+                Color emissiveColor = new(emParams.ColorR, emParams.ColorG, emParams.ColorB, 1f);
+                float emissiveEnergy = emParams.Energy;
 
                 mat.SetShaderParameter("has_emissive", true);
                 mat.SetShaderParameter("emissive_tex", emTex);
@@ -575,6 +548,11 @@ public sealed class GodotMaterialFactory
 
         if (shader == _pbrOpaque || shader == _pbrOpaque2S)
         {
+            if (hasBoundSpecMask)
+            {
+                mat.SetShaderParameter("spec_mask_gain",
+                    DeepSea.Core.Ue2PbrMaterialRules.ComputeSpecularMaskGain(m.SpecularBrightness));
+            }
             // UE2 tinted SpecularColor (e.g. warm golden specular on wet shaft stone/relief metal
             // and brass medallions) tints direct specular reflection in light() without altering
             // neutral white materials.
@@ -626,15 +604,10 @@ public sealed class GodotMaterialFactory
         return _emissionWhite = ImageTexture.CreateFromImage(pixel);
     }
 
-    private static int ResolveMaskChannel(int textureRef, int rawChannel, BsmLevelData level)
+    private static int ResolveMaskChannel(int textureRef, int rawChannel, int normalTextureRef, BsmLevelData level)
     {
-        // Opaque DXT1 / L8 textures carry no independent alpha channel (c.a == 1.0 on GPU).
-        // When UE2 MaskMaterialValue leaves Channel = 0 on a grayscale DXT1/L8 specular or gloss
-        // map, sample RGB luminance (-1) instead of discarding the mask via constant alpha.
-        if (rawChannel == 0 && level.Textures.TryGetValue(textureRef, out var tex) &&
-            tex.Format is PackagePixelFormat.Dxt1 or PackagePixelFormat.L8)
-            return -1;
-        return rawChannel;
+        PackagePixelFormat? format = level.Textures.TryGetValue(textureRef, out var tex) ? tex.Format : null;
+        return DeepSea.Core.Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(textureRef, rawChannel, normalTextureRef, format);
     }
 
     private static bool ContainsAny(string text, params string[] tokens)

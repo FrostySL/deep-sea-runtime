@@ -685,6 +685,8 @@ public partial class DeepSeaApp : Node3D
                _injectedEvents[_nextInjectedEventIndex].TimeSeconds <= now + 1e-4)
         {
             var ev = _injectedEvents[_nextInjectedEventIndex++];
+            if (string.Equals(ev.MessageClass, "MessageRAReacted", StringComparison.OrdinalIgnoreCase))
+                _worldRuntime.MarkOneShotSwitchTriggered(ev.SenderLabel);
             _worldRuntime.ScriptRuntime.PublishMessage(ev.MessageClass, ev.SenderLabel, null);
             _worldRuntime.ScriptRuntime.Advance(0);
             GD.Print($"[Deep Sea Runtime] Injected event @ {now:F2}s: {ev.MessageClass}({ev.SenderLabel})");

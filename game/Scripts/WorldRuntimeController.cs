@@ -112,6 +112,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public List<Light3D> Nodes { get; } = new();
         public bool IsSpot { get; }
         public bool IsTriggerLight { get; }
+        public float EnergyScale { get; }
         public float BaseEnergy;
         public float Brightness;
         public Color LightColor;
@@ -124,11 +125,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public Color[]? PaletteSamples;
         public float Elapsed;
 
-        public RuntimeLightState(LevelLight data, bool isSpot, bool isTriggerLight, float baseEnergy, Color lightColor, float seed, Color[]? paletteSamples = null)
+        public RuntimeLightState(LevelLight data, bool isSpot, bool isTriggerLight, float baseEnergy, Color lightColor, float seed, Color[]? paletteSamples = null, float energyScale = 1f)
         {
             Data = data;
             IsSpot = isSpot;
             IsTriggerLight = isTriggerLight;
+            EnergyScale = energyScale;
             BaseEnergy = baseEnergy;
             Brightness = data.Brightness;
             LightColor = lightColor;
@@ -551,7 +553,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             st.LightColor = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             st.Period = l.LightPeriod;
             st.Phase = l.LightPhase;
-            st.BaseEnergy = st.IsSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness);
+            st.BaseEnergy = (st.IsSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness)) * st.EnergyScale;
             bool enabled = l.LightType != 0 && l.Brightness > 0.001f;
 
             foreach (var lt in st.Nodes)
@@ -1148,21 +1150,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         // In UE2/BioShock, only LightEffect == LE_Spotlight (2) creates a spotlight; LE_None (0) is an omni light.
         bool isSpot = binding.SpawnedLightEffect == 2;
         bool enabled = binding.SpawnedLightType != 0 && brightness > 0.001f;
-        // Steady omni lights attached to a skeletal bone (e.g. a vehicle cabin dome light) travel
-        // into dark unlit zones with zero static ambient. Keep the exact UE2 sphere radius (1.0x)
-        // and enable shadows so interior illumination stays warm inside the cabin without reaching
-        // through glass onto exterior hull fittings.
-        bool steadyBoneOmni = !isSpot && enabled && !string.IsNullOrWhiteSpace(binding.AttachmentBone) &&
-                              binding.SpawnedLightType == 1 && binding.SpawnedLightRadius >= 2.5f;
-        bool lowBrightnessCabinOmni = steadyBoneOmni && brightness <= 0.45f;
-        float range = Math.Clamp(
-            binding.SpawnedLightRadius > 0.1f
-                ? binding.SpawnedLightRadius * (steadyBoneOmni ? 1.0f : 1.25f)
-                : 5.12f,
-            0.5f, 45f);
-        float baseEnergy = isSpot
+        var scaling = Ue2PbrMaterialRules.ComputeAttachedSpawnedLightScaling(
+            isSpot, enabled, binding.AttachmentBone, binding.SpawnedLightType, binding.SpawnedLightRadius, brightness);
+        float range = scaling.RangeMeters;
+        float baseEnergy = (isSpot
             ? GodotLevelBuilder.SpotEnergy(brightness)
-            : GodotLevelBuilder.OmniEnergy(brightness) * (lowBrightnessCabinOmni ? 3.10f : 1.0f);
+            : GodotLevelBuilder.OmniEnergy(brightness)) * scaling.EnergyScale;
 
         Light3D lightNode = isSpot
             ? new SpotLight3D
@@ -1182,12 +1175,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightColor = lightColor,
                 LightEnergy = enabled ? baseEnergy : 0f,
                 OmniRange = range,
-                OmniAttenuation = lowBrightnessCabinOmni ? 0.90f : GodotLevelBuilder.OmniAttenuation(range),
-                ShadowEnabled = steadyBoneOmni,
-                OmniShadowMode = OmniLight3D.ShadowMode.DualParaboloid,
-                ShadowBias = 0.05f,
-                ShadowNormalBias = 1.0f,
-                ShadowBlur = 1.2f,
+                OmniAttenuation = scaling.AttenuationOverride ?? GodotLevelBuilder.OmniAttenuation(range),
+                ShadowEnabled = scaling.EnableShadows,
+                OmniShadowMode = OmniLight3D.ShadowMode.Cube,
+                ShadowBias = 0.03f,
+                ShadowNormalBias = 0.85f,
+                ShadowBlur = 1.4f,
                 Visible = enabled
             };
 
@@ -1201,7 +1194,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var levelLight = new LevelLight(
             lightRef, label, isSpot ? LevelLightKind.Spot : LevelLightKind.Omni,
             System.Numerics.Vector3.Zero, System.Numerics.Vector3.UnitZ,
-            unrealColor, brightness, range, binding.SpawnedLightConeDegrees, CastShadows: steadyBoneOmni)
+            unrealColor, brightness, range, binding.SpawnedLightConeDegrees, CastShadows: scaling.EnableShadows)
         {
             LightType = binding.SpawnedLightType,
             LightPeriod = binding.SpawnedLightPeriod,
@@ -1211,7 +1204,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var lightState = new RuntimeLightState(
             levelLight, isSpot, isTriggerLight: false, baseEnergy, lightColor,
             (float)(lightNode.GetInstanceId() % 997) * 0.13f,
-            TryExtractLightPalette(binding.SpawnedLightPaletteRef));
+            TryExtractLightPalette(binding.SpawnedLightPaletteRef),
+            scaling.EnergyScale);
         lightState.Nodes.Add(lightNode);
         ApplyAnimatedLightFrame(lightRef, lightState, 0f);
         _lightStatesByRef[lightRef] = lightState;
@@ -2127,18 +2121,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         float brightness = Math.Max(0f, spec.Brightness);
         bool isSpot = spec.LightEffect == 2;
         bool enabled = spec.LightType != 0 && brightness > 0.001f;
-        // Long-range effect spotlights (e.g. vehicle headlights illuminating distant shaft walls
-        // at 20+ m) need a flatter radial and angular falloff than Godot's default steep cone so
-        // distant masonry/tiles read clearly without blowing out nearby surfaces.
-        bool longRangeSpot = isSpot && spec.RadiusMeters >= 20f;
-        float range = Math.Clamp(
-            spec.RadiusMeters > 0.1f
-                ? spec.RadiusMeters * (longRangeSpot ? 1.65f : 1.25f)
-                : 6.4f,
-            0.5f, 52f);
-        float baseEnergy = isSpot
-            ? GodotLevelBuilder.SpotEnergy(brightness) * (longRangeSpot ? 1.35f : 1.0f)
-            : GodotLevelBuilder.OmniEnergy(brightness);
+        var scaling = Ue2PbrMaterialRules.ComputeEffectLightScaling(isSpot, spec.RadiusMeters);
+        float range = scaling.RangeMeters;
+        float baseEnergy = (isSpot
+            ? GodotLevelBuilder.SpotEnergy(brightness)
+            : GodotLevelBuilder.OmniEnergy(brightness)) * scaling.EnergyScale;
         string label = !string.IsNullOrWhiteSpace(spec.SpawnedLabel) ? spec.SpawnedLabel : (effect.EffectClassName ?? effect.Tag);
 
         Light3D lightNode = isSpot
@@ -2149,8 +2136,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightEnergy = enabled ? baseEnergy : 0f,
                 SpotRange = range,
                 SpotAngle = GodotLevelBuilder.SpotAngle(spec.ConeDegrees),
-                SpotAttenuation = longRangeSpot ? 0.24f : GodotLevelBuilder.SpotAttenuation(range),
-                SpotAngleAttenuation = longRangeSpot ? 0.62f : (spec.RadiusMeters >= 15f ? 0.72f : 1.0f),
+                SpotAttenuation = scaling.AttenuationOverride ?? GodotLevelBuilder.SpotAttenuation(range),
+                SpotAngleAttenuation = scaling.SpotAngleAttenuationOverride ?? 1.0f,
                 Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
                 Visible = enabled
             }
@@ -2212,7 +2199,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var state = new RuntimeLightState(
             levelLight, isSpot, isTriggerLight: false, baseEnergy, lightColor,
             (float)(lightNode.GetInstanceId() % 997) * 0.13f,
-            TryExtractLightPalette(spec.PaletteTextureRef));
+            TryExtractLightPalette(spec.PaletteTextureRef),
+            scaling.EnergyScale);
         state.Nodes.Add(lightNode);
         ApplyAnimatedLightFrame(lightRef, state, 0f);
         _lightStatesByRef[lightRef] = state;
@@ -3776,6 +3764,20 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         return ToGodot(d.Data.Position);
     }
 
+    public void MarkOneShotSwitchTriggered(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return;
+        foreach (var item in _interactables)
+        {
+            if (item.IsOneShotSwitch &&
+                (string.Equals(item.Data.Label, label, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(item.Data.ActorName, label, StringComparison.OrdinalIgnoreCase)))
+            {
+                item.Activated = true;
+            }
+        }
+    }
+
     private void ActivateSwitch(PickupState sw, bool viaShock)
     {
         if (sw.Activated ||
@@ -4182,9 +4184,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (turnOn && st.Brightness <= 0.01f)
                 st.Brightness = st.OnBrightness > 0.01f ? st.OnBrightness : 1f;
 
-            st.BaseEnergy = st.IsSpot
+            st.BaseEnergy = (st.IsSpot
                 ? GodotLevelBuilder.SpotEnergy(st.Brightness)
-                : GodotLevelBuilder.OmniEnergy(st.Brightness);
+                : GodotLevelBuilder.OmniEnergy(st.Brightness)) * st.EnergyScale;
 
             foreach (var lt in st.Nodes)
             {
@@ -4247,9 +4249,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 }
             }
 
-            st.BaseEnergy = st.IsSpot
+            st.BaseEnergy = (st.IsSpot
                 ? GodotLevelBuilder.SpotEnergy(st.Brightness)
-                : GodotLevelBuilder.OmniEnergy(st.Brightness);
+                : GodotLevelBuilder.OmniEnergy(st.Brightness)) * st.EnergyScale;
 
             foreach (var lt in st.Nodes)
             {
