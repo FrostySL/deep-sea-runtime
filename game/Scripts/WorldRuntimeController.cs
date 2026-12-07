@@ -55,33 +55,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private sealed class PickupState
-    {
-        public LevelInteractable Data { get; }
-        public Node3D Root { get; }
-        public bool HasOriginalMesh { get; }
-        public bool IsShockable { get; }
-        public bool Collected { get; set; }
-        public bool Activated { get; set; }
-        public MeshInstance3D? InitiallyHiddenPickupMesh { get; init; }
-        public PickupAim? Aim { get; init; }
-        public PickupState(LevelInteractable data, Node3D root, bool hasOriginalMesh, bool isShockable)
-        {
-            Data = data; Root = root; HasOriginalMesh = hasOriginalMesh; IsShockable = isShockable;
-        }
-
-        public void SetScriptVisibility(bool visible, bool destroyed)
-        {
-            if (destroyed) Collected = true;
-            if (InitiallyHiddenPickupMesh is { } mesh)
-            {
-                visible &= !Collected;
-                mesh.Visible = visible;
-            }
-            Root.Visible = visible;
-        }
-    }
-
     private readonly BsmLevelData _level;
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
     private readonly ScriptedPropDynamics _propDynamics;
@@ -100,7 +73,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<int, DoorState> _doorsByRef = new();
     private readonly Dictionary<string, DoorState> _doorsByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<DoorState> _doors = new();
-    private readonly List<PickupState> _interactables = new();
+    private readonly List<PickupState> _interactables;
     private readonly MoverRuntimeHost _movers;
     private readonly DestructiblePropRuntime _destructibles;
     private readonly List<SetpieceRigState> _setpieces = new();
@@ -242,7 +215,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _locations = new SceneLocationLookup(level.MarkersByLabel, _actors, FindDoorLocation, FindDoorLocation);
 
         BuildDoors();
-        BuildInteractables();
+        _interactables = PickupSceneBuilder.BuildPlaced(level, _actorNodes, _dynamicColliderMetadata, _runtimeRoot);
         BuildSetpieces();
         SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
         ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
@@ -1209,26 +1182,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private void OnPickupSpawnRequested(PickupSpawnRequest req)
     {
         var (pos, yaw) = ResolveMarkerTransform(req.TargetActorLabel);
-        string label = !string.IsNullOrWhiteSpace(req.ActorLabel) ? req.ActorLabel : req.PickupClassName;
         int dynRef = _actors.AllocateDynamicRef();
-        var item = new LevelInteractable(
-            dynRef, label, req.PickupClassName, label, InteractableKind.AmmoOrCash,
-            new System.Numerics.Vector3(pos.X, pos.Y, pos.Z), yaw);
-        var root = new Node3D { Name = $"DynPickup_{label}", Position = pos, Rotation = new Vector3(0f, yaw, 0f) };
-        root.AddChild(new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = new Vector3(0.22f, 0.16f, 0.18f) },
-            MaterialOverride = new StandardMaterial3D
-            {
-                AlbedoColor = new Color(0.88f, 0.72f, 0.34f),
-                EmissionEnabled = true,
-                Emission = new Color(0.88f, 0.72f, 0.34f),
-                EmissionEnergyMultiplier = 1.1f
-            }
-        });
-        _runtimeRoot.AddChild(root);
-        _interactables.Add(new PickupState(item, root, hasOriginalMesh: false, isShockable: false));
-        _actors.RegisterDynamicNode(label, root, dynRef);
+        var pickup = PickupSceneBuilder.BuildSpawned(req, dynRef, pos, yaw, _runtimeRoot);
+        _interactables.Add(pickup);
+        _actors.RegisterDynamicNode(pickup.Data.Label, pickup.Root, dynRef);
     }
 
     public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label) =>
@@ -1289,100 +1246,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             _doorsByRef[d.ActorExportRef] = door.State;
             _doorsByLabel[d.Label] = door.State;
             _doorsByLabel[d.ActorName] = door.State;
-        }
-    }
-
-    private void BuildInteractables()
-    {
-        var placementByRef = _level.PlacementMetadata.ToDictionary(m => m.Actor.Index);
-
-        foreach (var item in _level.Interactables)
-        {
-            var origNodes = _actorNodes.GetValueOrDefault(item.ActorExportRef);
-            var originalMesh = origNodes?.OfType<MeshInstance3D>().FirstOrDefault(node =>
-                node.Mesh is { } mesh && mesh.GetAabb().Size.LengthSquared() > 1e-6f);
-            bool hasOriginalMesh = origNodes is not null;
-            bool hasMeta = placementByRef.TryGetValue(item.ActorExportRef, out var meta);
-            bool isShockable = hasMeta && meta!.IsShockable;
-            bool initiallyHidden = hasMeta && !meta!.Visible;
-
-            Vector3 anchorPos = ToGodot(item.Position) + (hasOriginalMesh ? Vector3.Zero : new Vector3(0f, 0.15f, 0f));
-            if (origNodes is not null)
-            {
-                foreach (var body in origNodes.OfType<StaticBody3D>())
-                    _dynamicColliderMetadata.TryAdd(body.GetInstanceId(),
-                        new(item.Label, item.ClassName, item.ActorExportRef, null, 0));
-
-                if (originalMesh is not null)
-                    anchorPos = originalMesh.GlobalTransform * originalMesh.Mesh.GetAabb().GetCenter();
-            }
-
-            var root = new Node3D
-            {
-                Name = $"Inter_{item.Label}",
-                Position = anchorPos,
-                Rotation = new Vector3(0f, item.YawRadians, 0f),
-                Visible = !initiallyHidden
-            };
-
-            if (hasOriginalMesh)
-            {
-                // Original BioShock 3D mesh (e.g. Gen_Decor.switchbox, LightSwitch, MedHypo) is already rendered!
-                // Add only a subtle electric spark / warm beacon light so shockable controls, diaries, weapons & plasmids stand out cleanly.
-                if (isShockable || item.Kind is InteractableKind.AudioDiary or InteractableKind.Weapon or InteractableKind.Plasmid)
-                {
-                    Color glowCol = isShockable || item.Kind == InteractableKind.Plasmid
-                        ? new Color(0.32f, 0.86f, 1.0f)
-                        : new Color(1.0f, 0.80f, 0.28f);
-                    root.AddChild(new OmniLight3D
-                    {
-                        Position = new Vector3(0f, 0.18f, 0f),
-                        LightColor = glowCol,
-                        LightEnergy = isShockable || item.Kind == InteractableKind.Plasmid ? 1.4f : 0.85f,
-                        OmniRange = 2.6f
-                    });
-                }
-            }
-            else
-            {
-                (Color col, Vector3 size) = item.Kind switch
-                {
-                    InteractableKind.AudioDiary => (new Color(1.0f, 0.78f, 0.22f), new Vector3(0.28f, 0.16f, 0.22f)),
-                    InteractableKind.MedKit => (new Color(0.95f, 0.22f, 0.22f), new Vector3(0.24f, 0.14f, 0.16f)),
-                    InteractableKind.EveHypo => (new Color(0.22f, 0.72f, 1.0f), new Vector3(0.12f, 0.24f, 0.12f)),
-                    InteractableKind.Adam => (new Color(1.0f, 0.15f, 0.42f), new Vector3(0.14f, 0.24f, 0.14f)),
-                    InteractableKind.Weapon => (new Color(0.95f, 0.72f, 0.26f), new Vector3(0.32f, 0.14f, 0.16f)),
-                    InteractableKind.Plasmid => (new Color(0.26f, 0.85f, 1.0f), new Vector3(0.18f, 0.28f, 0.18f)),
-                    InteractableKind.KeyOrQuestItem => (new Color(1.0f, 0.86f, 0.36f), new Vector3(0.22f, 0.14f, 0.16f)),
-                    InteractableKind.Switch => (isShockable ? new Color(0.32f, 0.86f, 1.0f) : new Color(0.88f, 0.72f, 0.28f), new Vector3(0.22f, 0.30f, 0.12f)),
-                    InteractableKind.VendingOrStation => (new Color(0.25f, 0.92f, 0.62f), new Vector3(0.65f, 1.35f, 0.45f)),
-                    _ => (new Color(0.82f, 0.66f, 0.36f), new Vector3(0.18f, 0.16f, 0.18f))
-                };
-
-                var mat = new StandardMaterial3D
-                {
-                    AlbedoColor = col,
-                    Metallic = 0.35f,
-                    Roughness = 0.32f,
-                    EmissionEnabled = true,
-                    Emission = col,
-                    EmissionEnergyMultiplier = item.Kind == InteractableKind.AudioDiary || isShockable ? 1.85f : 0.85f
-                };
-                root.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = size },
-                    MaterialOverride = mat
-                });
-            }
-
-            _runtimeRoot.AddChild(root);
-            var hiddenPickupMesh = initiallyHidden && meta?.StaticMesh is not null && PickupAim.IsCollectible(item.Kind)
-                ? originalMesh : null;
-            _interactables.Add(new PickupState(item, root, hasOriginalMesh, isShockable)
-            {
-                InitiallyHiddenPickupMesh = hiddenPickupMesh,
-                Aim = PickupAim.ForStaticMesh(item.Kind, hiddenPickupMesh)
-            });
         }
     }
 
