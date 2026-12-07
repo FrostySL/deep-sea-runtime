@@ -163,7 +163,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly ActorNodeLookup _actors;
     private readonly SceneLocationLookup _locations;
-    private readonly Dictionary<string, RootMotionTrack?> _rootMotionTrackCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly RootMotionTrackLookup _rootMotionTracks;
     private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
     private readonly List<long> _startedSequenceIdsThisAction = new();
@@ -267,6 +267,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             File.Exists(lbfPath) ? lbfPath : null,
             File.Exists(localizedMap) ? new[] { localizedMap } : null, config);
         RootMotionLibrary = HavokRootMotionReader.ReadFromPackage(level.Package);
+        _rootMotionTracks = new RootMotionTrackLookup(RootMotionLibrary);
         CutsceneDirector = new CutsceneDirector(Localization, Directory.Exists(contentDir) ? contentDir : null,
             RootMotionLibrary.GetAnimationDuration);
         CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
@@ -368,46 +369,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    public RootMotionTrack? TryGetRootMotionTrack(string? clipName)
-    {
-        if (string.IsNullOrWhiteSpace(clipName)) return null;
-        string key = clipName.Trim();
-        if (_rootMotionTrackCache.TryGetValue(key, out var cached))
-            return cached;
-
-        if (!RootMotionLibrary.TryGetClip(key, out var clip) ||
-            clip.Samples.Count < 2 || clip.DurationSeconds <= 0.001f)
-        {
-            _rootMotionTrackCache[key] = null;
-            return null;
-        }
-
-        var s0 = clip.Samples[0];
-        var keyframes = new List<RootMotionKeyframe>(clip.Samples.Count);
-        float maxDistSq = 0f;
-        float maxYawAbs = 0f;
-        float prevTime = -1f;
-        foreach (var s in clip.Samples)
-        {
-            float t = Math.Clamp(s.TimeSeconds, 0f, clip.DurationSeconds);
-            if (t <= prevTime) continue;
-            var dp = s.PositionMeters - s0.PositionMeters;
-            // HavokRootMotionReader stores UnrealCoords.ToGodotPoint((hx, hy, hz)) = (UE_X, UE_Z, UE_Y) in meters.
-            // RootMotionTrack expects Godot-local space (Right +X = UE_Y, Up +Y = UE_Z, Forward -Z = -UE_X).
-            var localOffset = new System.Numerics.Vector3(dp.Z, dp.Y, -dp.X);
-            float localYaw = s.YawRadians - s0.YawRadians;
-            maxDistSq = MathF.Max(maxDistSq, localOffset.LengthSquared());
-            maxYawAbs = MathF.Max(maxYawAbs, MathF.Abs(localYaw));
-            keyframes.Add(new RootMotionKeyframe(t, localOffset, localYaw));
-            prevTime = t;
-        }
-
-        RootMotionTrack? track = (keyframes.Count >= 2 && (maxDistSq > 0.02f * 0.02f || maxYawAbs > 0.015f))
-            ? new RootMotionTrack(clip.ClipName, clip.DurationSeconds, keyframes)
-            : null;
-        _rootMotionTrackCache[key] = track;
-        return track;
-    }
+    public RootMotionTrack? TryGetRootMotionTrack(string? clipName) => _rootMotionTracks.FindTrack(clipName);
 
     private void BuildSetpieces()
     {
