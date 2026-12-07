@@ -154,7 +154,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly TriggerVolumeRuntime _triggerVolumes;
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
 
-    private string _activeSoundZone = "";
+    private readonly SoundZoneRuntime _soundZones;
     private float _bobTime;
     private double _activeRadioLogRemaining;
     private double? _activeRadioLogDuration;
@@ -165,7 +165,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     public LevelScriptRuntime ScriptRuntime { get; }
     public DiagnosticEventRingBuffer DiagnosticsBuffer { get; } = new();
-    public string ActiveSoundZone => _activeSoundZone;
+    public string ActiveSoundZone => _soundZones.ActiveLabel;
     public string? ActiveRadioLogSummary { get; private set; }
     public PlayerInventoryDirector InventoryDirector { get; }
     public CutsceneDirector CutsceneDirector { get; }
@@ -225,6 +225,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _rigLoader = rigLoader;
         _matFactory = matFactory;
         _audio = audio;
+        _soundZones = new SoundZoneRuntime(level.SoundZones, audio);
         _playerState = playerState;
         _toast = toast;
         _scriptLabelsByRef = level.ScriptGraph.Scripts.ToDictionary(s => s.ExportRef,
@@ -1974,7 +1975,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         _triggerVolumes.Update(ToNumerics(playerPos),
             playerCollisionCenter is Vector3 center ? ToNumerics(center) : null);
-        UpdateSoundZones(playerPos);
+        _soundZones.Update(playerPos);
         UpdateCrosshairPrompt(camPos, camForward);
     }
 
@@ -2002,27 +2003,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     public RaycastColliderMetadata? TryResolveDynamicCollider(ulong colliderId) =>
         _dynamicColliderMetadata.GetValueOrDefault(colliderId);
-
-    private void UpdateSoundZones(Vector3 playerPos)
-    {
-        LevelSoundZone? best = null;
-        float bestDistSq = float.PositiveInfinity;
-        foreach (var sz in _level.SoundZones)
-        {
-            var p = ToGodot(sz.Position);
-            float d2 = playerPos.DistanceSquaredTo(p);
-            if (d2 <= sz.RadiusMeters * sz.RadiusMeters && d2 < bestDistSq)
-            {
-                bestDistSq = d2;
-                best = sz;
-            }
-        }
-        if (best is not null && !string.Equals(_activeSoundZone, best.Label, StringComparison.OrdinalIgnoreCase))
-        {
-            _activeSoundZone = best.Label;
-            _audio.EnterSoundZone(best.Schema1, best.Schema2);
-        }
-    }
 
     private Vector3 GetDoorWorldCenter(DoorState d) => d.Root.ToGlobal(d.LocalCenter);
 
