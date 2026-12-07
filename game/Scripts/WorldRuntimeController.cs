@@ -92,15 +92,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private sealed class AnimatedLightState
-    {
-        public float BaseEnergy;
-        public byte LightType;
-        public byte Period;
-        public byte Phase;
-        public float Seed;
-    }
-
     private sealed class PickupState
     {
         public LevelInteractable Data { get; }
@@ -164,7 +155,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly ActorNodeLookup _actors;
     private readonly SceneLocationLookup _locations;
     private readonly RootMotionTrackLookup _rootMotionTracks;
-    private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
+    private readonly AnimatedLightRuntime _animatedLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
     private readonly List<long> _startedSequenceIdsThisAction = new();
     private readonly Predicate<WorldActionRequest> _isWaitingForAction;
@@ -308,7 +299,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
         ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
         BuildAliveSpawns();
-        InitializeAnimatedLights();
+        _animatedLights.Initialize(level.Lights, _actorNodes);
 
         var movers = ScriptableMoverReader.Read(level.Package, classDefaults);
         _movers = new MoverRuntimeHost(
@@ -343,30 +334,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         RecordToast(message);
         _toast(message);
-    }
-
-    private void InitializeAnimatedLights()
-    {
-        foreach (var l in _level.Lights)
-        {
-            if (l.LightType is not (4 or 9 or 0)) continue;
-            if (!_actorNodes.TryGetValue(l.ActorExportRef, out var nodes)) continue;
-            foreach (var n in nodes)
-            {
-                if (n is not Light3D lt) continue;
-                float baseEnergy = Math.Clamp(l.Brightness * 1.35f, 0f, 4.8f);
-                _animatedLights[lt] = new AnimatedLightState
-                {
-                    BaseEnergy = baseEnergy,
-                    LightType = l.LightType,
-                    Period = l.LightPeriod,
-                    Phase = l.LightPhase,
-                    Seed = (float)(lt.GetInstanceId() % 997) * 0.13f
-                };
-                if (l.LightType == 0)
-                    lt.LightEnergy = 0f;
-            }
-        }
     }
 
     public RootMotionTrack? TryGetRootMotionTrack(string? clipName) => _rootMotionTracks.FindTrack(clipName);
@@ -1887,24 +1854,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             new System.Numerics.Vector3(camPos.X, camPos.Y, camPos.Z),
             new System.Numerics.Vector3(camForward.X, camForward.Y, camForward.Z));
 
-        // Update animated flicker/pulse lights controlled by ActionSetLightProperties.
-        foreach (var (lt, st) in _animatedLights)
-        {
-            if (!GodotObject.IsInstanceValid(lt)) continue;
-            if (st.LightType == 4) // LT_Flicker
-            {
-                float wave = 0.5f + 0.5f * MathF.Sin(_bobTime * (14f + st.Period * 0.12f) + st.Seed) *
-                             MathF.Cos(_bobTime * 27.3f + st.Seed * 1.7f);
-                lt.LightEnergy = st.BaseEnergy * (wave > 0.28f ? 1.0f : 0.12f);
-            }
-            else if (st.LightType == 9) // LT_Pulse
-            {
-                float freq = st.Period > 0 ? 64f / st.Period : 2.2f;
-                float phase = st.Phase * (MathF.Tau / 256f);
-                float pulse = 0.55f + 0.45f * MathF.Sin(_bobTime * freq + phase);
-                lt.LightEnergy = st.BaseEnergy * pulse;
-            }
-        }
+        _animatedLights.Update(_bobTime);
 
         // Distance-cull ambient setpieces and advance scripted sequence steps, Havok Root Motion, & one-shot animations.
         foreach (var sp in _setpieces)
@@ -2713,42 +2663,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ActorVisibilityChanged?.Invoke(refList, ch.Target.Label, visible);
     }
 
-    private void OnActorStateLightChanged(ActorLightChange ch)
-    {
-        foreach (var n in ResolveTargetNodes(ch.Target))
-        {
-            if (n is not Light3D lt) continue;
-            if (!_animatedLights.TryGetValue(lt, out var st))
-            {
-                st = new AnimatedLightState
-                {
-                    BaseEnergy = lt.LightEnergy,
-                    LightType = 1,
-                    Period = 32,
-                    Phase = 0,
-                    Seed = (float)(lt.GetInstanceId() % 997) * 0.13f
-                };
-                _animatedLights[lt] = st;
-            }
-            if (ch.Properties.LightColor is { } col)
-                lt.LightColor = new Color(col.R / 255f, col.G / 255f, col.B / 255f);
-            if (ch.Properties.CastsShadowMapShadows is bool cast)
-                lt.ShadowEnabled = cast;
-            if (ch.Properties.LightBrightness is float br)
-                st.BaseEnergy = br <= 0.001f ? 0f : Math.Clamp(br * 1.45f, 0f, 5.2f);
-            if (ch.Properties.LightPeriod is byte per)
-                st.Period = per;
-            if (ch.Properties.LightPhase is byte ph)
-                st.Phase = ph;
-            if (ch.Properties.LightType is byte ltType)
-                st.LightType = ltType;
-
-            if (st.LightType == 0)
-                lt.LightEnergy = 0f;
-            else if (st.LightType == 1)
-                lt.LightEnergy = st.BaseEnergy;
-        }
-    }
+    private void OnActorStateLightChanged(ActorLightChange change) =>
+        _animatedLights.Apply(ResolveTargetNodes(change.Target), change.Properties);
 
     private void OnCameraSpotlightChanged(ActorCameraSpotlightChange ch)
     {
