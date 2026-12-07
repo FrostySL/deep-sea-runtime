@@ -9,52 +9,6 @@ namespace DeepSea.Game;
 /// </summary>
 public sealed class WorldRuntimeController : IScriptWorldHost
 {
-    private sealed class SetpieceRigState
-    {
-        public int ActorExportRef { get; }
-        public string Label { get; }
-        public string ClassName { get; }
-        public string MeshHint { get; }
-        public Node3D Root { get; }
-        public GltfRigLoader.RigInstance? Rig { get; }
-        public HavokSkeleton? NativeSkeleton { get; }
-        public AnimationPlayer? Player { get; set; }
-        public NativeRigPlayer? NativeRig { get; set; }
-        public bool HasPlayer => NativeRig is not null || Player is not null;
-        public bool IsAnimPlaying => NativeRig?.IsPlaying == true || Player?.IsPlaying() == true;
-        public Basis BaseBasis { get; }
-        public float BaseYawRadians { get; }
-        public bool IsChildAttachment { get; }
-        public bool IsAmbientLoop { get; }
-        public bool UseExactClipNames { get; init; }
-        public string? StartingPoseAnimation { get; init; }
-        public PackageObjectReference? NativeClipSource { get; init; }
-        public Vector3 NativeVisualOffset { get; init; }
-        public NativeSetpieceAnimation? NativeAnimation { get; set; }
-        public IReadOnlyList<ScriptedSequenceStep> ScriptedSteps { get; }
-        public List<CollisionShape3D> Colliders { get; } = new();
-        public ActiveSequenceActor? ActiveSequence { get; set; }
-        public SetpiecePoseSnapshot? HeldPose { get; set; }
-        public RootMotionInstance? ActiveRootMotion { get; set; }
-        public int ScriptedStepIndex { get; set; } = -1;
-        public float ScriptedWaitRemaining { get; set; }
-
-        public SetpieceRigState(
-            int actorExportRef, string label, string className, string meshHint, Node3D root,
-            GltfRigLoader.RigInstance? rig, AnimationPlayer? player,
-            Basis baseBasis, float baseYawRadians, bool isChildAttachment,
-            bool isAmbientLoop,
-            IReadOnlyList<ScriptedSequenceStep>? scriptedSteps = null,
-            HavokSkeleton? nativeSkeleton = null)
-        {
-            ActorExportRef = actorExportRef; Label = label; ClassName = className; MeshHint = meshHint;
-            Root = root; Rig = rig; NativeSkeleton = nativeSkeleton; Player = player;
-            BaseBasis = baseBasis; BaseYawRadians = baseYawRadians; IsChildAttachment = isChildAttachment;
-            IsAmbientLoop = isAmbientLoop;
-            ScriptedSteps = scriptedSteps ?? Array.Empty<ScriptedSequenceStep>();
-        }
-    }
-
     private readonly BsmLevelData _level;
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
     private readonly ScriptedPropDynamics _propDynamics;
@@ -410,7 +364,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         rig.ModelRoot.Visible = false;
                         animated.Root.Position = nativeVisualOffset;
                         rig.Root.AddChild(animated.Root);
-                        ParkSetpiecePose(animated.Player, parkedClip);
+                        SetpieceRigState.ParkPose(animated.Player, parkedClip);
                     }
                     else if (rig.Player is { } player)
                     {
@@ -419,7 +373,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         if (resolved is not null && isAmbient && sk.Visible && cachedStartingPose is null)
                             GltfRigLoader.PlayClip(player, resolved, loop: true, blendSeconds: 0f);
                         else if (resolved is not null)
-                            ParkSetpiecePose(player, resolved);
+                            SetpieceRigState.ParkPose(player, resolved);
                     }
 
                     setpieceRoot = rig.Root;
@@ -474,7 +428,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         animPlayer = animated.Player;
                         animated.Root.Position = visualOffset;
                         nativeRoot.AddChild(animated.Root);
-                        ParkSetpiecePose(animated.Player, parkedClip);
+                        SetpieceRigState.ParkPose(animated.Player, parkedClip);
                     }
                     else if (nativeSkelMesh is not null)
                     {
@@ -630,7 +584,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     GltfRigLoader.ResolveAnimName(childRig.Player, defaultClip,
                         allowPartial: attachedRigPose is null) is { } resolved)
                 {
-                    ParkSetpiecePose(childRig.Player, resolved);
+                    SetpieceRigState.ParkPose(childRig.Player, resolved);
                 }
 
                 AttachAliveChildNode(parent, binding, childRig.Root, $"Alive_{label}");
@@ -687,7 +641,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             AttachAliveChildNode(parent, binding, holder, $"Alive_{label}");
             if (childAnimation is not null && attachedRigPose is not null)
-                ParkSetpiecePose(childAnimation.Player, attachedRigPose);
+                SetpieceRigState.ParkPose(childAnimation.Player, attachedRigPose);
             int propRef = _actors.RegisterDynamicNode(label, holder);
             if (!string.Equals(binding.EffectClassName, label, StringComparison.OrdinalIgnoreCase))
                 _actors.RegisterDynamicAlias(binding.EffectClassName, holder, propRef);
@@ -837,7 +791,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     sp.ActiveSequence = seq;
                     sp.HeldPose = null;
 
-                    if (sp.Colliders.Count > 0 && IsOpeningClip(resolvedNative))
+                    if (sp.Colliders.Count > 0 && SetpieceRigState.IsOpeningClip(resolvedNative))
                     {
                         foreach (var col in sp.Colliders)
                             if (GodotObject.IsInstanceValid(col))
@@ -883,7 +837,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     sp.ScriptedStepIndex = -1;
                     sp.ActiveSequence = seq;
 
-                    if (IsOpeningClip(seq.ClipName))
+                    if (SetpieceRigState.IsOpeningClip(seq.ClipName))
                     {
                         foreach (var col in sp.Colliders)
                             if (GodotObject.IsInstanceValid(col))
@@ -937,7 +891,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 sp.HeldPose = null;
 
                 // Release attached door collision (e.g. Wel_BathDoorCollision on Wel_BatDoor) once an opening clip plays.
-                if (sp.Colliders.Count > 0 && IsOpeningClip(resolved))
+                if (sp.Colliders.Count > 0 && SetpieceRigState.IsOpeningClip(resolved))
                 {
                     foreach (var col in sp.Colliders)
                         if (GodotObject.IsInstanceValid(col))
@@ -962,20 +916,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
         SequenceStarted?.Invoke(seq);
     }
-
-    private static void ParkSetpiecePose(AnimationPlayer player, string clip, double position = 0)
-    {
-        var animation = player.GetAnimation(clip);
-        if (animation is not null) animation.LoopMode = Animation.LoopModeEnum.None;
-        player.Active = true;
-        player.Play(clip, customBlend: 0f);
-        player.Seek(Math.Clamp(position, 0.0, animation?.Length ?? 0), update: true);
-        player.Pause();
-        player.Active = false;
-    }
-
-    private static bool IsOpeningClip(string name) =>
-        name.Contains("Door", StringComparison.OrdinalIgnoreCase) || name.Contains("Open", StringComparison.OrdinalIgnoreCase);
 
     private void TryEnableNativeSetpieceClip(SetpieceRigState setpiece, string requestedClip)
     {
@@ -1967,73 +1907,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         InventoryDirector.CaptureSnapshot(),
         CutsceneDirector.CaptureHandSnapshot(),
         _propDynamics.CaptureSnapshot(),
-        CaptureSetpiecePoses());
-
-    private List<SetpiecePoseSnapshot> CaptureSetpiecePoses()
-    {
-        var poses = new List<SetpiecePoseSnapshot>();
-        foreach (var setpiece in _setpieces)
-        {
-            if (setpiece.HeldPose is not { } pose) continue;
-            if (setpiece.NativeRig is { IsPlaying: true } nr)
-                pose = pose with { PositionSeconds = nr.CurrentTimeSeconds };
-            else if (setpiece.Player is { } player && player.IsPlaying())
-                pose = pose with { PositionSeconds = player.CurrentAnimationPosition };
-            poses.Add(pose);
-        }
-        return poses;
-    }
-
-    private void RestoreSetpiecePoses(IReadOnlyList<SetpiecePoseSnapshot>? poses)
-    {
-        foreach (var setpiece in _setpieces)
-        {
-            if ((setpiece.NativeClipSource is null && !setpiece.IsChildAttachment) ||
-                setpiece.StartingPoseAnimation is not { } startingPose) continue;
-
-            var pose = poses?.FirstOrDefault(candidate => candidate.ActorRef == setpiece.ActorExportRef &&
-                !string.IsNullOrWhiteSpace(candidate.ClipName) && double.IsFinite(candidate.PositionSeconds));
-            string requested = pose?.ClipName ?? startingPose;
-            if (setpiece.NativeRig is { } nr)
-            {
-                setpiece.HeldPose = null;
-                setpiece.ActiveSequence = null;
-                setpiece.ActiveRootMotion = null;
-                if (nr.ResolveClipName(requested, allowPartial: false) is not { } nativeClip)
-                    continue;
-                nr.Park(nativeClip, pose?.PositionSeconds ?? 0, allowPartial: false);
-                setpiece.HeldPose = pose;
-                if (setpiece.IsChildAttachment)
-                    foreach (var collider in setpiece.Colliders)
-                        if (GodotObject.IsInstanceValid(collider))
-                            collider.Disabled = pose is not null && IsOpeningClip(nativeClip);
-                continue;
-            }
-            if (setpiece.Player is null || GltfRigLoader.ResolveAnimName(setpiece.Player, requested, allowPartial: false) is null)
-                TryEnableNativeSetpieceClip(setpiece, requested);
-
-            setpiece.HeldPose = null;
-            setpiece.ActiveSequence = null;
-            setpiece.ActiveRootMotion = null;
-            if (setpiece.Player is not { } player ||
-                GltfRigLoader.ResolveAnimName(player, requested, allowPartial: false) is not { } clip)
-                continue;
-
-            ParkSetpiecePose(player, clip, pose?.PositionSeconds ?? 0);
-            setpiece.HeldPose = pose;
-            if (setpiece.IsChildAttachment)
-                foreach (var collider in setpiece.Colliders)
-                    if (GodotObject.IsInstanceValid(collider))
-                        collider.Disabled = pose is not null && IsOpeningClip(clip);
-        }
-    }
+        _setpieces.Select(setpiece => setpiece.CapturePose()).OfType<SetpiecePoseSnapshot>().ToList());
 
     public void RestoreSave(PlayerSaveState save)
     {
         DiagnosticsBuffer.Clear();
         SecurityCameras.Reset();
         CutsceneDirector.ResetPlayerRestrictions();
-        RestoreSetpiecePoses(save.SetpiecePoses);
+        foreach (var setpiece in _setpieces)
+            setpiece.RestorePose(save.SetpiecePoses, TryEnableNativeSetpieceClip);
         _playerState.RestoreFromSave(save);
         if (save.InventorySnapshot is not null)
             InventoryDirector.RestoreSnapshot(save.InventorySnapshot);
