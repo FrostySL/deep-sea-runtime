@@ -10,15 +10,30 @@ uniform vec4 material_tint : source_color = vec4(1.0);
 uniform int particles_anim_h_frames = 1;
 uniform int particles_anim_v_frames = 1;
 uniform bool particles_anim_loop = false;
+uniform bool use_projection_normal = false;
+uniform vec3 projection_normal = vec3(0.0, 1.0, 0.0);
 varying vec2 tile_local_uv;
 
 void vertex() {
     tile_local_uv = UV;
-    mat4 mat_world = mat4(
-        normalize(INV_VIEW_MATRIX[0]),
-        normalize(INV_VIEW_MATRIX[1]),
-        normalize(INV_VIEW_MATRIX[2]),
-        MODEL_MATRIX[3]);
+    mat4 mat_world;
+    if (use_projection_normal) {
+        vec3 n = normalize(length(projection_normal) > 0.001 ? projection_normal : vec3(0.0, 1.0, 0.0));
+        vec3 ref_up = abs(n.y) > 0.95 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+        vec3 right = normalize(cross(ref_up, n));
+        vec3 up = normalize(cross(n, right));
+        mat_world = mat4(
+            vec4(right, 0.0),
+            vec4(up, 0.0),
+            vec4(n, 0.0),
+            MODEL_MATRIX[3]);
+    } else {
+        mat_world = mat4(
+            normalize(INV_VIEW_MATRIX[0]),
+            normalize(INV_VIEW_MATRIX[1]),
+            normalize(INV_VIEW_MATRIX[2]),
+            MODEL_MATRIX[3]);
+    }
     mat_world = mat_world * mat4(
         vec4(cos(INSTANCE_CUSTOM.x), -sin(INSTANCE_CUSTOM.x), 0.0, 0.0),
         vec4(sin(INSTANCE_CUSTOM.x),  cos(INSTANCE_CUSTOM.x), 0.0, 0.0),
@@ -64,6 +79,8 @@ void fragment() {
             * smoothstep(0.0, 0.05, tile_local_uv.y)
             * smoothstep(0.0, 0.05, 1.0 - tile_local_uv.y);
     }
-    ALBEDO = alb.rgb * material_tint.rgb * COLOR.rgb;
-    ALPHA = clamp(op * edge_mask * material_tint.a * COLOR.a, 0.0, 1.0);
+    float eff_op = (has_albedo_tex && has_opacity_tex) ? sqrt(max(op, 0.0)) : op;
+    vec3 lift_col = pow(max(COLOR.rgb, vec3(0.0)), vec3(0.55));
+    ALBEDO = alb.rgb * material_tint.rgb * lift_col;
+    ALPHA = clamp(eff_op * edge_mask * material_tint.a * COLOR.a, 0.0, 1.0);
 }

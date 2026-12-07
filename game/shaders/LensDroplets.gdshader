@@ -40,21 +40,21 @@ void sample_droplet_layer(
     float wobble_x = sin(t * (0.9 + pos_rnd.y * 0.8) + pos_rnd.x * 6.2831) * 0.035;
     vec2 center = vec2((pos_rnd.x - 0.5) * 0.48 + wobble_x, (pos_rnd.y - 0.5) * 0.44);
     vec2 d = f - center;
-    float dist = length(vec2(d.x, d.y * 0.86));
-    float radius = mix(0.075, 0.155, gate_rnd.y) * (0.45 + 0.55 * spawn_gate);
+    float dist = length(vec2(d.x, d.y * 0.90));
+    float radius = mix(0.036, 0.076, gate_rnd.y) * (0.45 + 0.55 * spawn_gate);
 
     if (dist < radius) {
         vec2 n = d / max(radius, 0.0001);
         float r_norm = clamp(dist / max(radius, 0.0001), 0.0, 1.0);
         float dome = sqrt(max(0.0, 1.0 - min(1.0, dot(n, n))));
-        float mask = smoothstep(radius, radius * 0.80, dist) * spawn_gate;
+        float mask = smoothstep(radius, radius * 0.42, dist) * spawn_gate;
         float crescent = pow(
-            clamp(dot(normalize(vec3(n, dome * 0.35)), normalize(vec3(-0.35, -0.82, 0.45))), 0.0, 1.0),
-            26.0
-        ) * smoothstep(0.45, 0.90, r_norm);
-        out_normal += (-n * (0.058 + 0.026 * (1.0 - dome))) * mask;
+            clamp(dot(normalize(vec3(n, dome * 0.40)), normalize(vec3(-0.35, -0.82, 0.45))), 0.0, 1.0),
+            24.0
+        ) * smoothstep(0.35, 0.88, r_norm);
+        out_normal += (-n * (0.012 + 0.006 * (1.0 - dome))) * mask;
         out_mask = max(out_mask, mask);
-        out_spec = max(out_spec, crescent * mask * 0.28);
+        out_spec = max(out_spec, crescent * mask * 0.34);
     }
 }
 
@@ -71,8 +71,8 @@ void fragment() {
     float mask = 0.0;
     float spec = 0.0;
 
-    sample_droplet_layer(aspect_uv, 3.2, 0.16, 0.26, time_sec, wetness, refr_offset, mask, spec);
-    sample_droplet_layer(aspect_uv + vec2(0.41, 0.23), 5.6, 0.11, 0.22, time_sec, wetness, refr_offset, mask, spec);
+    sample_droplet_layer(aspect_uv, 8.5, 0.22, 0.18, time_sec, wetness, refr_offset, mask, spec);
+    sample_droplet_layer(aspect_uv + vec2(0.41, 0.23), 14.0, 0.14, 0.20, time_sec, wetness, refr_offset, mask, spec);
 
     if (mask <= 0.001) {
         discard;
@@ -80,7 +80,8 @@ void fragment() {
 
     vec2 refr_uv = clamp(SCREEN_UV + refr_offset * wetness, vec2(0.002), vec2(0.998));
     vec3 refracted = texture(screen_tex, refr_uv).rgb;
-    float scene_luma = clamp(dot(refracted, vec3(0.299, 0.587, 0.114)) * 2.4 + 0.08, 0.08, 1.0);
+    float scene_luma = clamp(dot(refracted, vec3(0.299, 0.587, 0.114)) * 2.2 + 0.10, 0.10, 1.0);
     vec3 col = refracted + vec3(0.88, 0.94, 1.0) * (spec * scene_luma * wetness);
-    COLOR = vec4(col, clamp(mask, 0.0, 1.0));
+    float bead_alpha = clamp(mask * (0.28 + spec * 0.55) * wetness, 0.0, 0.48);
+    COLOR = vec4(col, bead_alpha);
 }

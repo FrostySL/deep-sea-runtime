@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_mix, depth_draw_never, cull_disabled, diffuse_lambert, specular_schlick_ggx;
+render_mode blend_mix, depth_draw_never, cull_disabled, diffuse_lambert_wrap, specular_schlick_ggx;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D opacity_tex : filter_linear_mipmap, repeat_disable;
@@ -12,15 +12,30 @@ uniform vec4 material_tint : source_color = vec4(1.0);
 uniform int particles_anim_h_frames = 1;
 uniform int particles_anim_v_frames = 1;
 uniform bool particles_anim_loop = false;
+uniform bool use_projection_normal = false;
+uniform vec3 projection_normal = vec3(0.0, 1.0, 0.0);
 varying vec2 tile_local_uv;
 
 void vertex() {
     tile_local_uv = UV;
-    mat4 mat_world = mat4(
-        normalize(INV_VIEW_MATRIX[0]),
-        normalize(INV_VIEW_MATRIX[1]),
-        normalize(INV_VIEW_MATRIX[2]),
-        MODEL_MATRIX[3]);
+    mat4 mat_world;
+    if (use_projection_normal) {
+        vec3 n = normalize(length(projection_normal) > 0.001 ? projection_normal : vec3(0.0, 1.0, 0.0));
+        vec3 ref_up = abs(n.y) > 0.95 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+        vec3 right = normalize(cross(ref_up, n));
+        vec3 up = normalize(cross(n, right));
+        mat_world = mat4(
+            vec4(right, 0.0),
+            vec4(up, 0.0),
+            vec4(n, 0.0),
+            MODEL_MATRIX[3]);
+    } else {
+        mat_world = mat4(
+            normalize(INV_VIEW_MATRIX[0]),
+            normalize(INV_VIEW_MATRIX[1]),
+            normalize(INV_VIEW_MATRIX[2]),
+            MODEL_MATRIX[3]);
+    }
     mat_world = mat_world * mat4(
         vec4(cos(INSTANCE_CUSTOM.x), -sin(INSTANCE_CUSTOM.x), 0.0, 0.0),
         vec4(sin(INSTANCE_CUSTOM.x),  cos(INSTANCE_CUSTOM.x), 0.0, 0.0),
@@ -66,12 +81,16 @@ void fragment() {
         * smoothstep(0.0, edge_band, 1.0 - tile_local_uv.y);
     vec3 base_color = alb.rgb * material_tint.rgb * COLOR.rgb;
     ALBEDO = base_color;
-    ROUGHNESS = 0.36;
-    SPECULAR = 0.55;
     if (has_normal_tex) {
+        ROUGHNESS = 0.36;
+        SPECULAR = 0.55;
         NORMAL_MAP = texture(normal_tex, UV).rgb;
         NORMAL_MAP_DEPTH = 0.75;
+        EMISSION = base_color * 0.04;
+    } else {
+        ROUGHNESS = 0.88;
+        SPECULAR = 0.08;
+        EMISSION = base_color * 0.06;
     }
-    EMISSION = base_color * 0.04;
-    ALPHA = clamp(op * edge_mask * material_tint.a * COLOR.a * 0.82, 0.0, 0.92);
+    ALPHA = clamp(op * edge_mask * material_tint.a * COLOR.a * 0.84, 0.0, 0.92);
 }

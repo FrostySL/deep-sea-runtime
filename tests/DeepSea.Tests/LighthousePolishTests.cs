@@ -17,11 +17,13 @@ internal static class LighthousePolishTests
         CheckPeriodicSoundDeduplicationAndStop(check);
         CheckSenderScriptActiveAndSavePersistence(check);
         CheckEmitterSubTemplateDefaultsAndStops(check);
+        CheckLightPaletteSpecularAndEmitterDirectionDefaults(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
     {
         CheckThreeMapsLightingClassificationAndCones(originalRoot, check);
+        CheckThreeMapsLightSubclassesPalettesAndSpecular(originalRoot, check);
         CheckThreeMapsBathysphereTrajectoryScreenAndGlass(originalRoot, check);
         CheckThreeMapsSoundLoopSemanticsAndTriggerMaxEnter(originalRoot, check);
         CheckThreeMapsSwitchInitialUsability(originalRoot, check);
@@ -806,6 +808,112 @@ internal static class LighthousePolishTests
             check("polish_b4_0_lighthouse_intro_bubbles_lit_bubbles_warmup_and_smoke_drag",
                 introBubblesOk && bubblesLitOk && dockWarmupOk && smokeDragOk,
                 $"introBubbles={introBubblesOk}, bubblesLit={bubblesLitOk}, dockWarmup={dockWarmupOk}, smokeDrag={smokeDragOk}");
+
+            var foamIntro = level.PlacedEmitters.FirstOrDefault(e =>
+                e.ActorName.Equals("FoamIntro1", StringComparison.OrdinalIgnoreCase));
+            bool foamPlanarOk = foamIntro is not null &&
+                                foamIntro.SubEmitters.Count > 0 &&
+                                foamIntro.SubEmitters[0].DirectionUsage == ParticleDirectionUsage.Normal &&
+                                foamIntro.SubEmitters[0].ProjectionNormal.Y >= 0.99f;
+            bool smokeLitOk = smoke is not null &&
+                              !smoke.SubEmitters[0].ActorUnlit &&
+                              smoke.SubEmitters[0].EnableVertexLighting;
+            bool introBubblesMetaOk = introBubbles is not null &&
+                                      MathF.Abs(introBubbles.LifeSpanSeconds - 15f) < 0.1f &&
+                                      introBubbles.SubEmitters.Count >= 3 &&
+                                      introBubbles.SubEmitters[0].DirectionUsage == ParticleDirectionUsage.Right &&
+                                      MathF.Abs(introBubbles.SubEmitters[0].StartSpinMinDegrees - (-90f)) < 0.1f;
+
+            check("polish_b4_0_lighthouse_planar_foam_lit_smoke_and_bubbles_lifespan",
+                foamPlanarOk && smokeLitOk && introBubblesMetaOk,
+                $"foamPlanar={foamPlanarOk}, smokeLit={smokeLitOk}, introBubblesMeta={introBubblesMetaOk}");
+        }
+    }
+
+    private static void CheckLightPaletteSpecularAndEmitterDirectionDefaults(Action<string, bool, string?> check)
+    {
+        bool enumOrderOk = (int)ParticleDirectionUsage.None == 0 &&
+                           (int)ParticleDirectionUsage.Up == 1 &&
+                           (int)ParticleDirectionUsage.Right == 2 &&
+                           (int)ParticleDirectionUsage.Forward == 3 &&
+                           (int)ParticleDirectionUsage.Normal == 4 &&
+                           (int)ParticleDirectionUsage.UpAndNormal == 5 &&
+                           (int)ParticleDirectionUsage.RightAndNormal == 6 &&
+                           (int)ParticleDirectionUsage.Scale == 7;
+
+        var sub = new SubEmitterTemplate(
+            "SpriteEmitter", 20, 10f, EmitterCoordinateSystem.Independent, EmitterBlendMode.Translucent,
+            0, 0, 1f, 2f, Vector3.One, Vector3.One, Vector3.Zero, Vector3.Zero, Vector3.Zero,
+            new UnrealColor(255, 255, 255, 255), new UnrealColor(255, 255, 255, 0),
+            false, true, Vector3.Zero, Vector3.Zero, 1, 1, 1f);
+        var template = new EffectEmitterTemplate("TestFx", [sub]) { LifeSpanSeconds = 15f };
+        var neutralMat = MaterialReader.Neutral(1, "Pkg.Neutral");
+        var light = new LevelLight(1, "Light0", LevelLightKind.Omni, Vector3.Zero, Vector3.UnitZ,
+            new UnrealColor(255, 204, 128, 255), 0.5f, 3.5f, 45f, false)
+        {
+            PaletteTextureRef = 42
+        };
+
+        check("polish_b1_b4_palette_specular_and_emitter_direction_defaults",
+            enumOrderOk &&
+            sub.EnableVertexLighting && sub.ActorUnlit &&
+            sub.DirectionUsage == ParticleDirectionUsage.None &&
+            Vector3.Distance(sub.ProjectionNormal, Vector3.UnitY) < 1e-5f &&
+            MathF.Abs(template.LifeSpanSeconds - 15f) < 1e-5f &&
+            neutralMat.SpecularColor == new UnrealColor(255, 255, 255, 255) &&
+            light.PaletteTextureRef == 42,
+            $"enum={enumOrderOk}, vLit={sub.EnableVertexLighting}, unlit={sub.ActorUnlit}, life={template.LifeSpanSeconds}");
+    }
+
+    private static void CheckThreeMapsLightSubclassesPalettesAndSpecular(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        foreach (string mapName in new[] { "0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm" })
+        {
+            var level = BsmLevelLoader.LoadMap(Path.Combine(mapsDir, mapName), decodeTextures: true);
+            string key = mapName.Replace(".bsm", "", StringComparison.OrdinalIgnoreCase).Replace('-', '_').ToLowerInvariant();
+
+            int paletteTexCount = level.Textures.Values.Count(t => t.Height == 1 && t.Width >= 32 && t.Format == PackagePixelFormat.Rgba8);
+            int planarEmitterCount = level.PlacedEmitters
+                .Concat(level.EffectEmitters.Values.Select(e => new PlacedEmitterActor(
+                    0, e.ClassName, null, null, null, Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, false, e.SubEmitters)))
+                .SelectMany(e => e.SubEmitters)
+                .Count(s => s.DirectionUsage == ParticleDirectionUsage.Normal && s.ProjectionNormal.Length() > 0.99f);
+            int tintedSpecCount = level.Materials.Values.Count(m =>
+                m.SpecularColor.R != m.SpecularColor.G || m.SpecularColor.G != m.SpecularColor.B);
+
+            check($"polish_b1_b4_map_{key}_light_palettes_planar_emitters_and_specular_color",
+                paletteTexCount > 0 && planarEmitterCount > 0 && tintedSpecCount > 0,
+                $"palettes={paletteTexCount}, planarEmitters={planarEmitterCount}, tintedSpec={tintedSpecCount}");
+
+            if (mapName != "0-Lighthouse.bsm")
+                continue;
+
+            var bathLight1 = level.Lights.FirstOrDefault(l =>
+                l.ActorName.Equals("BathLight1", StringComparison.OrdinalIgnoreCase));
+            bool bathLight1Ok = bathLight1 is { Kind: LevelLightKind.Omni, Brightness: >= 0.45f, RangeMeters: >= 3.0f } &&
+                                bathLight1.Color.R > bathLight1.Color.B;
+
+            var catalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package);
+            var flickerLight = catalog.TryGetVisuals("FlickerLight")
+                .FirstOrDefault(v => v.SpawnedLight is not null)?.SpawnedLight;
+            bool flickerPaletteOk = flickerLight is { LightType: 9, PaletteTextureRef: > 0 } &&
+                                    level.Textures.TryGetValue(flickerLight.PaletteTextureRef, out var palTex) &&
+                                    palTex.Format == PackagePixelFormat.Rgba8 && palTex.Width >= 128 && palTex.Height == 1;
+
+            bool shaftSpecOk = level.Materials.Values.Any(m =>
+                                   m.FullName.EndsWith("lighthouse_tunnel_shader", StringComparison.OrdinalIgnoreCase) &&
+                                   m.SpecularColor.R > 220 && m.SpecularColor.B < 160) &&
+                               level.Materials.Values.Any(m =>
+                                   m.FullName.EndsWith("lighthouse_tunnel_30", StringComparison.OrdinalIgnoreCase) &&
+                                   m.SpecularColor.R > 200 && m.SpecularColor.B < 100);
+            bool ryanBustMetalOk = level.Materials.Values.Any(m =>
+                m.FullName.EndsWith("RyanBust_Diffuse_shader", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(m.SurfaceType, "ThickMetal", StringComparison.OrdinalIgnoreCase));
+
+            check("polish_b1_0_lighthouse_bathlight1_flicker_palette_and_materials",
+                bathLight1Ok && flickerPaletteOk && shaftSpecOk && ryanBustMetalOk,
+                $"bathLight1={bathLight1Ok}, flickerPalette={flickerPaletteOk}, shaftSpec={shaftSpecOk}, ryanBustMetal={ryanBustMetalOk}");
         }
     }
 }

@@ -6,6 +6,18 @@ public enum EmitterCoordinateSystem { World, Relative, Independent, Camera }
 
 public enum EmitterBlendMode { Translucent, Additive, Modulate, Opaque, Distortion }
 
+public enum ParticleDirectionUsage
+{
+    None = 0,
+    Up = 1,
+    Right = 2,
+    Forward = 3,
+    Normal = 4,
+    UpAndNormal = 5,
+    RightAndNormal = 6,
+    Scale = 7
+}
+
 public readonly record struct EmitterColorStop(float Time, UnrealColor Color);
 
 public readonly record struct EmitterSizeStop(float Time, float Size);
@@ -49,6 +61,10 @@ public sealed record SubEmitterTemplate(
     public bool IsOneShot { get; init; }
     public float RelativeWarmupTime { get; init; }
     public bool EnablePerPixelLighting { get; init; }
+    public bool EnableVertexLighting { get; init; } = true;
+    public bool ActorUnlit { get; init; } = true;
+    public ParticleDirectionUsage DirectionUsage { get; init; }
+    public Vector3 ProjectionNormal { get; init; } = Vector3.UnitY;
 }
 
 public sealed record PlacedEmitterActor(
@@ -66,7 +82,10 @@ public sealed record PlacedEmitterActor(
 
 public sealed record EffectEmitterTemplate(
     string ClassName,
-    IReadOnlyList<SubEmitterTemplate> SubEmitters);
+    IReadOnlyList<SubEmitterTemplate> SubEmitters)
+{
+    public float LifeSpanSeconds { get; init; }
+}
 
 /// <summary>Reads placed UE 141/56 Emitter actors and FXClass particle emitter templates.</summary>
 public sealed class EmitterReader
@@ -137,12 +156,18 @@ public sealed class EmitterReader
 
                 var ownerPkg = FindPropertyOwner(pkg, exp.Index, "Emitters", defaults) ?? pkg;
                 bool autoDestroy = merged.GetBool("AutoDestroy", false);
+                bool actorUnlit = merged.GetBool("bUnlit", true);
+                float rawLifeSpan = Number(merged, "LifeSpan", 0f);
+                float lifeSpan = rawLifeSpan > 0f ? rawLifeSpan : 0f;
                 var subEmitters = reader.ReadSubEmitters(
-                    pkg, ownerPkg, emittersProp.RawBytes, autoDestroy, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
+                    pkg, ownerPkg, emittersProp.RawBytes, autoDestroy, actorUnlit, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
                 if (subEmitters.Count == 0)
                     continue;
 
-                var template = new EffectEmitterTemplate(exp.Name, subEmitters);
+                var template = new EffectEmitterTemplate(exp.Name, subEmitters)
+                {
+                    LifeSpanSeconds = lifeSpan
+                };
                 result.TryAdd(exp.Name, template);
                 result.TryAdd(fullName, template);
             }
@@ -179,8 +204,9 @@ public sealed class EmitterReader
             return null;
 
         bool autoDestroy = effective.GetBool("AutoDestroy", false);
+        bool actorUnlit = effective.GetBool("bUnlit", true);
         var subEmitters = ReadSubEmitters(
-            pkg, emittersOwner, rawEmitters, autoDestroy, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
+            pkg, emittersOwner, rawEmitters, autoDestroy, actorUnlit, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
         if (subEmitters.Count == 0)
             return null;
 
@@ -217,6 +243,7 @@ public sealed class EmitterReader
         UnrealPackage arrayOwner,
         byte[] rawBytes,
         bool autoDestroy,
+        bool actorUnlit,
         Func<UnrealPackage, int, int> resolveMaterialTexture,
         Func<PackageObjectReference?, int> loadStaticMesh,
         Func<UnrealPackage, int, int>? resolveMaterial)
@@ -239,7 +266,7 @@ public sealed class EmitterReader
             {
                 var inst = PropertyReader.ReadObjectProperties(resolved.Package, subExp, out _);
                 var sub = TryBuildSubEmitter(
-                    mapPkg, resolved.Package, subExp, inst, autoDestroy, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
+                    mapPkg, resolved.Package, subExp, inst, autoDestroy, actorUnlit, resolveMaterialTexture, loadStaticMesh, resolveMaterial);
                 if (sub is not null)
                     list.Add(sub);
             }
@@ -254,6 +281,7 @@ public sealed class EmitterReader
         ExportEntry subExp,
         PropertyBag instanceProps,
         bool actorAutoDestroy,
+        bool actorUnlit,
         Func<UnrealPackage, int, int> resolveMaterialTexture,
         Func<PackageObjectReference?, int> loadStaticMesh,
         Func<UnrealPackage, int, int>? resolveMaterial)
@@ -338,6 +366,16 @@ public sealed class EmitterReader
         float velocityLoss = MathF.Max(velocityLossAxes.X, MathF.Max(velocityLossAxes.Y, velocityLossAxes.Z));
         float relativeWarmupTime = Math.Clamp(Number(props, "RelativeWarmupTime", 0f), 0f, 4f);
         bool enablePerPixelLighting = props.GetBool("EnablePerPixelLighting", false);
+        bool enableVertexLighting = props.GetBool("EnableVertexLighting", true);
+        var directionUsage = (ParticleDirectionUsage)Math.Clamp(props.GetInt("UseDirectionAs", 0), 0, 7);
+        Vector3 projectionNormal = Vector3.UnitY;
+        if (props.GetVector3("ProjectionNormal") is { } rawProjNormal && rawProjNormal.LengthSquared() > 1e-6f)
+        {
+            var gNormal = UnrealCoords.ToGodotPoint(rawProjNormal);
+            float len = gNormal.Length();
+            if (len > 1e-6f)
+                projectionNormal = gNormal / len;
+        }
         bool spinParticles = props.GetBool("SpinParticles", false);
         float startSpinMin = 0f, startSpinMax = 0f, spinSpeedMin = 0f, spinSpeedMax = 0f;
         if (spinParticles)
@@ -401,7 +439,11 @@ public sealed class EmitterReader
             SpinSpeedMaxDegPerSec = spinSpeedMax,
             IsOneShot = isOneShot,
             RelativeWarmupTime = relativeWarmupTime,
-            EnablePerPixelLighting = enablePerPixelLighting
+            EnablePerPixelLighting = enablePerPixelLighting,
+            EnableVertexLighting = enableVertexLighting,
+            ActorUnlit = actorUnlit,
+            DirectionUsage = directionUsage,
+            ProjectionNormal = projectionNormal
         };
     }
 

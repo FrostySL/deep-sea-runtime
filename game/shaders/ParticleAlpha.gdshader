@@ -10,15 +10,30 @@ uniform vec4 material_tint : source_color = vec4(1.0);
 uniform int particles_anim_h_frames = 1;
 uniform int particles_anim_v_frames = 1;
 uniform bool particles_anim_loop = false;
+uniform bool use_projection_normal = false;
+uniform vec3 projection_normal = vec3(0.0, 1.0, 0.0);
 varying vec2 tile_local_uv;
 
 void vertex() {
     tile_local_uv = UV;
-    mat4 mat_world = mat4(
-        normalize(INV_VIEW_MATRIX[0]),
-        normalize(INV_VIEW_MATRIX[1]),
-        normalize(INV_VIEW_MATRIX[2]),
-        MODEL_MATRIX[3]);
+    mat4 mat_world;
+    if (use_projection_normal) {
+        vec3 n = normalize(length(projection_normal) > 0.001 ? projection_normal : vec3(0.0, 1.0, 0.0));
+        vec3 ref_up = abs(n.y) > 0.95 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+        vec3 right = normalize(cross(ref_up, n));
+        vec3 up = normalize(cross(n, right));
+        mat_world = mat4(
+            vec4(right, 0.0),
+            vec4(up, 0.0),
+            vec4(n, 0.0),
+            MODEL_MATRIX[3]);
+    } else {
+        mat_world = mat4(
+            normalize(INV_VIEW_MATRIX[0]),
+            normalize(INV_VIEW_MATRIX[1]),
+            normalize(INV_VIEW_MATRIX[2]),
+            MODEL_MATRIX[3]);
+    }
     mat_world = mat_world * mat4(
         vec4(cos(INSTANCE_CUSTOM.x), -sin(INSTANCE_CUSTOM.x), 0.0, 0.0),
         vec4(sin(INSTANCE_CUSTOM.x),  cos(INSTANCE_CUSTOM.x), 0.0, 0.0),
@@ -57,7 +72,9 @@ void fragment() {
     float op = has_opacity_tex
         ? sample_channel(texture(opacity_tex, UV), opacity_channel)
         : (has_albedo_tex ? sample_channel(alb, opacity_channel) : 1.0);
-    float edge_band = (particles_anim_h_frames * particles_anim_v_frames > 1) ? 0.07 : 0.04;
+    float edge_band = use_projection_normal
+        ? 0.14
+        : ((particles_anim_h_frames * particles_anim_v_frames > 1) ? 0.07 : 0.04);
     float edge_mask = smoothstep(0.0, edge_band, tile_local_uv.x)
         * smoothstep(0.0, edge_band, 1.0 - tile_local_uv.x)
         * smoothstep(0.0, edge_band, tile_local_uv.y)

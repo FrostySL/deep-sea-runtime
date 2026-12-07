@@ -70,7 +70,7 @@ public sealed class PackageEmitterPlayer
     private readonly Shader? _alphaLitShader;
     private readonly Shader? _addShader;
     private readonly Shader? _distortionShader;
-    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit), Material> _materialCache = new();
+    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
     private readonly List<PlacedEmitterEntry> _placed = new();
     private readonly Dictionary<int, PlacedEmitterEntry> _placedByActorRef = new();
     private readonly Dictionary<string, List<PlacedEmitterEntry>> _placedByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -157,7 +157,7 @@ public sealed class PackageEmitterPlayer
 
             bool startVisible = !placed.InitiallyHidden;
             float cullMeters = cullDistancesMeters.GetValueOrDefault(placed.ActorExportRef);
-            var particles = BuildSubEmitterNodes(root, placed.SubEmitters, startVisible, cullMeters);
+            var particles = BuildSubEmitterNodes(root, placed.SubEmitters, startVisible, cullMeters, isEffectSpawn: false);
             if (particles.Count == 0)
             {
                 root.QueueFree();
@@ -227,7 +227,7 @@ public sealed class PackageEmitterPlayer
             _effectRoot.AddChild(root);
         }
 
-        var particles = BuildSubEmitterNodes(root, template.SubEmitters, emitting: true, cullDistanceMeters);
+        var particles = BuildSubEmitterNodes(root, template.SubEmitters, emitting: true, cullDistanceMeters, isEffectSpawn: true);
         if (particles.Count == 0)
         {
             root.QueueFree();
@@ -247,12 +247,18 @@ public sealed class PackageEmitterPlayer
             maxDuration = MathF.Max(maxDuration, sub.LifetimeMax + 0.35f);
         }
 
+        float? autoDestroyAge = allFinite ? MathF.Max(0.5f, maxDuration) : null;
+        if (template.LifeSpanSeconds > 0.05f)
+            autoDestroyAge = autoDestroyAge is float finiteAge
+                ? MathF.Min(finiteAge, template.LifeSpanSeconds)
+                : template.LifeSpanSeconds;
+
         _effectEmitters[instanceId] = new EffectEmitterEntry(
             instanceId,
             root,
             particles,
             followTarget,
-            allFinite ? MathF.Max(0.5f, maxDuration) : null);
+            autoDestroyAge);
         return true;
     }
 
@@ -416,13 +422,14 @@ public sealed class PackageEmitterPlayer
         Node3D parent,
         IReadOnlyList<SubEmitterTemplate> subEmitters,
         bool emitting,
-        float cullDistanceMeters)
+        float cullDistanceMeters,
+        bool isEffectSpawn)
     {
         var nodes = new List<CpuParticles3D>(subEmitters.Count);
         for (int i = 0; i < subEmitters.Count; i++)
         {
             var sub = subEmitters[i];
-            var p = CreateSubEmitterNode(sub, i, emitting, cullDistanceMeters);
+            var p = CreateSubEmitterNode(sub, i, emitting, cullDistanceMeters, isEffectSpawn);
             if (p is null)
                 continue;
             parent.AddChild(p);
@@ -432,7 +439,7 @@ public sealed class PackageEmitterPlayer
     }
 
     private CpuParticles3D? CreateSubEmitterNode(
-        SubEmitterTemplate sub, int index, bool emitting, float cullDistanceMeters)
+        SubEmitterTemplate sub, int index, bool emitting, float cullDistanceMeters, bool isEffectSpawn)
     {
         float lifeMin = MathF.Max(0.05f, sub.LifetimeMin);
         float lifeMax = MathF.Max(lifeMin, sub.LifetimeMax);
@@ -441,8 +448,15 @@ public sealed class PackageEmitterPlayer
 
         bool oneShot = sub.IsOneShot || (!sub.IsOneShot && sub.ParticlesPerSecond <= 0.01f && !sub.RespawnDeadParticles);
         int maxCount = Math.Clamp(sub.MaxParticles, 1, 512);
+        // CpuParticles3D emits at Amount / Lifetime; when a non-respawning stream authors
+        // InitialParticlesPerSecond * Lifetime > MaxParticles, shorten Godot Lifetime to
+        // MaxParticles / ParticlesPerSecond so the authored emission rate is preserved.
+        float simLife = (!oneShot && !sub.RespawnDeadParticles && sub.ParticlesPerSecond > 0.01f &&
+                         sub.ParticlesPerSecond * avgLife > maxCount)
+            ? MathF.Max(0.25f, maxCount / sub.ParticlesPerSecond)
+            : avgLife;
         int amount = sub.ParticlesPerSecond > 0.01f
-            ? Math.Clamp((int)MathF.Ceiling(sub.ParticlesPerSecond * avgLife), 1, maxCount)
+            ? Math.Clamp((int)MathF.Ceiling(sub.ParticlesPerSecond * simLife), 1, maxCount)
             : maxCount;
 
         Mesh? mesh = null;
@@ -539,6 +553,7 @@ public sealed class PackageEmitterPlayer
         }
 
         var gradient = new Gradient();
+        bool isAdditive = sub.BlendMode == EmitterBlendMode.Additive;
         if (sub.ColorStops is { Count: > 0 } stops)
         {
             var sorted = stops.OrderBy(s => s.Time).ToArray();
@@ -548,15 +563,18 @@ public sealed class PackageEmitterPlayer
             {
                 offsets[s] = Math.Clamp(sorted[s].Time, 0f, 1f);
                 var sc = sorted[s].Color;
-                colors[s] = new Color(sc.Rf, sc.Gf, sc.Bf, sc.Af);
+                float a = isAdditive ? ComputeAdditiveAlphaFactor(sc) : sc.Af;
+                colors[s] = new Color(sc.Rf, sc.Gf, sc.Bf, a);
             }
             gradient.Offsets = offsets;
             gradient.Colors = colors;
         }
         else
         {
-            var c0 = new Color(sub.ColorStart.Rf, sub.ColorStart.Gf, sub.ColorStart.Bf, sub.ColorStart.Af);
-            var c1 = new Color(sub.ColorEnd.Rf, sub.ColorEnd.Gf, sub.ColorEnd.Bf, sub.ColorEnd.Af);
+            float a0 = isAdditive ? ComputeAdditiveAlphaFactor(sub.ColorStart) : sub.ColorStart.Af;
+            float a1 = isAdditive ? ComputeAdditiveAlphaFactor(sub.ColorEnd) : sub.ColorEnd.Af;
+            var c0 = new Color(sub.ColorStart.Rf, sub.ColorStart.Gf, sub.ColorStart.Bf, a0);
+            var c1 = new Color(sub.ColorEnd.Rf, sub.ColorEnd.Gf, sub.ColorEnd.Bf, a1);
             gradient.SetOffset(0, 0f);
             gradient.SetColor(0, c0);
             gradient.SetOffset(1, 1f);
@@ -566,18 +584,24 @@ public sealed class PackageEmitterPlayer
         bool isCameraSpace = sub.CoordinateSystem == EmitterCoordinateSystem.Camera;
         float warmupSeconds = sub.RelativeWarmupTime > 0.01f
             ? MathF.Min(avgLife * sub.RelativeWarmupTime, 12f)
-            : MathF.Min(avgLife, 2.5f);
+            : (isEffectSpawn ? 0f : MathF.Min(avgLife, 2.5f));
+        bool hasExplicitSpinRange = MathF.Abs(sub.StartSpinMinDegrees) > 1e-3f ||
+                                    MathF.Abs(sub.StartSpinMaxDegrees) > 1e-3f ||
+                                    MathF.Abs(sub.SpinSpeedMinDegPerSec) > 1e-3f ||
+                                    MathF.Abs(sub.SpinSpeedMaxDegPerSec) > 1e-3f;
+        if (sub.SpinParticles && !hasExplicitSpinRange && scaleMin > 0.88f)
+            scaleMin *= 0.72f;
         var p = new CpuParticles3D
         {
             Name = $"{sub.ClassName}_{index}",
             Position = ToGodot(sub.StartLocationOffset),
             Mesh = mesh,
             Amount = amount,
-            Lifetime = avgLife,
+            Lifetime = simLife,
             LifetimeRandomness = lifeRandomness,
             OneShot = oneShot,
             Preprocess = (!oneShot && emitting && !isCameraSpace) ? warmupSeconds : 0f,
-            Explosiveness = oneShot ? 0.85f : 0.1f,
+            Explosiveness = oneShot ? 0.85f : 0f,
             LocalCoords = sub.CoordinateSystem is EmitterCoordinateSystem.Relative or EmitterCoordinateSystem.Camera,
             Gravity = gravity,
             Direction = dir,
@@ -609,10 +633,23 @@ public sealed class PackageEmitterPlayer
 
         if (sub.SpinParticles)
         {
-            p.AngleMin = sub.StartSpinMinDegrees;
-            p.AngleMax = sub.StartSpinMaxDegrees;
-            p.AngularVelocityMin = sub.SpinSpeedMinDegPerSec;
-            p.AngularVelocityMax = sub.SpinSpeedMaxDegPerSec;
+            // UE2 PTDU_Right aligns sprite +X along particle velocity (+90 deg for upward streams),
+            // which compensates authored -90 deg StartSpinRange on vertical streak sprites.
+            float directionAngleOffset = sub.DirectionUsage == ParticleDirectionUsage.Right && MathF.Abs(dir.Y) > 0.7f
+                ? 90f
+                : 0f;
+            if (!hasExplicitSpinRange && directionAngleOffset == 0f)
+            {
+                p.AngleMin = -22f;
+                p.AngleMax = 22f;
+            }
+            else
+            {
+                p.AngleMin = sub.StartSpinMinDegrees + directionAngleOffset;
+                p.AngleMax = sub.StartSpinMaxDegrees + directionAngleOffset;
+                p.AngularVelocityMin = sub.SpinSpeedMinDegPerSec;
+                p.AngularVelocityMax = sub.SpinSpeedMaxDegPerSec;
+            }
         }
 
         var spreadVec = ToGodot(sub.StartLocationSpread);
@@ -714,7 +751,15 @@ public sealed class PackageEmitterPlayer
     private Material GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook)
     {
         bool effectiveLoop = loopFlipbook && !sub.UseRandomSubdivision;
-        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, sub.EnablePerPixelLighting);
+        bool wantsLit = sub.EnablePerPixelLighting || (!sub.ActorUnlit && sub.EnableVertexLighting);
+        bool useProjectionNormal = sub.DirectionUsage is ParticleDirectionUsage.Normal
+            or ParticleDirectionUsage.UpAndNormal
+            or ParticleDirectionUsage.RightAndNormal;
+        var pn = sub.ProjectionNormal;
+        int nx = useProjectionNormal ? (int)MathF.Round(pn.X * 100f) : 0;
+        int ny = useProjectionNormal ? (int)MathF.Round(pn.Y * 100f) : 100;
+        int nz = useProjectionNormal ? (int)MathF.Round(pn.Z * 100f) : 0;
+        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, useProjectionNormal, nx, ny, nz);
         if (_materialCache.TryGetValue(key, out var cached))
             return cached;
 
@@ -786,7 +831,7 @@ public sealed class PackageEmitterPlayer
         }
 
         bool useLitAlpha = effectiveBlend != EmitterBlendMode.Additive &&
-                           sub.EnablePerPixelLighting &&
+                           wantsLit &&
                            resolvedMat is { EmissionTextureRef: 0 } &&
                            _alphaLitShader is not null;
         Shader? chosenShader = effectiveBlend == EmitterBlendMode.Additive
@@ -892,6 +937,8 @@ public sealed class PackageEmitterPlayer
             shMat.SetShaderParameter("particles_anim_h_frames", Math.Max(1, sub.SubdivisionsU));
             shMat.SetShaderParameter("particles_anim_v_frames", Math.Max(1, sub.SubdivisionsV));
             shMat.SetShaderParameter("particles_anim_loop", effectiveLoop);
+            shMat.SetShaderParameter("use_projection_normal", useProjectionNormal);
+            shMat.SetShaderParameter("projection_normal", ToGodot(pn));
             return _materialCache[key] = shMat;
         }
 
@@ -923,6 +970,14 @@ public sealed class PackageEmitterPlayer
         }
 
         return _materialCache[key] = mat;
+    }
+
+    private static float ComputeAdditiveAlphaFactor(UnrealColor sc)
+    {
+        float maxRgb = MathF.Max(sc.Rf, MathF.Max(sc.Gf, sc.Bf));
+        if (maxRgb <= 1e-4f)
+            return 1f;
+        return Math.Clamp(sc.Af / maxRgb, 0f, 1f);
     }
 
     private static Color PickNonBlackTint(UnrealColor primary, UnrealColor secondary)

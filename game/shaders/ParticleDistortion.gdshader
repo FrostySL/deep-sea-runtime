@@ -56,6 +56,6 @@ void fragment() {
     float spec = pow(max(dot(nrm, normalize(vec3(-0.35, 0.65, 0.70))), 0.0), 18.0) * radial;
     float strength_scale = clamp(distortion_strength / 0.016, 0.5, 1.4);
     vec3 glass_tint = mix(vec3(0.72, 0.84, 0.90), vec3(1.0, 0.96, 0.88), spec);
-    ALBEDO = glass_tint * (0.35 * rim + 1.15 * spec);
-    ALPHA = clamp((rim * 0.22 + spec * 0.42 + radial * 0.03) * fade * strength_scale, 0.0, 0.48);
+    ALBEDO = glass_tint * (0.18 * rim + 0.55 * spec);
+    ALPHA = clamp((rim * 0.14 + spec * 0.28 + radial * 0.02) * fade * strength_scale, 0.0, 0.34);
 }
