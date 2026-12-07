@@ -3,10 +3,160 @@ using Godot;
 
 namespace DeepSea.Game;
 
-/// <summary>Advances setpiece animations, scripted steps, and root motion.</summary>
+/// <summary>Plays and advances setpiece animations, scripted steps, and root motion.</summary>
 internal sealed class SetpiecePlayback(
-    IReadOnlyList<SetpieceRigState> setpieces, CutsceneDirector cutscenes, LevelScriptRuntime scripts)
+    IReadOnlyList<SetpieceRigState> setpieces, CutsceneDirector cutscenes, LevelScriptRuntime scripts,
+    AnimationCatalog animations, Func<string?, RootMotionTrack?> findRootMotion,
+    Action<SetpieceRigState, string> enableNativeClip)
 {
+    public void StartSequence(SetpieceRigState sp, ActiveSequenceActor seq)
+    {
+        if (string.IsNullOrWhiteSpace(seq.ClipName) && sp.ScriptedSteps.Count > 0)
+        {
+            sp.Root.Visible = true;
+            sp.ActiveSequence = seq;
+            sp.ActiveRootMotion = null;
+            sp.ScriptedStepIndex = 0;
+            sp.ScriptedWaitRemaining = 0f;
+            StartScriptedStep(sp);
+            return;
+        }
+
+        if (sp.NativeRig is { } spNative)
+        {
+            string? resolvedNative = !string.IsNullOrWhiteSpace(seq.ClipName)
+                ? spNative.ResolveClipName(seq.ClipName, allowPartial: !sp.UseExactClipNames)
+                : null;
+            if (resolvedNative is null) return;
+
+            sp.Root.Visible = true;
+            sp.ScriptedStepIndex = -1;
+            if (!spNative.Play(resolvedNative, loop: seq.Loop,
+                    blendSeconds: seq.TweenSeconds ?? 0.1f, forceRestart: true,
+                    speedScale: seq.AnimationRate, allowPartial: false))
+                return;
+            sp.ActiveSequence = seq;
+            sp.HeldPose = null;
+
+            if (sp.Colliders.Count > 0 && SetpieceRigState.IsOpeningClip(resolvedNative))
+            {
+                foreach (var col in sp.Colliders)
+                    if (GodotObject.IsInstanceValid(col))
+                        col.Disabled = true;
+            }
+
+            if (!sp.IsChildAttachment &&
+                (findRootMotion(seq.ClipName) ?? findRootMotion(resolvedNative)) is { } nativeTrack)
+            {
+                var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+                sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, nativeTrack,
+                    seq.AnimationRate, seq.Loop, seq.HoldFinalPose);
+            }
+            else
+            {
+                sp.ActiveRootMotion = null;
+                if (sp.NativeClipSource is not null || sp.IsChildAttachment && sp.StartingPoseAnimation is not null)
+                    sp.HeldPose = new SetpiecePoseSnapshot(sp.ActorExportRef, resolvedNative, 0);
+            }
+            return;
+        }
+
+        if (sp.NativeClipSource is not null && !string.IsNullOrWhiteSpace(seq.ClipName) &&
+            (sp.Player is null || GltfRigLoader.ResolveAnimName(sp.Player, seq.ClipName, allowPartial: false) is null))
+            enableNativeClip(sp, seq.ClipName);
+
+        if (sp.Player is null)
+        {
+            if (string.IsNullOrWhiteSpace(seq.ClipName)) return;
+
+            sp.Root.Visible = true;
+            sp.ScriptedStepIndex = -1;
+            sp.ActiveSequence = seq;
+
+            if (SetpieceRigState.IsOpeningClip(seq.ClipName))
+            {
+                foreach (var col in sp.Colliders)
+                    if (GodotObject.IsInstanceValid(col))
+                        col.Disabled = true;
+                // Native fallback child doors have no animation player; clear visual door once opened.
+                if (sp.IsChildAttachment)
+                    sp.Root.Visible = false;
+            }
+
+            if (!sp.IsChildAttachment && findRootMotion(seq.ClipName) is { } nativeRmTrack)
+            {
+                var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+                sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, nativeRmTrack,
+                    seq.AnimationRate, seq.Loop, seq.HoldFinalPose);
+            }
+            else
+            {
+                sp.ActiveRootMotion = null;
+            }
+            return;
+        }
+
+        string? clipCandidate = sp.UseExactClipNames ? seq.ClipName :
+            animations.TryResolveActorClip(sp.MeshHint, seq.ClipName)?.Name ?? seq.ClipName;
+        // Strictly verify compatibility with the target rig before playing
+        string? resolved = !string.IsNullOrWhiteSpace(clipCandidate)
+            ? GltfRigLoader.ResolveAnimName(sp.Player, clipCandidate, allowPartial: !sp.UseExactClipNames)
+            : null;
+        if (resolved is null) return;
+
+        sp.Root.Visible = true;
+        sp.Player.Active = true;
+        sp.ScriptedStepIndex = -1;
+        GltfRigLoader.PlayClip(sp.Player, resolved, loop: seq.Loop,
+            blendSeconds: seq.TweenSeconds ?? 0.1f, forceRestart: true, speedScale: seq.AnimationRate);
+        if (sp.NativeAnimation is not null)
+            sp.Player.Seek(0, update: true);
+        sp.ActiveSequence = seq;
+        sp.HeldPose = null;
+
+        // Release attached door collision (e.g. Wel_BathDoorCollision on Wel_BatDoor) once an opening clip plays.
+        if (sp.Colliders.Count > 0 && SetpieceRigState.IsOpeningClip(resolved))
+        {
+            foreach (var col in sp.Colliders)
+                if (GodotObject.IsInstanceValid(col))
+                    col.Disabled = true;
+        }
+
+        // Apply the current clip's root motion to the placed rig.
+        if (!sp.IsChildAttachment &&
+            (findRootMotion(seq.ClipName) ?? findRootMotion(resolved)) is { } rmTrack)
+        {
+            var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+            sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, rmTrack,
+                seq.AnimationRate, seq.Loop, seq.HoldFinalPose);
+        }
+        else
+        {
+            sp.ActiveRootMotion = null;
+            if (sp.NativeClipSource is not null || sp.IsChildAttachment && sp.StartingPoseAnimation is not null)
+                sp.HeldPose = new SetpiecePoseSnapshot(sp.ActorExportRef, resolved, 0);
+        }
+    }
+
+    public void StopSequence(ActiveSequenceActor seq)
+    {
+        foreach (var sp in setpieces)
+        {
+            if (sp.ActiveSequence?.SequenceId == seq.SequenceId)
+            {
+                sp.HeldPose = sp.CapturePose();
+                sp.ActiveSequence = null;
+                sp.ActiveRootMotion = null;
+                sp.ScriptedStepIndex = -1;
+                if (!seq.HoldFinalPose)
+                {
+                    sp.NativeRig?.Pause();
+                    sp.Player?.Pause();
+                }
+            }
+        }
+    }
+
     public void Advance(float dt, Vector3 playerPos)
     {
         foreach (var sp in setpieces)
@@ -88,7 +238,7 @@ internal sealed class SetpiecePlayback(
                 sp.Player.Advance(dt);
     }
 
-    public void StartScriptedStep(SetpieceRigState sp)
+    private void StartScriptedStep(SetpieceRigState sp)
     {
         if (sp.ScriptedStepIndex < 0 || sp.ScriptedStepIndex >= sp.ScriptedSteps.Count)
         {
