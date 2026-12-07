@@ -223,6 +223,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void BuildSetpieces()
     {
+        var builder = new SetpieceSceneBuilder(_level, _rigLoader, _matFactory, _runtimeRoot,
+            _sharedStaticMeshes, _sharedSkeletalMeshes, RootMotionLibrary);
         var aliveSourceClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var b in _level.AliveVisualSpawnBindings)
         {
@@ -321,133 +323,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
             else
             {
-                string? glbRel = _rigLoader.Catalog.TryResolveGlbPathForMesh(meshHint);
-                if (!string.IsNullOrWhiteSpace(glbRel))
-                {
-                    string fullPath = Path.Combine(_rigLoader.CacheRoot, glbRel.Replace('/', Path.DirectorySeparatorChar));
-                    rig = _rigLoader.InstantiateGlb(fullPath, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-                }
-
-                var legacyNativeClipSource = startingPose is not null && sk.Attachments.Count == 0 ? sk.MeshReference : null;
-                if (rig is not null)
-                {
-                    var legacyOffset = isHumanoidRig && rig.MinY >= -0.15f ? Vector3.Down * 0.86f : Vector3.Zero;
-                    if (sk.VisualMeshOriginMeters is { } origin)
-                        rig.ModelRoot.Position -= ToGodot(origin) + basis.Inverse() * legacyOffset;
-                    spawnPos += legacyOffset;
-                    rig.Root.Name = $"Setpiece_{sk.Label ?? sk.ActorName}";
-                    rig.Root.Transform = new Transform3D(basis, spawnPos);
-                    rig.Root.Visible = sk.Visible;
-                    _runtimeRoot.AddChild(rig.Root);
-
-                    foreach (var att in sk.Attachments)
-                    {
-                        ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                            ? sm
-                            : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var skm) ? skm : null);
-                        if (attMesh is null) continue;
-                        if (GltfRigLoader.AttachMeshToSocket(
-                                rig, att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"SetpieceAtt_{att.SocketName}") is not null)
-                        {
-                            SetpieceAttachmentCount++;
-                        }
-                    }
-
-                    var cachedStartingPose = rig.Player is { } cachedPlayer && startingPose is not null
-                        ? GltfRigLoader.ResolveAnimName(cachedPlayer, startingPose, allowPartial: false)
-                        : null;
-                    if (cachedStartingPose is null && legacyNativeClipSource is { } source && startingPose is { } parkedClip &&
-                        NativeSetpieceAnimation.TryCreate(source, parkedClip, _level, _matFactory) is { } animated)
-                    {
-                        nativeAnimation = animated;
-                        animPlayer = animated.Player;
-                        rig.ModelRoot.Visible = false;
-                        animated.Root.Position = nativeVisualOffset;
-                        rig.Root.AddChild(animated.Root);
-                        SetpieceRigState.ParkPose(animated.Player, parkedClip);
-                    }
-                    else if (rig.Player is { } player)
-                    {
-                        animPlayer = player;
-                        string? resolved = cachedStartingPose ?? _rigLoader.ResolveInitialAnimation(rig, meshHint, firstStepClip);
-                        if (resolved is not null && isAmbient && sk.Visible && cachedStartingPose is null)
-                            GltfRigLoader.PlayClip(player, resolved, loop: true, blendSeconds: 0f);
-                        else if (resolved is not null)
-                            SetpieceRigState.ParkPose(player, resolved);
-                    }
-
-                    setpieceRoot = rig.Root;
-                }
-                else
-                {
-                    ArrayMesh? nativeSkelMesh = sk.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(sk.SkeletalMeshRef, out var nsm)
-                        ? nsm
-                        : null;
-                    bool needsNativeSetpiece = nativeSkelMesh is not null ||
-                                               sk.Attachments.Count > 0 ||
-                                               aliveSourceClasses.Contains(sk.ClassName) ||
-                                               !string.IsNullOrWhiteSpace(sk.AttachTag) ||
-                                               sk.ScriptedSequenceSteps.Count > 0;
-                    if (!needsNativeSetpiece) continue;
-
-                    var nativeRoot = new Node3D
-                    {
-                        Name = $"Setpiece_{sk.Label ?? sk.ActorName}",
-                        Transform = new Transform3D(basis, spawnPos),
-                        Visible = sk.Visible
-                    };
-                    _runtimeRoot.AddChild(nativeRoot);
-                    if (!RootMotionLibrary.TryGetInitialConstantPose(meshHint, firstStepClip, out var resolvedSkeleton))
-                        RootMotionLibrary.TryGetSkeleton(meshHint, out resolvedSkeleton);
-
-                    int mountedNativeAtt = 0;
-                    var visualOffset = nativeVisualOffset;
-                    foreach (var att in sk.Attachments)
-                    {
-                        ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                            ? sm
-                            : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var skm) ? skm : null);
-                        if (attMesh is null) continue;
-                        var attachmentTransform = ComposeNativeBoneTransform(
-                            resolvedSkeleton, att.SocketName, att.LocationOffsetMeters, att.RotationOffset);
-                        attachmentTransform.Origin += visualOffset;
-                        nativeRoot.AddChild(new MeshInstance3D
-                        {
-                            Name = $"SetpieceAtt_{att.SocketName}",
-                            Mesh = attMesh,
-                            Transform = attachmentTransform
-                        });
-                        mountedNativeAtt++;
-                        SetpieceAttachmentCount++;
-                    }
-
-                    if (legacyNativeClipSource is { } source && startingPose is { } parkedClip &&
-                        NativeSetpieceAnimation.TryCreate(source, parkedClip, _level, _matFactory) is { } animated)
-                    {
-                        nativeAnimation = animated;
-                        animPlayer = animated.Player;
-                        animated.Root.Position = visualOffset;
-                        nativeRoot.AddChild(animated.Root);
-                        SetpieceRigState.ParkPose(animated.Player, parkedClip);
-                    }
-                    else if (nativeSkelMesh is not null)
-                    {
-                        var sz = nativeSkelMesh.GetAabb().Size;
-                        int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                        if (mountedNativeAtt == 0 || tinyAxes < 2)
-                        {
-                            nativeRoot.AddChild(new MeshInstance3D
-                            {
-                                Name = "NativeMesh",
-                                Mesh = nativeSkelMesh,
-                                Position = visualOffset
-                            });
-                        }
-                    }
-
-                    setpieceRoot = nativeRoot;
-                    nativeSkeleton = resolvedSkeleton;
-                }
+                var fallback = builder.BuildFallback(sk, meshHint, new Transform3D(basis, spawnPos), isHumanoidRig,
+                    aliveSourceClasses.Contains(sk.ClassName), isAmbient, firstStepClip, startingPose, nativeVisualOffset);
+                if (fallback is null) continue;
+                setpieceRoot = fallback.Root;
+                rig = fallback.Rig;
+                animPlayer = fallback.Player;
+                nativeAnimation = fallback.NativeAnimation;
+                nativeSkeleton = fallback.NativeSkeleton;
+                SetpieceAttachmentCount += fallback.AttachmentCount;
             }
 
             // Replace static fallback MeshInstance3D in _actorNodes so visibility and mover bindings control setpieceRoot cleanly.
@@ -677,7 +561,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 return;
         }
         if (binding.AttachToSource && parent.NativeAnimation is { } native && binding.AttachmentBone is { } bone &&
-            native.TryAttachToBone(bone, childNode, ComposeNativeBoneTransform(null, null, binding.LocationOffsetMeters, binding.RotationOffset)))
+            native.TryAttachToBone(bone, childNode, SetpieceSceneBuilder.ComposeNativeBoneTransform(null, null, binding.LocationOffsetMeters, binding.RotationOffset)))
             return;
         if (binding.AttachToSource && parent.Rig is not null && !string.IsNullOrWhiteSpace(binding.AttachmentBone))
         {
@@ -689,35 +573,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
 
-        childNode.Transform = ComposeNativeBoneTransform(
+        childNode.Transform = SetpieceSceneBuilder.ComposeNativeBoneTransform(
             binding.AttachToSource ? parent.NativeSkeleton : null,
             binding.AttachmentBone,
             binding.LocationOffsetMeters,
             binding.RotationOffset);
         parent.Root.AddChild(childNode);
-    }
-
-    private static Transform3D ComposeNativeBoneTransform(
-        HavokSkeleton? skeleton,
-        string? boneName,
-        System.Numerics.Vector3 locationOffsetMeters,
-        UnrealRotator rotationOffset)
-    {
-        var (_, bx, by, bz) = UnrealCoords.ComputeActorTransform(
-            System.Numerics.Vector3.Zero, rotationOffset, 1f, System.Numerics.Vector3.One, System.Numerics.Vector3.Zero);
-        var rotBasis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
-        if (MathF.Abs(rotBasis.Determinant()) < 1e-6f) rotBasis = Basis.Identity;
-        var localXform = new Transform3D(rotBasis, ToGodot(locationOffsetMeters));
-
-        if (skeleton is not null && !string.IsNullOrWhiteSpace(boneName) && skeleton.TryGetBone(boneName, out var bone))
-        {
-            var q = bone.ModelRotation;
-            var boneBasis = new Basis(new Godot.Quaternion(q.X, q.Y, q.Z, q.W));
-            var boneXform = new Transform3D(boneBasis, ToGodot(bone.ModelPositionMeters));
-            return boneXform * localXform;
-        }
-
-        return localXform;
     }
 
     private void RegisterSetpieceState(SetpieceRigState state, params string?[] keys)
