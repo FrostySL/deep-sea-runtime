@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode cull_disabled, blend_mix, depth_draw_never, diffuse_burley, specular_schlick_ggx;
+render_mode cull_back, blend_mix, depth_draw_never, diffuse_burley, specular_schlick_ggx;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -31,6 +31,7 @@ uniform float base_specular = 0.45;
 uniform float opacity_scale = 0.85;
 
 float pick_ch(vec4 c, int ch) {
+    if (ch < 0) return dot(c.rgb, vec3(0.299, 0.587, 0.114));
     if (ch == 0) return c.a;
     if (ch == 1) return c.r;
     if (ch == 2) return c.g;
@@ -53,12 +54,12 @@ void fragment() {
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, UV), gloss_mask_ch) : 1.0;
     ROUGHNESS = clamp(mix(0.65, base_roughness, spec_m * gloss_m), 0.06, 0.90);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.85);
-    SPECULAR = clamp(base_specular + base_specular * spec_m, 0.08, 0.95);
+    SPECULAR = clamp(base_specular * spec_m, 0.0, 0.90);
 
     if (has_emissive && emissive_energy > 0.001) {
         float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;
         EMISSION = texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m;
     }
 
-    ALPHA = clamp(op * opacity_scale, 0.04, 0.96);
+    ALPHA = clamp(op * opacity_scale, 0.0, 0.96);
 }

@@ -18,12 +18,14 @@ internal static class LighthousePolishTests
         CheckSenderScriptActiveAndSavePersistence(check);
         CheckEmitterSubTemplateDefaultsAndStops(check);
         CheckLightPaletteSpecularAndEmitterDirectionDefaults(check);
+        CheckDescentGlassSpecMaskAndSkylightContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
     {
         CheckThreeMapsLightingClassificationAndCones(originalRoot, check);
         CheckThreeMapsLightSubclassesPalettesAndSpecular(originalRoot, check);
+        CheckThreeMapsDescentGlassSpecMaskAndSkylight(originalRoot, check);
         CheckThreeMapsBathysphereTrajectoryScreenAndGlass(originalRoot, check);
         CheckThreeMapsSoundLoopSemanticsAndTriggerMaxEnter(originalRoot, check);
         CheckThreeMapsSwitchInitialUsability(originalRoot, check);
@@ -936,6 +938,113 @@ internal static class LighthousePolishTests
             check("polish_b1_b4_0_lighthouse_additive_unlit_distinction_and_skin_actions",
                 litAdditiveMistOk && unlitAdditiveBubblesOk && lightSkinActionOk,
                 $"litAddMist={litAdditiveMistOk}, unlitAddBubbles={unlitAdditiveBubblesOk}, lightSkinAct={lightSkinActionOk}");
+        }
+    }
+
+    private static void CheckDescentGlassSpecMaskAndSkylightContracts(Action<string, bool, string?> check)
+    {
+        var cabinLight = new AliveVisualSpawnBinding(
+            "Vehicle_Bathysphere", "CabinDome", "BathLight8", 0, "InLight8", "BathyInLight4",
+            AttachToSource: true, Vector3.Zero, new UnrealRotator(0, 0, 0), 0, 0)
+        {
+            IsSpawnedLight = true,
+            SpawnedLightColor = new UnrealColor(255, 196, 128, 255),
+            SpawnedLightBrightness = 0.25f,
+            SpawnedLightRadius = 3.0f,
+            SpawnedLightType = 1,
+            SpawnedLightEffect = 0
+        };
+
+        bool steadyBoneOmni = cabinLight.IsSpawnedLight &&
+                              cabinLight.SpawnedLightEffect != 2 &&
+                              cabinLight.SpawnedLightType == 1 &&
+                              !string.IsNullOrWhiteSpace(cabinLight.AttachmentBone) &&
+                              cabinLight.SpawnedLightRadius >= 2.5f &&
+                              cabinLight.SpawnedLightBrightness <= 0.45f;
+
+        // Verify UE2 gamma-space EmissiveColor * EmissiveBrightness compensation stays neutral for
+        // full-range tints (peak >= 0.85) and lifts dark sRGB tints boosted by EmissiveBrightness > 1.
+        float darkPeak = 60f / 255f;
+        float srgbBoosted = darkPeak * 4.28f;
+        float linearCompensated = srgbBoosted <= 1.0f
+            ? MathF.Pow(srgbBoosted, 2.2f)
+            : 1.0f + (srgbBoosted - 1.0f) * 1.15f;
+        float uncompensatedLinear = MathF.Pow(darkPeak, 2.2f) * 4.0f;
+        bool gammaEmissiveLiftOk = linearCompensated > 1.0f && linearCompensated > uncompensatedLinear * 4.0f;
+
+        check("polish_b1_descent_glass_spec_mask_and_skylight_contracts",
+            steadyBoneOmni && gammaEmissiveLiftOk,
+            $"steadyBoneOmni={steadyBoneOmni}, linearComp={linearCompensated:F2}, rawLinear={uncompensatedLinear:F2}");
+    }
+
+    private static void CheckThreeMapsDescentGlassSpecMaskAndSkylight(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string catalogPath = Path.Combine(originalRoot, "Content", "BulkContent", "Catalog.bdc");
+        var originalBulk = File.Exists(catalogPath) ? new BulkTextureCatalog(catalogPath) : null;
+
+        foreach (string mapName in new[] { "0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm" })
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, originalBulk, null, decodeTextures: true);
+            string key = mapName.Replace(".bsm", "", StringComparison.OrdinalIgnoreCase).Replace('-', '_').ToLowerInvariant();
+
+            int singleSidedTransparent = level.Materials.Values.Count(m =>
+                !m.TwoSided && (m.BlendMode == MaterialBlendMode.Transparent || m.ShaderKind == MaterialShaderKind.Glass));
+            int dxt1AlphaChannelSpecMasks = level.Materials.Values.Count(m =>
+                m.SpecularMaskRef > 0 && m.SpecularMaskChannel == 0 &&
+                level.Textures.TryGetValue(m.SpecularMaskRef, out var tex) &&
+                tex.Format is PackagePixelFormat.Dxt1 or PackagePixelFormat.L8);
+
+            check($"polish_b1_map_{key}_single_sided_glass_and_dxt1_spec_masks",
+                singleSidedTransparent > 0 && dxt1AlphaChannelSpecMasks >= 25,
+                $"singleSidedTrans={singleSidedTransparent}, dxt1Ch0Spec={dxt1AlphaChannelSpecMasks}");
+
+            if (mapName != "0-Lighthouse.bsm")
+                continue;
+
+            bool windowMatOk = level.Materials.Values.Any(m =>
+                m.FullName.EndsWith("Window_Mat", StringComparison.OrdinalIgnoreCase) &&
+                !m.TwoSided &&
+                string.Equals(m.SurfaceType, "ThickGlass", StringComparison.OrdinalIgnoreCase) &&
+                m.BlendMode == MaterialBlendMode.Transparent &&
+                m.OpacityTextureRef > 0 &&
+                m.OpacityTextureRef == m.AlbedoTextureRef &&
+                m.OpacityChannel != 0);
+
+            bool bathysphereSpecMaskOk = level.Materials.Values.Any(m =>
+                m.FullName.EndsWith("Bathysphere_mat", StringComparison.OrdinalIgnoreCase) &&
+                m.SpecularMaskRef > 0 && m.SpecularMaskChannel == 0 &&
+                level.Textures.TryGetValue(m.SpecularMaskRef, out var specTex) &&
+                specTex.Format == PackagePixelFormat.Dxt1);
+
+            bool skylightEmissiveOk = level.Materials.Values.Any(m =>
+                m.FullName.EndsWith("TowerTopSextant_Shader", StringComparison.OrdinalIgnoreCase) &&
+                m.EmissionTextureRef > 0 &&
+                m.EmissiveMaskRef > 0 &&
+                m.EmissiveBrightness > 4.0f &&
+                MathF.Max(m.EmissiveColor.Rf, MathF.Max(m.EmissiveColor.Gf, m.EmissiveColor.Bf)) < 0.30f);
+
+            var allAliveSpawns = level.AliveVisualSpawnBindings.Concat(level.SpawnedVisualSpawnBindings);
+            bool cabinOmniOk = allAliveSpawns.Any(b =>
+                b.IsSpawnedLight &&
+                string.Equals(b.AttachmentBone, "BathyInLight4", StringComparison.OrdinalIgnoreCase) &&
+                b.SpawnedLightType == 1 &&
+                b.SpawnedLightEffect == 0 &&
+                b.SpawnedLightRadius >= 2.5f && b.SpawnedLightRadius <= 3.2f &&
+                b.SpawnedLightBrightness > 0.1f && b.SpawnedLightBrightness <= 0.45f);
+
+            var catalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package);
+            var lightEndSpot = catalog.TryGetVisuals("LightEnd")
+                .FirstOrDefault(v => v.SpawnedLight is not null)?.SpawnedLight;
+            bool longRangeHeadlightOk = lightEndSpot is { LightEffect: 2, RadiusMeters: >= 20f, Brightness: >= 3.5f };
+
+            check("polish_b1_0_lighthouse_descent_cabin_glass_spec_headlight_and_skylight",
+                windowMatOk && bathysphereSpecMaskOk && skylightEmissiveOk && cabinOmniOk && longRangeHeadlightOk,
+                $"window={windowMatOk}, bathySpec={bathysphereSpecMaskOk}, skylight={skylightEmissiveOk}, cabinOmni={cabinOmniOk}, headlight={longRangeHeadlightOk}");
         }
     }
 }

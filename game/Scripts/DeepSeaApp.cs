@@ -652,6 +652,12 @@ public partial class DeepSeaApp : Node3D
             _player.Teleport(camOverride, yawRad, pitchRad);
             _waterPostFx?.Reset();
         }
+        else if (_overrideCameraYawDeg is not null || _overrideCameraPitchDeg is not null)
+        {
+            float yawRad = _overrideCameraYawDeg is float yd ? Mathf.DegToRad(yd) : _player.Yaw;
+            float pitchRad = _overrideCameraPitchDeg is float pd ? Mathf.DegToRad(pd) : _player.Pitch;
+            _player.SetLookAngles(yawRad, pitchRad);
+        }
 
         GD.Print($"[Deep Sea Runtime] Loaded {_currentStats.MapName} in {_currentStats.LoadMilliseconds:F0} ms (Scene/VRAM build {_lastBuildMs:F0} ms) | " +
                  $"Meshes={_builtLevel.RenderedMeshInstances} | Lights={_builtLevel.PlacedLights} (shadows={_builtLevel.ShadowedLights}) | " +
