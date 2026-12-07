@@ -229,6 +229,21 @@ public static class BspModelReader
         return new BspModel(modelRef, vectors, points, nodes, surfaces, vertPoints);
     }
 
+    /// <summary>Zone number of the BSP leaf holding a point given in Unreal units.</summary>
+    public static int FindZone(BspModel model, Vector3 point)
+    {
+        for (int i = 0, steps = 0; (uint)i < (uint)model.Nodes.Length && steps++ < model.Nodes.Length;)
+        {
+            var node = model.Nodes[i];
+            bool front = Vector3.Dot(new(node.Plane.X, node.Plane.Y, node.Plane.Z), point) >= node.Plane.W;
+            int child = front ? node.Front : node.Back;
+            // The zone bytes are stored back side first, so the record's names read swapped here.
+            if (child < 0) return front ? node.BackZone : node.FrontZone;
+            i = child;
+        }
+        return 0;
+    }
+
     /// <summary>Builds Godot-ready render surfaces and solid collision triangles from BSP.</summary>
     public static (List<BspRenderSurface> RenderSurfaces, Vector3[] SolidCollisionTriangles) BuildGeometry(
         BspModel model, Func<int, (int Width, int Height)> getMaterialDimensions)

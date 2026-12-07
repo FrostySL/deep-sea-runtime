@@ -19,7 +19,9 @@ void fragment() {
     #endif
     vec4 view_position = INV_PROJECTION_MATRIX * ndc;
     float distance_m = -view_position.z / view_position.w;
-    float near_blur = clamp((blur_depths.y - distance_m) / (blur_depths.y - blur_depths.x), 0.0, 1.0);
+    // The underwater effect authors its near depth beyond the focal depth: no near blur then.
+    float near_blur = blur_depths.x < blur_depths.y
+        ? clamp((blur_depths.y - distance_m) / (blur_depths.y - blur_depths.x), 0.0, 1.0) : 0.0;
     float far_blur = clamp((distance_m - blur_depths.y) / (blur_depths.z - blur_depths.y), 0.0, 1.0);
     float radius = screen_radius * (near_blur + far_blur);
     if (radius < 0.00001) {

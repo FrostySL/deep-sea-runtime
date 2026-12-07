@@ -91,6 +91,9 @@ public sealed record LevelLight(
     public int ProjectionTextureRef { get; init; }
 }
 
+/// <summary>Authored linear distance fog of one ZoneInfo.</summary>
+public sealed record LevelZoneFog(int Zone, UnrealColor Color, float StartMeters, float EndMeters);
+
 public sealed record LevelAtmosphere(
     UnrealColor AmbientColor,
     UnrealColor FogColor,
@@ -300,6 +303,8 @@ public sealed record BsmLevelData(
     public IReadOnlyDictionary<string, LevelActorMarker> MarkersByLabel { get; init; } =
         new Dictionary<string, LevelActorMarker>(StringComparer.OrdinalIgnoreCase);
     public LevelAtmosphere? Atmosphere { get; init; }
+    /// <summary>Authored fog of the zone holding a point in Godot space, if that zone has any.</summary>
+    public Func<System.Numerics.Vector3, LevelZoneFog?> FogAt { get; init; } = _ => null;
 
     public LevelPlayerStart? SelectPrimaryPlayerStart() =>
         PlayerStarts.Find(start => start.Enabled && !start.IsBacktrack) ??
@@ -768,6 +773,7 @@ public static class BsmLevelLoader
 
         var actorSet = GetPlacedActorRefs(pkg, link).ToArray();
         LevelAtmosphere? atmosphere = null;
+        var zoneFogs = new List<LevelZoneFog>();
 
         foreach (int actorRef in actorSet)
         {
@@ -782,6 +788,16 @@ public static class BsmLevelLoader
 
             if (cls.Equals("ZoneInfo", StringComparison.OrdinalIgnoreCase))
             {
+                try
+                {
+                    var zone = PropertyReader.ReadObjectProperties(pkg, exp, out _, isActor: true);
+                    if (zone.GetColor("DistanceFogColor") is { } color && zone.GetFloat("DistanceFogEnd") > 0f &&
+                        zone.GetVector3("Location") is { } at)
+                        zoneFogs.Add(new(BspModelReader.FindZone(bspModel, at), color,
+                            zone.GetFloat("DistanceFogStart") * 0.01f, zone.GetFloat("DistanceFogEnd") * 0.01f));
+                }
+                catch { }
+
                 if (atmosphere is null)
                 {
                     try
@@ -1238,7 +1254,13 @@ public static class BsmLevelLoader
             PlayerHandEffectMaterials = handEffectMaterials,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),
             MarkersByLabel = markers,
-            Atmosphere = atmosphere
+            Atmosphere = atmosphere,
+            // Godot (x, y, z) metres are Unreal (x, z, y) centimetres.
+            FogAt = point =>
+            {
+                int zone = BspModelReader.FindZone(bspModel, new System.Numerics.Vector3(point.X, point.Z, point.Y) / UnrealCoords.UnitToMeters);
+                return zoneFogs.Find(fog => fog.Zone == zone);
+            }
         };
 
         LevelDoor WithDoorMetadata(LevelDoor door, ActorPlacementMetadata info)

@@ -196,7 +196,9 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("albedo_tex", albedo);
         }
 
-        if (GetTexture(m.NormalTextureRef, level) is { } normal)
+        // Two-channel normals are only verified on water so far.
+        if (!(level.Textures.TryGetValue(m.NormalTextureRef, out var packed) && packed.Format == PackagePixelFormat.Bc5) &&
+            GetTexture(m.NormalTextureRef, level) is { } normal)
         {
             mat.SetShaderParameter("has_normal", true);
             mat.SetShaderParameter("normal_tex", normal);
@@ -385,6 +387,7 @@ public sealed class GodotMaterialFactory
             case PackagePixelFormat.Dxt1: fmt = Image.Format.Dxt1; break;
             case PackagePixelFormat.Dxt3: fmt = Image.Format.Dxt3; break;
             case PackagePixelFormat.Dxt5: fmt = Image.Format.Dxt5; break;
+            case PackagePixelFormat.Bc5: fmt = Image.Format.RgtcRg; break;
             case PackagePixelFormat.Rgba8:
                 // UE2.5 stores BGRA8; swap B <-> R for Godot RGBA8
                 var rgba = new byte[data.Length];
@@ -404,7 +407,7 @@ public sealed class GodotMaterialFactory
         }
 
         // Fast Path: Native hardware DXT BC1/BC2/BC3 mip-chain directly into Vulkan VRAM (0 CPU decompress, 6-8x less VRAM!)
-        if (d.HasFullMipChain && fmt is Image.Format.Dxt1 or Image.Format.Dxt3 or Image.Format.Dxt5)
+        if (d.HasFullMipChain && fmt is Image.Format.Dxt1 or Image.Format.Dxt3 or Image.Format.Dxt5 or Image.Format.RgtcRg)
         {
             var dxtImg = Image.CreateFromData(d.Width, d.Height, useMipmaps: true, fmt, data);
             if (dxtImg is not null && !dxtImg.IsEmpty())

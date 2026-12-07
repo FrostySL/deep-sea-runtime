@@ -68,6 +68,8 @@ public partial class DeepSeaApp : Node3D
     private ColorRect _damageFlash = null!;
     private ColorRect _blurOverlay = null!;
     private readonly DepthOfFieldPresentation _depthOfField = new();
+    private OceanMurk? _oceanMurk;
+    private DepthOfFieldFrame? _underwaterDepthOfField;
     private ColorRect _cutsceneFade = null!;
     private ColorRect _letterboxTop = null!;
     private ColorRect _letterboxBottom = null!;
@@ -317,6 +319,10 @@ public partial class DeepSeaApp : Node3D
             _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
             _rigLoader, _builtLevel.MaterialFactory,
             _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player, _config);
+        _oceanMurk = _builtLevel.Root.FindChild("OceanMurk", true, false) as OceanMurk;
+        _underwaterDepthOfField = _worldRuntime.EffectsCatalog.TryGetVisuals("UnderWaterDOF")
+            .Select(effect => effect.DepthOfField).FirstOrDefault(depth => depth is not null) is { } dof
+            ? new(dof.NearDepthMeters, dof.FocusDepthMeters, dof.FarDepthMeters, dof.Radius) : null;
         _worldRuntime.LevelChangeRequested += nextMap => CallDeferred(nameof(DeferredLoadMap), nextMap);
 
         _enemyManager = new EnemyManager(
@@ -1278,7 +1284,8 @@ public partial class DeepSeaApp : Node3D
         if (_worldRuntime is not null)
         {
             var fb = _worldRuntime.LatestCameraFeedback;
-            _depthOfField.Apply(_player.Camera, fb.DepthOfField);
+            // The map only stops UnderWaterDOF (on surfacing), so it is on whenever the camera is under the ocean.
+            _depthOfField.Apply(_player.Camera, fb.DepthOfField ?? (_oceanMurk?.Submerged == true ? _underwaterDepthOfField : null));
             _player.ApplyCameraFeedback(new Vector3(fb.ShakeOffsetMeters.X, fb.ShakeOffsetMeters.Y, fb.ShakeOffsetMeters.Z), fb.ShakeRollRadians);
             _blurOverlay.Color = new Color(0.10f, 0.28f, 0.34f, Math.Clamp(fb.ScreenBlurIntensity * 0.42f, 0f, 0.42f));
             _player.Camera.Fov = 62f + fb.ScreenBlurIntensity * 6.0f;

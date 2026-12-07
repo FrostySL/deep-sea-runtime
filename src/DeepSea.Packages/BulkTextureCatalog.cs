@@ -13,6 +13,7 @@ public enum PackagePixelFormat : byte
     Dxt5 = 8,
     L8 = 9,
     G16 = 10,
+    Bc5 = 12, // 3Dc two-channel normal maps
 }
 
 public enum TextureDataOrigin
@@ -161,7 +162,7 @@ public static class TextureReader
         return format switch
         {
             PackagePixelFormat.Dxt1 => bw * bh * 8,
-            PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 => bw * bh * 16,
+            PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Bc5 => bw * bh * 16,
             PackagePixelFormat.Rgba8 => width * height * 4,
             PackagePixelFormat.L8 or PackagePixelFormat.P8 => width * height,
             PackagePixelFormat.G16 => width * height * 2,
@@ -170,7 +171,7 @@ public static class TextureReader
     }
 
     public static bool IsDxt(PackagePixelFormat format) =>
-        format is PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5;
+        format is PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Bc5;
 
     public static int CalculateFullMipChainSize(PackagePixelFormat format, int width, int height)
     {

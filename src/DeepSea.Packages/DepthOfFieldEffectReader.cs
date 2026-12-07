@@ -19,7 +19,7 @@ public static partial class EffectsCatalogReader
         float focus = fields.GetFloat("FocalDepth");
         float far = fields.GetFloat("MaxBlurFarDepth");
         float radius = fields.GetFloat("BlurMultiplier");
-        if (!(near >= 0f && near < focus && focus < far && float.IsFinite(far)) ||
+        if (!(near >= 0f && focus >= 0f && focus < far && float.IsFinite(far)) ||
             !(radius > 0f && float.IsFinite(radius))) return null;
 
         float duration = effect.Properties.GetFloat("Duration");

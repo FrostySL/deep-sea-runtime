@@ -71,6 +71,14 @@ public static class GodotLevelBuilder
             bspRoot.AddChild(mi);
         }
 
+        var oceanUndersides = level.BspSurfaces
+            .Where(s => level.Materials.TryGetValue(s.MaterialRef, out var m) &&
+                m.FullName.Contains("OceanUnderwater", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(s => s.Indices.Select(i => ToGodot(s.Vertices[i])))
+            .ToArray();
+        if (oceanUndersides.Length > 0)
+            bspRoot.AddChild(new OceanMurk(oceanUndersides, point => level.FogAt(new(point.X, point.Y, point.Z))));
+
         if (level.BspCollisionTriangles.Length >= 3)
         {
             var bspBody = new StaticBody3D { Name = "BspSolidCollision",
