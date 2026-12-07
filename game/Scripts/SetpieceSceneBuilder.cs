@@ -293,6 +293,95 @@ internal sealed class SetpieceSceneBuilder(
         return new FallbackBuild(setpieceRoot, rig, animPlayer, nativeAnimation, nativeSkeleton, attachmentCount);
     }
 
+    public SetpieceRigState? TrySpawnNative(
+        string label, string actorClassName, string classLeaf, Vector3 pos, float yaw,
+        Func<string, Node3D, int> registerNode, Action<SetpieceRigState, string?[]> registerSetpiece)
+    {
+        string normalized = classLeaf.Replace("_", "");
+        foreach (var export in level.Package.Exports)
+        {
+            if (!level.Package.GetClassName(export).Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string outerName = export.Outer != 0 ? level.Package.GetFullName(export.Outer) : "";
+            string meshName = export.Name;
+            if (!meshName.Equals(classLeaf, StringComparison.OrdinalIgnoreCase) &&
+                !outerName.Equals(classLeaf, StringComparison.OrdinalIgnoreCase) &&
+                !meshName.Replace("_", "").Equals(normalized, StringComparison.OrdinalIgnoreCase) &&
+                !outerName.Replace("_", "").Equals(normalized, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var source = new PackageObjectReference(level.Package, export.Index);
+            var levelMesh = level.SkeletalMeshes.GetValueOrDefault(export.Index);
+            if (NativeRigPlayer.TryCreate(source, level, materialFactory, levelMesh,
+                    allowMeshless: false, castShadows: true, resolveRagdollPair: true, name: $"DynamicNative_{label}") is not { } nativeRig)
+                continue;
+
+            nativeRig.Root.Position = pos;
+            nativeRig.Root.Rotation = new Vector3(0f, yaw, 0f);
+            runtimeRoot.AddChild(nativeRig.Root);
+            if (NativeAnimationResolver.ResolveInitialSetpieceClip(nativeRig.Rig.Clips, null, null, isAmbient: false) is { } initClip)
+                nativeRig.Park(initClip.Name, 0.0, allowPartial: false);
+
+            int dynRef = registerNode(label, nativeRig.Root);
+            var state = new SetpieceRigState(
+                dynRef, label, classLeaf, level.Package.GetFullName(export.Index), nativeRig.Root, null, null,
+                nativeRig.Root.Basis, yaw, isChildAttachment: false, isAmbientLoop: false)
+            {
+                NativeRig = nativeRig,
+                NativeClipSource = source
+            };
+            registerSetpiece(state, [label, classLeaf, actorClassName]);
+            return state;
+        }
+        return null;
+    }
+
+    public SetpieceRigState? TrySpawnCached(
+        string label, string glbRel, string targetMarkerLabel, string? alias,
+        Func<string?, (Vector3 Position, float YawRadians)> resolveMarker,
+        Func<string, Node3D, int> registerNode, Action<SetpieceRigState, string?[]> registerSetpiece)
+    {
+        string fullPath = Path.Combine(rigLoader.CacheRoot, glbRel.Replace('/', Path.DirectorySeparatorChar));
+        var rig = rigLoader.InstantiateGlb(fullPath, level, materialFactory, normalizeMeters: true, applySdkFlip: true);
+        if (rig is null) return null;
+
+        var (pos, yaw) = resolveMarker(targetMarkerLabel);
+        rig.Root.Name = $"DynamicSetpiece_{label}";
+        rig.Root.Position = pos;
+        rig.Root.Rotation = new Vector3(0f, yaw, 0f);
+        runtimeRoot.AddChild(rig.Root);
+
+        int dynRef = registerNode(label, rig.Root);
+        var state = new SetpieceRigState(
+            dynRef, label, alias ?? label, glbRel, rig.Root, rig, rig.Player,
+            rig.Root.Basis, yaw, isChildAttachment: false, isAmbientLoop: false);
+        registerSetpiece(state, [label, alias]);
+        return state;
+    }
+
+    public void TryEnableNativeClip(SetpieceRigState setpiece, string requestedClip)
+    {
+        if (setpiece.NativeAnimation is { } existing)
+        {
+            existing.TryAddClip(requestedClip);
+            return;
+        }
+
+        if (setpiece.NativeClipSource is not { } source ||
+            NativeSetpieceAnimation.TryCreate(source, requestedClip, level, materialFactory) is not { } native)
+            return;
+
+        setpiece.Player?.Pause();
+        if (setpiece.Rig is { } cachedRig)
+            cachedRig.ModelRoot.Visible = false;
+        else if (setpiece.Root.GetNodeOrNull<MeshInstance3D>("NativeMesh") is { } staticMesh)
+            staticMesh.Visible = false;
+        native.Root.Position = setpiece.NativeVisualOffset;
+        setpiece.Root.AddChild(native.Root);
+        setpiece.NativeAnimation = native;
+        setpiece.Player = native.Player;
+    }
+
     internal static Transform3D ComposeNativeBoneTransform(
         HavokSkeleton? skeleton,
         string? boneName,

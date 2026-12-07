@@ -32,6 +32,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly DestructiblePropRuntime _destructibles;
     private readonly AudioDiaryPlayback _diaries;
     private readonly PickupInteraction _pickupInteraction;
+    private readonly SetpieceSceneBuilder _setpieceBuilder;
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -172,9 +173,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         BuildDoors();
         _interactables = PickupSceneBuilder.BuildPlaced(level, _actorNodes, _dynamicColliderMetadata, _runtimeRoot);
-        var setpieceBuilder = new SetpieceSceneBuilder(level, _rigLoader, _matFactory, _runtimeRoot,
+        _setpieceBuilder = new SetpieceSceneBuilder(level, _rigLoader, _matFactory, _runtimeRoot,
             _sharedStaticMeshes, _sharedSkeletalMeshes, RootMotionLibrary);
-        SetpieceAttachmentCount = setpieceBuilder.BuildPlaced(RegisterPlacedSetpiece);
+        SetpieceAttachmentCount = _setpieceBuilder.BuildPlaced(RegisterPlacedSetpiece);
         SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
         ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
         var aliveSpawner = new AliveSetpieceSpawner(level, _rigLoader, _matFactory, RootMotionLibrary,
@@ -347,7 +348,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
                 if (sp.NativeClipSource is not null && !string.IsNullOrWhiteSpace(seq.ClipName) &&
                     (sp.Player is null || GltfRigLoader.ResolveAnimName(sp.Player, seq.ClipName, allowPartial: false) is null))
-                    TryEnableNativeSetpieceClip(sp, seq.ClipName);
+                    _setpieceBuilder.TryEnableNativeClip(sp, seq.ClipName);
 
                 if (sp.Player is null)
                 {
@@ -448,29 +449,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         SequenceStarted?.Invoke(seq);
     }
 
-    private void TryEnableNativeSetpieceClip(SetpieceRigState setpiece, string requestedClip)
-    {
-        if (setpiece.NativeAnimation is { } existing)
-        {
-            existing.TryAddClip(requestedClip);
-            return;
-        }
-
-        if (setpiece.NativeClipSource is not { } source ||
-            NativeSetpieceAnimation.TryCreate(source, requestedClip, _level, _matFactory) is not { } native)
-            return;
-
-        setpiece.Player?.Pause();
-        if (setpiece.Rig is { } cachedRig)
-            cachedRig.ModelRoot.Visible = false;
-        else if (setpiece.Root.GetNodeOrNull<MeshInstance3D>("NativeMesh") is { } staticMesh)
-            staticMesh.Visible = false;
-        native.Root.Position = setpiece.NativeVisualOffset;
-        setpiece.Root.AddChild(native.Root);
-        setpiece.NativeAnimation = native;
-        setpiece.Player = native.Player;
-    }
-
     private void StartSetpieceScriptedStep(SetpieceRigState sp)
     {
         if (sp.ScriptedStepIndex < 0 || sp.ScriptedStepIndex >= sp.ScriptedSteps.Count)
@@ -550,7 +528,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var (pos, yaw) = ResolveMarkerTransform(req.TargetActorLabel);
 
         string classLeaf = req.ActorClassName[(req.ActorClassName.LastIndexOf('.') + 1)..];
-        if (TrySpawnDynamicNativeSetpieceRig(label, req.ActorClassName, classLeaf, pos, yaw) is not null)
+        if (_setpieceBuilder.TrySpawnNative(label, req.ActorClassName, classLeaf, pos, yaw,
+                (name, node) => _actors.RegisterDynamicNode(name, node), RegisterSetpieceState) is not null)
             return;
 
         string? glbRel = _rigLoader.Catalog.TryResolveGlbPathForMesh(req.ActorClassName)
@@ -593,67 +572,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private SetpieceRigState? TrySpawnDynamicNativeSetpieceRig(
-        string label, string actorClassName, string classLeaf, Vector3 pos, float yaw)
-    {
-        string normalized = classLeaf.Replace("_", "");
-        foreach (var export in _level.Package.Exports)
-        {
-            if (!_level.Package.GetClassName(export).Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
-                continue;
-            string outerName = export.Outer != 0 ? _level.Package.GetFullName(export.Outer) : "";
-            string meshName = export.Name;
-            if (!meshName.Equals(classLeaf, StringComparison.OrdinalIgnoreCase) &&
-                !outerName.Equals(classLeaf, StringComparison.OrdinalIgnoreCase) &&
-                !meshName.Replace("_", "").Equals(normalized, StringComparison.OrdinalIgnoreCase) &&
-                !outerName.Replace("_", "").Equals(normalized, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var source = new PackageObjectReference(_level.Package, export.Index);
-            var levelMesh = _level.SkeletalMeshes.GetValueOrDefault(export.Index);
-            if (NativeRigPlayer.TryCreate(source, _level, _matFactory, levelMesh,
-                    allowMeshless: false, castShadows: true, resolveRagdollPair: true, name: $"DynamicNative_{label}") is not { } nativeRig)
-                continue;
-
-            nativeRig.Root.Position = pos;
-            nativeRig.Root.Rotation = new Vector3(0f, yaw, 0f);
-            _runtimeRoot.AddChild(nativeRig.Root);
-            if (NativeAnimationResolver.ResolveInitialSetpieceClip(nativeRig.Rig.Clips, null, null, isAmbient: false) is { } initClip)
-                nativeRig.Park(initClip.Name, 0.0, allowPartial: false);
-
-            int dynRef = _actors.RegisterDynamicNode(label, nativeRig.Root);
-            var state = new SetpieceRigState(
-                dynRef, label, classLeaf, _level.Package.GetFullName(export.Index), nativeRig.Root, null, null,
-                nativeRig.Root.Basis, yaw, isChildAttachment: false, isAmbientLoop: false)
-            {
-                NativeRig = nativeRig,
-                NativeClipSource = source
-            };
-            RegisterSetpieceState(state, label, classLeaf, actorClassName);
-            return state;
-        }
-        return null;
-    }
-
-    private SetpieceRigState? TrySpawnDynamicSetpieceRig(string label, string glbRel, string targetMarkerLabel, string? alias = null)
-    {
-        string fullPath = Path.Combine(_rigLoader.CacheRoot, glbRel.Replace('/', Path.DirectorySeparatorChar));
-        var rig = _rigLoader.InstantiateGlb(fullPath, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-        if (rig is null) return null;
-
-        var (pos, yaw) = ResolveMarkerTransform(targetMarkerLabel);
-        rig.Root.Name = $"DynamicSetpiece_{label}";
-        rig.Root.Position = pos;
-        rig.Root.Rotation = new Vector3(0f, yaw, 0f);
-        _runtimeRoot.AddChild(rig.Root);
-
-        int dynRef = _actors.RegisterDynamicNode(label, rig.Root);
-        var state = new SetpieceRigState(
-            dynRef, label, alias ?? label, glbRel, rig.Root, rig, rig.Player,
-            rig.Root.Basis, yaw, isChildAttachment: false, isAmbientLoop: false);
-        RegisterSetpieceState(state, label, alias);
-        return state;
-    }
+    private SetpieceRigState? TrySpawnDynamicSetpieceRig(string label, string glbRel, string targetMarkerLabel, string? alias = null) =>
+        _setpieceBuilder.TrySpawnCached(label, glbRel, targetMarkerLabel, alias, ResolveMarkerTransform,
+            (name, node) => _actors.RegisterDynamicNode(name, node), RegisterSetpieceState);
 
     private void OnPickupSpawnRequested(PickupSpawnRequest req)
     {
@@ -1446,7 +1367,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         SecurityCameras.Reset();
         CutsceneDirector.ResetPlayerRestrictions();
         foreach (var setpiece in _setpieces)
-            setpiece.RestorePose(save.SetpiecePoses, TryEnableNativeSetpieceClip);
+            setpiece.RestorePose(save.SetpiecePoses, _setpieceBuilder.TryEnableNativeClip);
         _playerState.RestoreFromSave(save);
         if (save.InventorySnapshot is not null)
             InventoryDirector.RestoreSnapshot(save.InventorySnapshot);
