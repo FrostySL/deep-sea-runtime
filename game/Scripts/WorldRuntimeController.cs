@@ -162,8 +162,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<(int ScriptRef, int ActionRef), (WorldActionRequest Request, long[] SequenceIds)> _sequenceWaits = new();
     private readonly HashSet<string> _completedGoals = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<int> _dispatchedWorldActions = new();
-    private readonly HashSet<int> _insideTriggers = new();
-    private readonly HashSet<string> _triggeredOnce = new(StringComparer.OrdinalIgnoreCase);
+    private readonly TriggerVolumeRuntime _triggerVolumes;
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
 
     private string _activeSoundZone = "";
@@ -320,6 +319,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _propDynamics = new ScriptedPropDynamics(level, actorNodes, player, propSurfaces);
 
         ScriptRuntime = LevelScriptRuntime.FromPackage(level.Package, this, level.MapName, classDefaults);
+        _triggerVolumes = new TriggerVolumeRuntime(level.TriggerZones, ScriptRuntime);
         _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
@@ -1983,53 +1983,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
 
-        UpdateTriggerZones(playerPos, playerCollisionCenter);
+        _triggerVolumes.Update(ToNumerics(playerPos),
+            playerCollisionCenter is Vector3 center ? ToNumerics(center) : null);
         UpdateSoundZones(playerPos);
         UpdateCrosshairPrompt(camPos, camForward);
     }
 
-    private void UpdateTriggerZones(Vector3 playerPos, Vector3? playerCollisionCenter)
-    {
-        foreach (var tz in _level.TriggerZones)
-        {
-            if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label)) continue;
-
-            bool inside = IsPlayerInsideTrigger(tz, playerPos, playerCollisionCenter);
-            if (inside && _insideTriggers.Add(tz.ActorExportRef))
-            {
-                if (tz.TriggerOnlyOnce) _triggeredOnce.Add(tz.Label);
-                ScriptRuntime.PublishMessage("MessageTriggerVolumeEnter", tz.Label, tz.ActorExportRef);
-                ScriptRuntime.PublishMessage("MessageTriggerRadiusEnter", tz.Label, tz.ActorExportRef);
-                ScriptRuntime.PublishMessage("MessageTriggerEnter", tz.Label, tz.ActorExportRef);
-            }
-            else if (!inside && _insideTriggers.Remove(tz.ActorExportRef))
-            {
-                ScriptRuntime.PublishMessage("MessageTriggerVolumeExit", tz.Label, tz.ActorExportRef);
-            }
-        }
-    }
-
-    private static bool IsPlayerInsideTrigger(LevelTriggerZone trigger, Vector3 feet, Vector3? collisionCenter) =>
-        IsInsideTrigger(trigger, feet) ||
-        (trigger.SphereRadius <= 0f && collisionCenter is { } center && IsInsideTrigger(trigger, center));
-
-    private static bool IsInsideTrigger(LevelTriggerZone trigger, Vector3 position)
-    {
-        var center = ToGodot(trigger.Center);
-        if (trigger.SphereRadius > 0f)
-            return position.DistanceSquaredTo(center) <= trigger.SphereRadius * trigger.SphereRadius;
-
-        var half = ToGodot(trigger.HalfExtents);
-        return MathF.Abs(position.X - center.X) <= half.X &&
-               MathF.Abs(position.Y - center.Y) <= half.Y &&
-               MathF.Abs(position.Z - center.Z) <= half.Z;
-    }
-
-    public IReadOnlyList<string> GetInsideTriggerLabels(Vector3 playerPos, Vector3? playerCollisionCenter)
-    {
-        return _level.TriggerZones.Where(trigger => IsPlayerInsideTrigger(trigger, playerPos, playerCollisionCenter))
-            .Select(trigger => trigger.Label).ToArray();
-    }
+    public IReadOnlyList<string> GetInsideTriggerLabels(Vector3 playerPos, Vector3? playerCollisionCenter) =>
+        _triggerVolumes.GetInsideLabels(ToNumerics(playerPos),
+            playerCollisionCenter is Vector3 center ? ToNumerics(center) : null);
 
     public IReadOnlyList<NearbyDoorInfo> CaptureNearbyDoors(Vector3 origin, float radiusMeters = 12f, int maxCount = 5) =>
         _doors.Select(door => new NearbyDoorInfo(door.Data.Label, door.Data.ClassName, door.Data.ActorExportRef,
@@ -2896,7 +2858,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _doors.Where(d => !d.Locked).Select(d => d.Data.Label).Distinct().ToList(),
         _doors.Where(d => d.Open).Select(d => d.Data.Label).Distinct().ToList(),
         _interactables.Where(i => i.Collected).Select(i => i.Data.Label).Distinct().ToList(),
-        _triggeredOnce.ToList(),
+        _triggerVolumes.CaptureTriggeredOnceZones(),
         defeatedEnemies,
         ScriptRuntime.CaptureSnapshot(),
         _movers.CaptureSnapshot(),
@@ -3024,8 +2986,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         SetCollisionShapesDisabledRecursive(body, false);
                 }
         }
-        _triggeredOnce.Clear();
-        foreach (var t in save.TriggeredOnceZones) _triggeredOnce.Add(t);
+        _triggerVolumes.RestoreTriggeredOnceZones(save.TriggeredOnceZones);
         if (save.ScriptSnapshot is not null)
             ScriptRuntime.RestoreSnapshot(save.ScriptSnapshot);
         if (save.MoverSnapshot is not null)
@@ -3066,4 +3027,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+
+    private static System.Numerics.Vector3 ToNumerics(Vector3 v) => new(v.X, v.Y, v.Z);
 }
