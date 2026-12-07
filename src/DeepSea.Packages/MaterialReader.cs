@@ -44,6 +44,7 @@ public sealed record ResolvedMaterial(
     int SourceWidth,
     int SourceHeight)
 {
+    public UnrealColor SpecularColor { get; init; } = new(255, 255, 255, 255);
     public bool HasFacingColorEmission { get; init; }
     public int RimTextureRef { get; init; }
     public float RimBrightness { get; init; }
@@ -358,6 +359,9 @@ public static class MaterialReader
             }
 
             var diffuseColor = props.GetColor("DiffuseColor") ?? new UnrealColor(255, 255, 255, 255);
+            var specularColor = props.GetColor(isFacing ? "FacingSpecularColor" : "SpecularColor")
+                ?? props.GetColor("SpecularColor")
+                ?? new UnrealColor(255, 255, 255, 255);
             var emissiveColor = props.GetColor("EmissiveColor") ?? new UnrealColor(255, 255, 255, 255);
             float emissiveBrightness = props.GetFloat("EmissiveBrightness", emTex > 0 ? 1f : 0f);
             float specBrightness = props.GetFloat("SpecularBrightness", specTex > 0 || specMaskRef > 0 ? 0.5f : 0.15f);
@@ -420,6 +424,7 @@ public static class MaterialReader
                 emTex, emMaskRef, emMaskCh, opTex, opCh, diffuseColor, emissiveColor, emissiveBrightness,
                 specBrightness, glossiness, opacity, sw, sh)
             {
+                SpecularColor = specularColor,
                 HasFacingColorEmission = maskedColorEmission,
                 RimTextureRef = rimTex,
                 RimBrightness = rimBrightness,

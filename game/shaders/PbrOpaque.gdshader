@@ -28,6 +28,8 @@ uniform float rim_energy = 0.0;
 uniform float base_roughness = 0.78;
 uniform float base_metallic = 0.0;
 uniform float base_specular = 0.35;
+uniform vec3 specular_color_tint = vec3(1.0);
+uniform float specular_tint_strength = 0.0;
 uniform float emissive_override_multiplier = 1.0;
 uniform vec3 emissive_override_tint = vec3(1.0);
 uniform vec3 dynamic_light_emissive = vec3(0.0);
@@ -89,6 +91,9 @@ void fragment() {
 
     float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, anim_uv), spec_mask_ch) : 1.0;
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, anim_uv), gloss_mask_ch) : 1.0;
+    if (specular_tint_strength > 0.001) {
+        ALBEDO *= mix(vec3(1.0), specular_color_tint, clamp(spec_m * specular_tint_strength, 0.0, 0.45));
+    }
     ROUGHNESS = clamp(mix(0.95, base_roughness, spec_m * gloss_m), 0.18, 0.98);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.90);
     SPECULAR = clamp(base_specular * spec_m, 0.02, 0.65);

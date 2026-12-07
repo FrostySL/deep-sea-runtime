@@ -121,8 +121,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public byte OnLightType;
         public float OnBrightness;
         public float Seed;
+        public Color[]? PaletteSamples;
+        public float Elapsed;
 
-        public RuntimeLightState(LevelLight data, bool isSpot, bool isTriggerLight, float baseEnergy, Color lightColor, float seed)
+        public RuntimeLightState(LevelLight data, bool isSpot, bool isTriggerLight, float baseEnergy, Color lightColor, float seed, Color[]? paletteSamples = null)
         {
             Data = data;
             IsSpot = isSpot;
@@ -136,6 +138,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             OnLightType = data.LightType != 0 ? data.LightType : (byte)1;
             OnBrightness = data.Brightness > 0.01f ? data.Brightness : 1f;
             Seed = seed;
+            PaletteSamples = paletteSamples;
         }
     }
 
@@ -501,7 +504,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             float seed = 0f;
 
-            var st = new RuntimeLightState(l, isSpot, isTriggerLight, baseEnergy, color, seed);
+            var st = new RuntimeLightState(l, isSpot, isTriggerLight, baseEnergy, color, seed,
+                TryExtractLightPalette(l.PaletteTextureRef));
             if (_actorNodes.TryGetValue(l.ActorExportRef, out var nodes))
             {
                 foreach (var n in nodes)
@@ -1154,7 +1158,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightEnergy = enabled ? baseEnergy : 0f,
                 SpotRange = range,
                 SpotAngle = GodotLevelBuilder.SpotAngle(binding.SpawnedLightConeDegrees),
-                SpotAttenuation = 1.05f,
+                SpotAttenuation = GodotLevelBuilder.SpotAttenuation(range),
                 Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
                 Visible = enabled
             }
@@ -1164,7 +1168,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightColor = lightColor,
                 LightEnergy = enabled ? baseEnergy : 0f,
                 OmniRange = range,
-                OmniAttenuation = 1.15f,
+                OmniAttenuation = GodotLevelBuilder.OmniAttenuation(range),
                 Visible = enabled
             };
 
@@ -1181,13 +1185,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             unrealColor, brightness, range, binding.SpawnedLightConeDegrees, CastShadows: false)
         {
             LightType = binding.SpawnedLightType,
-            LightPeriod = 32,
-            LightPhase = 0
+            LightPeriod = binding.SpawnedLightPeriod,
+            LightPhase = 0,
+            PaletteTextureRef = binding.SpawnedLightPaletteRef
         };
         var lightState = new RuntimeLightState(
             levelLight, isSpot, isTriggerLight: false, baseEnergy, lightColor,
-            (float)(lightNode.GetInstanceId() % 997) * 0.13f);
+            (float)(lightNode.GetInstanceId() % 997) * 0.13f,
+            TryExtractLightPalette(binding.SpawnedLightPaletteRef));
         lightState.Nodes.Add(lightNode);
+        ApplyAnimatedLightFrame(lightRef, lightState, 0f);
         _lightStatesByRef[lightRef] = lightState;
 
         RegisterDynamicLightKey(label, lightRef);
@@ -1198,6 +1205,99 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             RegisterDynamicLightKey(binding.EffectClassName[(dot + 1)..], lightRef);
 
         AliveSpawnCount++;
+    }
+
+    private Color[]? TryExtractLightPalette(int textureRef)
+    {
+        if (textureRef <= 0 || !_level.Textures.TryGetValue(textureRef, out var tex) || tex.Width <= 0 || tex.Data.Length < 4)
+            return null;
+        if (tex.Format != PackagePixelFormat.Rgba8)
+            return null;
+
+        int count = Math.Min(tex.Width, tex.Data.Length / 4);
+        if (count <= 0) return null;
+
+        // UE2.5 inline RGBA8 textures are stored in BGRA byte order (B, G, R, A).
+        var samples = new Color[count];
+        for (int i = 0; i < count; i++)
+        {
+            int off = i * 4;
+            byte r = tex.Data[off + 2];
+            byte g = tex.Data[off + 1];
+            byte b = tex.Data[off];
+            samples[i] = new Color(r / 255f, g / 255f, b / 255f, 1f);
+        }
+        return samples;
+    }
+
+    private void ApplyAnimatedLightFrame(int lightRef, RuntimeLightState st, float dt)
+    {
+        if (st.LightType is not (2 or 3 or 4 or 7 or 8 or 9))
+            return;
+
+        st.Elapsed += dt;
+        float mult = 1f;
+        Color effectiveColor = st.LightColor;
+
+        switch (st.LightType)
+        {
+            case 2: // LT_Pulse
+            case 7: // LT_SubtlePulse
+            {
+                float freq = st.Period > 0 ? 64f / st.Period : 2.2f;
+                float phase = st.Phase * (MathF.Tau / 256f);
+                float depth = st.LightType == 7 ? 0.20f : 0.45f;
+                mult = (1f - depth) + depth * MathF.Sin(_bobTime * freq + phase);
+                break;
+            }
+            case 3: // LT_Blink
+            case 4: // LT_Flicker
+            {
+                float wave = 0.5f + 0.5f * MathF.Sin(_bobTime * (14f + st.Period * 0.12f) + st.Seed) *
+                             MathF.Cos(_bobTime * 27.3f + st.Seed * 1.7f);
+                mult = wave > 0.28f ? 1.0f : 0.12f;
+                break;
+            }
+            case 8: // LT_TextureOnce
+            case 9: // LT_TextureLoop
+            {
+                if (st.PaletteSamples is { Length: > 0 } palette)
+                {
+                    float cycleSec = MathF.Max(0.25f, (st.Period > 0 ? st.Period : 32) * 0.04f);
+                    float phaseNorm = st.Phase / 256f;
+                    float u = st.LightType == 8
+                        ? Math.Clamp(st.Elapsed / cycleSec + phaseNorm, 0f, 1f)
+                        : ((st.Elapsed / cycleSec + phaseNorm) % 1f + 1f) % 1f;
+                    int idx = Math.Clamp((int)(u * (palette.Length - 1)), 0, palette.Length - 1);
+                    var sample = palette[idx];
+                    float peak = MathF.Max(sample.R, MathF.Max(sample.G, sample.B));
+                    if (peak > 0.001f)
+                    {
+                        effectiveColor = new Color(sample.R / peak, sample.G / peak, sample.B / peak);
+                        mult = peak;
+                    }
+                    else
+                    {
+                        mult = 0f;
+                    }
+                }
+                else
+                {
+                    float freq = st.Period > 0 ? 64f / st.Period : 2.2f;
+                    float phase = st.Phase * (MathF.Tau / 256f);
+                    mult = 0.55f + 0.45f * MathF.Sin(_bobTime * freq + phase);
+                }
+                break;
+            }
+        }
+
+        foreach (var lt in st.Nodes)
+        {
+            if (!GodotObject.IsInstanceValid(lt)) continue;
+            lt.LightColor = effectiveColor;
+            lt.LightEnergy = st.BaseEnergy * mult;
+        }
+        _builtLevel?.SetBoundMaterialLightState(lightRef, enabled: mult > 0.001f, st.Brightness * mult, effectiveColor);
     }
 
     private void RegisterDynamicLightKey(string? key, int lightRef)
@@ -2002,7 +2102,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightColor = lightColor,
                 LightEnergy = enabled ? baseEnergy : 0f,
                 OmniRange = range,
-                OmniAttenuation = 1.15f,
+                OmniAttenuation = GodotLevelBuilder.OmniAttenuation(range),
                 Visible = enabled
             };
 
@@ -2048,12 +2148,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             LightType = spec.LightType,
             LightPeriod = spec.LightPeriod,
-            LightPhase = 0
+            LightPhase = 0,
+            PaletteTextureRef = spec.PaletteTextureRef
         };
         var state = new RuntimeLightState(
             levelLight, isSpot, isTriggerLight: false, baseEnergy, lightColor,
-            (float)(lightNode.GetInstanceId() % 997) * 0.13f);
+            (float)(lightNode.GetInstanceId() % 997) * 0.13f,
+            TryExtractLightPalette(spec.PaletteTextureRef));
         state.Nodes.Add(lightNode);
+        ApplyAnimatedLightFrame(lightRef, state, 0f);
         _lightStatesByRef[lightRef] = state;
         _effectLights[effect.InstanceId] = (lightNode, lightRef);
         RegisterDynamicLightKey(label, lightRef);
@@ -2821,7 +2924,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         UpdateProjector35mmVisuals();
         AtmosphereDirector.Update(dt, ToCore(camPos));
         LatestCameraFeedback = EffectsDirector.Update(dt, _isWaitingForAction);
-        EffectsRenderer.Update(dt, camPos);
 
         // The log clock starts with the selected stream, or with its metadata in a silent run.
         if (_activeRadioLogRemaining > 0f)
@@ -2841,30 +2943,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             new System.Numerics.Vector3(camPos.X, camPos.Y, camPos.Z),
             new System.Numerics.Vector3(camForward.X, camForward.Y, camForward.Z));
 
-        // Update animated flicker/pulse lights controlled by authored defaults or ActionSetLightProperties.
+        // Update animated flicker/pulse/palette lights controlled by authored defaults or ActionSetLightProperties.
         foreach (var (lightRef, st) in _lightStatesByRef)
-        {
-            if (st.LightType is not (4 or 9)) continue;
-            float mult;
-            if (st.LightType == 4) // LT_Flicker
-            {
-                float wave = 0.5f + 0.5f * MathF.Sin(_bobTime * (14f + st.Period * 0.12f) + st.Seed) *
-                             MathF.Cos(_bobTime * 27.3f + st.Seed * 1.7f);
-                mult = wave > 0.28f ? 1.0f : 0.12f;
-            }
-            else // LT_Pulse (9)
-            {
-                float freq = st.Period > 0 ? 64f / st.Period : 2.2f;
-                float phase = st.Phase * (MathF.Tau / 256f);
-                mult = 0.55f + 0.45f * MathF.Sin(_bobTime * freq + phase);
-            }
-            foreach (var lt in st.Nodes)
-            {
-                if (GodotObject.IsInstanceValid(lt))
-                    lt.LightEnergy = st.BaseEnergy * mult;
-            }
-            _builtLevel?.SetBoundMaterialLightState(lightRef, enabled: true, st.Brightness * mult, st.LightColor);
-        }
+            ApplyAnimatedLightFrame(lightRef, st, dt);
 
         foreach (var (lt, st) in _animatedLights)
         {
@@ -2962,6 +3043,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 playingNative.Advance(dt);
             }
         }
+
+        // Update particle/visual effects after setpiece root motion & bone sockets advance
+        // so socket-followed world emitters track moving vehicles with zero frame lag.
+        EffectsRenderer.Update(dt, camPos);
 
         var movedMovers = MoverController.Advance(dt);
         foreach (var ms in movedMovers)

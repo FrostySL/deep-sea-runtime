@@ -29,7 +29,11 @@ public sealed record VisualEffectLightBinding(
     float ConeDegrees,
     byte LightPeriod,
     float LifeSpanSeconds,
-    string? SpawnedLabel);
+    string? SpawnedLabel)
+{
+    public PackageObjectReference? PaletteTextureReference { get; init; }
+    public int PaletteTextureRef { get; init; }
+}
 
 public sealed record VisualEffectMeshBinding(
     PackageObjectReference StaticMeshReference,
@@ -77,6 +81,9 @@ public sealed record AliveVisualSpawnBinding(string SourceClassName, string Spec
     public byte SpawnedLightType { get; init; }
     public byte SpawnedLightEffect { get; init; }
     public float SpawnedLightConeDegrees { get; init; }
+    public byte SpawnedLightPeriod { get; init; } = 32;
+    public PackageObjectReference? SpawnedLightPaletteReference { get; init; }
+    public int SpawnedLightPaletteRef { get; init; }
     public IReadOnlyList<PackageObjectReference>? DefaultSkinReferences { get; init; }
     public IReadOnlyList<int>? DefaultSkinMaterialRefs { get; init; }
 }
@@ -155,6 +162,8 @@ public static partial class EffectsCatalogReader
         byte SpawnedLightType,
         byte SpawnedLightEffect,
         float SpawnedLightConeDegrees,
+        byte SpawnedLightPeriod,
+        PackageObjectReference? SpawnedLightPaletteReference,
         IReadOnlyList<PackageObjectReference>? DefaultSkinReferences);
 
     public static EffectsCatalog Read(UnrealPackage package) => Read(package, new ClassDefaultsReader());
@@ -337,7 +346,8 @@ public static partial class EffectsCatalogReader
             !defaults.IsDerivedFrom(resolved.Package, resolved.Index, "Light"))
             return null;
 
-        var props = defaults.ResolveClass(resolved.Package, resolved.Index).Properties;
+        var cls = defaults.ResolveClass(resolved.Package, resolved.Index);
+        var props = cls.Properties;
         var color = props.GetColor("LightColor") ?? new UnrealColor(255, 255, 255, 255);
         float rawBright = props.GetFloat("LightBrightness", 0.35f);
         float brightness = float.IsFinite(rawBright) && rawBright >= 0f ? rawBright : 0.35f;
@@ -352,7 +362,13 @@ public static partial class EffectsCatalogReader
         float rawLife = props.GetFloat("LifeSpan", 0f);
         float lifeSpan = float.IsFinite(rawLife) && rawLife > 0f ? rawLife : 0f;
         string? label = BsmLevelLoader.ResolveClassLabel(defaults, resolved);
-        return new(color, brightness, radius, lightType, lightEffect, coneDeg, period, lifeSpan, label);
+        PackageObjectReference? paletteRef = ResolveLightPaletteTexture(package, defaults, cls.Skins);
+        int localPaletteRef = paletteRef is { Index: > 0 } pr && pr.Package == package ? pr.Index : 0;
+        return new(color, brightness, radius, lightType, lightEffect, coneDeg, period, lifeSpan, label)
+        {
+            PaletteTextureReference = paletteRef,
+            PaletteTextureRef = localPaletteRef
+        };
     }
 
     private static VisualEffectMeshBinding? ReadVisualEffectMesh(
@@ -533,6 +549,8 @@ public static partial class EffectsCatalogReader
                     byte lightType = 0;
                     byte lightEffect = 0;
                     float lightCone = 0f;
+                    byte lightPeriod = 32;
+                    PackageObjectReference? lightPalette = null;
                     if (isLight)
                     {
                         lightColor = classDefaults.Properties.GetColor("LightColor") ?? new UnrealColor(255, 255, 255, 255);
@@ -545,6 +563,8 @@ public static partial class EffectsCatalogReader
                         lightType = (byte)Math.Clamp(classDefaults.Properties.GetInt("LightType", 1), 0, 255);
                         lightEffect = (byte)Math.Clamp(classDefaults.Properties.GetInt("LightEffect", 0), 0, 255);
                         lightCone = BsmLevelLoader.ComputeSpotConeHalfAngleDegrees(classDefaults.Properties.GetInt("LightCone", 128));
+                        lightPeriod = (byte)Math.Clamp(classDefaults.Properties.GetInt("LightPeriod", 32), 0, 255);
+                        lightPalette = ResolveLightPaletteTexture(package, defaults, classDefaults.Skins);
                     }
 
                     PackageObjectReference[]? skinRefs = classDefaults.Skins.Count > 0
@@ -564,6 +584,8 @@ public static partial class EffectsCatalogReader
                         lightType,
                         lightEffect,
                         lightCone,
+                        lightPeriod,
+                        lightPalette,
                         skinRefs);
                 }
                 effectClasses[effect.Reference] = metadata;
@@ -571,6 +593,7 @@ public static partial class EffectsCatalogReader
             int[]? localSkinRefs = metadata.DefaultSkinReferences is { Count: > 0 } sr
                 ? sr.Select(r => r.Package == package && r.Index > 0 ? r.Index : 0).ToArray()
                 : null;
+            int localPaletteRef = metadata.SpawnedLightPaletteReference is { Index: > 0 } lp && lp.Package == package ? lp.Index : 0;
             bindings.Add(new AliveVisualSpawnBinding(source, specification.Name, effect.Name, effect.Reference,
                 metadata.Label, specification.AttachmentBone, specification.AttachToSource,
                 specification.LocationOffsetMeters, specification.RotationOffset, metadata.SkeletalMesh?.Index ?? 0,
@@ -587,10 +610,27 @@ public static partial class EffectsCatalogReader
                 SpawnedLightType = metadata.SpawnedLightType,
                 SpawnedLightEffect = metadata.SpawnedLightEffect,
                 SpawnedLightConeDegrees = metadata.SpawnedLightConeDegrees,
+                SpawnedLightPeriod = metadata.SpawnedLightPeriod,
+                SpawnedLightPaletteReference = metadata.SpawnedLightPaletteReference,
+                SpawnedLightPaletteRef = localPaletteRef,
                 DefaultSkinReferences = metadata.DefaultSkinReferences,
                 DefaultSkinMaterialRefs = localSkinRefs
             });
         }
+    }
+
+    private static PackageObjectReference? ResolveLightPaletteTexture(
+        UnrealPackage mapPackage, ClassDefaultsReader defaults, IReadOnlyList<PackageObjectReference> skins)
+    {
+        if (skins.Count == 0 || skins[0].Index == 0)
+            return null;
+        if (defaults.ResolveExport(skins[0], mapPackage) is not { Index: > 0 } resolved)
+            return null;
+        if (resolved.Package.GetExport(resolved.Index) is not { } exp)
+            return null;
+        return resolved.Package.GetClassName(exp).Equals("Texture", StringComparison.OrdinalIgnoreCase)
+            ? resolved
+            : null;
     }
 
     public static VisualEffectKind ClassifyVisualEffect(string? name)

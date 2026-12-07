@@ -667,7 +667,7 @@ public static class GodotLevelBuilder
                     LightColor = color,
                     LightEnergy = energy,
                     OmniRange = range,
-                    OmniAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f ? 1.0f : 1.05f,
+                    OmniAttenuation = OmniAttenuation(l.RangeMeters, l.IsHeroBeacon),
                     OmniShadowMode = OmniLight3D.ShadowMode.DualParaboloid,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
@@ -1125,7 +1125,7 @@ public static class GodotLevelBuilder
     }
 
     internal static float OmniEnergy(float brightness) =>
-        brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.95f, 0f, 6.2f);
+        brightness <= 0.001f ? 0f : Math.Clamp(MathF.Pow(brightness, 0.72f) * 2.05f, 0f, 6.2f);
     internal static float SpotEnergy(float brightness) =>
         brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.85f, 0f, 8.0f) * 1.25f;
     internal static float SpotAngle(float degrees) => Math.Clamp(degrees, 8f, 82f);
@@ -1133,8 +1133,16 @@ public static class GodotLevelBuilder
     {
         if (isHeroBeacon && rangeMeters >= 40f) return 0.85f;
         if (rangeMeters >= 20f) return 0.40f;
-        if (rangeMeters >= 12f || hasProjector) return 0.72f;
-        return 1.12f;
+        if (rangeMeters >= 8f || hasProjector) return 0.68f;
+        return 0.90f;
+    }
+
+    internal static float OmniAttenuation(float rangeMeters, bool isHeroBeacon = false)
+    {
+        if (isHeroBeacon && rangeMeters >= 40f) return 0.95f;
+        if (rangeMeters < 5.5f) return 0.72f;
+        if (rangeMeters >= 7f) return 0.85f;
+        return 0.88f;
     }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);

@@ -92,6 +92,7 @@ public sealed record LevelLight(
     public byte LightPeriod { get; init; } = 32;
     public byte LightPhase { get; init; }
     public int ProjectionTextureRef { get; init; }
+    public int PaletteTextureRef { get; init; }
     public string? AttachTag { get; init; }
     public Vector3? RotationRateDegreesPerSec { get; init; }
     public bool IsHeroBeacon { get; init; }
@@ -885,21 +886,33 @@ public static class BsmLevelLoader
                 continue;
             }
 
-            if (cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
+            if (defaults.IsDerivedFrom(pkg, exp.ClassIndex, "Light") ||
+                cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
                 cls.EndsWith("Light", StringComparison.OrdinalIgnoreCase))
             {
                 var light = TryBuildLight(exp, sceneProps);
-                if (light is not null && actorInfo?.EffectiveProperties is { } metadata &&
-                    metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
-                    defaults.ResolveExport(new(owner, metadata.Properties.GetObjectRef("ShadowProjectionMask")), pkg) is { } mask)
+                if (light is not null && actorInfo?.EffectiveProperties is { } metadata)
                 {
-                    int textureId = LevelRef(mask);
-                    textureOwners.TryAdd(textureId, mask);
-                    light = light with
+                    if (metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
+                        defaults.ResolveExport(new(owner, metadata.Properties.GetObjectRef("ShadowProjectionMask")), pkg) is { } mask)
                     {
-                        ProjectionTextureRef = textureId,
-                        Kind = light.Kind == LevelLightKind.Omni ? LevelLightKind.Spot : light.Kind
-                    };
+                        int textureId = LevelRef(mask);
+                        textureOwners.TryAdd(textureId, mask);
+                        light = light with
+                        {
+                            ProjectionTextureRef = textureId,
+                            Kind = light.Kind == LevelLightKind.Omni ? LevelLightKind.Spot : light.Kind
+                        };
+                    }
+                    if (metadata.Skins.Count > 0 && metadata.Skins[0].Index != 0 &&
+                        defaults.ResolveExport(metadata.Skins[0], pkg) is { Index: > 0 } palette &&
+                        palette.Package.GetExport(palette.Index) is { } paletteExp &&
+                        palette.Package.GetClassName(paletteExp).Equals("Texture", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int paletteId = LevelRef(palette);
+                        textureOwners.TryAdd(paletteId, palette);
+                        light = light with { PaletteTextureRef = paletteId };
+                    }
                 }
                 if (light is not null) lights.Add(light);
                 continue;
@@ -1134,10 +1147,17 @@ public static class BsmLevelLoader
             IReadOnlyList<int>? skinMaterialRefs = binding.DefaultSkinReferences is { Count: > 0 } skinRefs
                 ? skinRefs.Select(s => s.Index != 0 ? Math.Max(0, LoadMeshMaterial(s.Package, s.Index)) : 0).ToArray()
                 : binding.DefaultSkinMaterialRefs;
+            int paletteRef = binding.SpawnedLightPaletteRef;
+            if (binding.SpawnedLightPaletteReference is { Index: > 0 } paletteSource)
+            {
+                paletteRef = LevelRef(paletteSource);
+                textureOwners.TryAdd(paletteRef, paletteSource);
+            }
             return binding with
             {
                 SkeletalMeshRef = LoadSkeletalMesh(binding.SkeletalMeshReference),
                 StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference),
+                SpawnedLightPaletteRef = paletteRef,
                 DefaultSkinMaterialRefs = skinMaterialRefs
             };
         }
@@ -1257,9 +1277,32 @@ public static class BsmLevelLoader
         if (decodeTextures)
         {
             var projectorRefs = lights.Select(light => light.ProjectionTextureRef).Where(id => id > 0).ToArray();
+            var lightPaletteRefs = new HashSet<int>();
+            foreach (var l in lights)
+                if (l.PaletteTextureRef > 0) lightPaletteRefs.Add(l.PaletteTextureRef);
+            foreach (var spawn in aliveVisualSpawns.Concat(spawnedVisualSpawns))
+                if (spawn.SpawnedLightPaletteRef > 0) lightPaletteRefs.Add(spawn.SpawnedLightPaletteRef);
+            // Also decode 1D Skins[0] light-palette textures referenced by Light subclasses in this package
+            // (used by dynamically spawned LT_TextureLoop/LT_TextureOnce visual effect lights).
+            foreach (var exp in pkg.Exports)
+            {
+                if (exp.ClassIndex != 0 || !defaults.IsDerivedFrom(pkg, exp.Index, "Light"))
+                    continue;
+                var clsDefaults = defaults.ResolveClass(pkg, exp.Index);
+                if (clsDefaults.Skins.Count > 0 && clsDefaults.Skins[0].Index != 0 &&
+                    defaults.ResolveExport(clsDefaults.Skins[0], pkg) is { Index: > 0 } pal &&
+                    pal.Package.GetExport(pal.Index) is { } palExp &&
+                    pal.Package.GetClassName(palExp).Equals("Texture", StringComparison.OrdinalIgnoreCase))
+                {
+                    int palId = LevelRef(pal);
+                    textureOwners.TryAdd(palId, pal);
+                    lightPaletteRefs.Add(palId);
+                }
+            }
             var emitterTexRefs = placedEmitters.SelectMany(emitter => emitter.SubEmitters).Select(sub => sub.TextureRef)
                 .Concat(effectEmitters.Values.SelectMany(template => template.SubEmitters).Select(sub => sub.TextureRef));
-            var texRefs = projectorRefs.Concat(materials.Values.SelectMany(MaterialTextureRefs))
+            var texRefs = projectorRefs.Concat(lightPaletteRefs)
+                .Concat(materials.Values.SelectMany(MaterialTextureRefs))
                 .Concat(emitterTexRefs)
                 .Where(id => id > 0).ToHashSet();
 

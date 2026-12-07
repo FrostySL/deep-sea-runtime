@@ -386,27 +386,32 @@ public sealed class GodotMaterialFactory
         float glossNorm = Math.Clamp((float)Math.Log2(Math.Max(2f, m.Glossiness)) / 8.0f, 0f, 1f) * MathF.Sqrt(specFactor);
         float roughness = Math.Clamp(0.94f - glossNorm * 0.56f - specFactor * 0.10f, 0.24f, 0.96f);
 
-        bool looksCharacterOrSkin = m.ShaderKind == MaterialShaderKind.Facing ||
-                                    ContainsAny(m.FullName, "agg_", "aggressor", "toasty", "rosebud", "ladysmith",
-                                        "babyjane", "thug", "splicer", "gatherer", "cohen", "steinman", "atlas",
-                                        "ryan", "skin", "face", "hair", "hand", "human", "corpse", "body");
+        string leafName = ExtractLeafName(m.FullName);
         bool isMetalSurfaceType = m.SurfaceType is "ThickMetal" or "ThinMetal" or "ElectricalMetal" or "Metal";
         bool isStoneSurfaceType = m.SurfaceType is "Stone" or "Concrete";
-        bool looksExplicitNonMetal = ContainsAny(m.FullName, "travertine", "granite", "marble", "stone", "slate",
+        bool looksStatueOrDecorativeMetal = ContainsAny(leafName, "bust", "statue", "plaque", "medallion", "trophy");
+        bool looksCharacterOrSkin = !isMetalSurfaceType && !looksStatueOrDecorativeMetal &&
+                                    (m.ShaderKind == MaterialShaderKind.Facing ||
+                                     ContainsAny(leafName, "agg_", "aggressor", "toasty", "rosebud", "ladysmith",
+                                         "babyjane", "thug", "splicer", "gatherer", "cohen", "steinman", "atlas",
+                                         "ryan", "skin", "face", "hair", "hand", "human", "corpse", "body"));
+        bool looksExplicitNonMetal = ContainsAny(leafName, "travertine", "granite", "marble", "stone", "slate",
                                          "concrete", "plaster", "stucco", "brick", "carpet", "rug", "cloth",
-                                         "fabric", "wood", "paper", "cardboard", "wall_");
+                                         "fabric", "wood", "mahogany", "oak", "paper", "cardboard", "wall_",
+                                         "bench", "seat", "cushion", "interior");
         bool hasSpecDetail = m.SpecularBrightness >= 1.5f || m.SpecularTextureRef > 0 || m.SpecularMaskRef > 0;
-        bool looksMatteTextileOrStone = ContainsAny(m.FullName, "carpet", "rug", "cloth", "fabric", "velvet",
+        bool looksMatteTextileOrStone = ContainsAny(leafName, "carpet", "rug", "cloth", "fabric", "velvet",
                                             "curtain", "drape", "paper", "poster", "cardboard", "book", "wood",
-                                            "plaster", "stucco", "brick", "dirt", "rubble", "debris",
-                                            "leather", "luggage", "suitcase", "couch", "sofa", "chair", "bed",
+                                            "mahogany", "oak", "plaster", "stucco", "brick", "dirt", "rubble", "debris",
+                                            "leather", "luggage", "suitcase", "couch", "sofa", "chair", "bench", "bed",
                                             "towel", "pillow", "mattress", "canvas", "chalk", "wall_") ||
-                                        (ContainsAny(m.FullName, "concrete") && !hasSpecDetail);
-        bool looksWetOrPolishedStone = ContainsAny(m.FullName, "marble", "granite", "tile", "porcelain", "ceramic", "wet", "slate", "travertine") ||
+                                        (ContainsAny(leafName, "concrete") && !hasSpecDetail);
+        bool looksWetOrPolishedStone = ContainsAny(leafName, "marble", "granite", "tile", "porcelain", "ceramic", "wet", "slate", "travertine") ||
                                        (isStoneSurfaceType && hasSpecDetail);
         bool looksMetallic = !looksCharacterOrSkin && !looksMatteTextileOrStone &&
                              ((isMetalSurfaceType && !looksExplicitNonMetal) ||
-                              ContainsAny(m.FullName, "metal", "brass", "gold", "chrome", "steel", "pipe",
+                              looksStatueOrDecorativeMetal ||
+                              ContainsAny(leafName, "metal", "brass", "gold", "chrome", "steel", "pipe",
                                   "iron", "copper", "bronze", "bathysphere", "bouncer", "drill", "wrench",
                                   "pistol", "gunmetal", "shutter", "elevator", "grate", "grille", "railing", "gear"));
 
@@ -438,12 +443,14 @@ public sealed class GodotMaterialFactory
         }
         else if (looksMetallic)
         {
-            bool warmBrassOrBronze = ContainsAny(m.FullName, "brass", "bronze", "gold", "chrome", "statue", "lamp", "plaque", "medallion")
-                                     || m.SurfaceType == "ThickMetal";
-            float metalBase = warmBrassOrBronze ? 0.76f : 0.64f;
-            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.62f, 0.22f, 0.48f));
+            // Keep weathered UE2-to-PBR metals moderate in metallic response when no baked
+            // environment reflection probes exist so dark interiors and shafts retain diffuse detail.
+            bool decorativeMetal = looksStatueOrDecorativeMetal ||
+                                   ContainsAny(leafName, "brass", "bronze", "gold", "chrome", "lamp");
+            float metalBase = decorativeMetal ? 0.42f : 0.28f;
+            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.68f, 0.24f, 0.52f));
             mat.SetShaderParameter("base_metallic", metalBase);
-            mat.SetShaderParameter("base_specular", Math.Clamp(0.46f + specFactor * 0.16f, 0.44f, 0.62f));
+            mat.SetShaderParameter("base_specular", Math.Clamp(0.42f + specFactor * 0.18f, 0.40f, 0.60f));
         }
         else if (looksWetOrPolishedStone)
         {
@@ -487,7 +494,10 @@ public sealed class GodotMaterialFactory
                 mat.SetShaderParameter("emissive_tex", emTex);
                 mat.SetShaderParameter("emissive_color", new Color(m.EmissiveColor.Rf, m.EmissiveColor.Gf, m.EmissiveColor.Bf, 1f));
                 mat.SetShaderParameter("emissive_energy", maskedColorEmission
-                    ? m.EmissiveBrightness : Math.Clamp(m.EmissiveBrightness * 0.45f, 0.22f, 3.0f));
+                    ? m.EmissiveBrightness
+                    : emMask is not null
+                        ? Math.Clamp(m.EmissiveBrightness * 0.95f, 0.35f, 4.0f)
+                        : Math.Clamp(m.EmissiveBrightness * 0.45f, 0.22f, 3.0f));
                 if (maskedColorEmission) mat.SetMeta(FacingColorEmissionMeta, true);
                 if (emMask is not null)
                 {
@@ -520,7 +530,19 @@ public sealed class GodotMaterialFactory
         }
 
         if (shader == _pbrOpaque || shader == _pbrOpaque2S)
+        {
+            // UE2 tinted SpecularColor (e.g. warm golden specular on wet stone/metal surfaces)
+            // warms reflective specular-masked areas without altering matte or neutral white materials.
+            var sc = m.SpecularColor;
+            float specTintSpread = MathF.Max(MathF.Abs(sc.Rf - sc.Gf), MathF.Max(MathF.Abs(sc.Gf - sc.Bf), MathF.Abs(sc.Rf - sc.Bf)));
+            if (specTintSpread > 0.08f && m.SpecularBrightness >= 1.0f && (sc.R > 0 || sc.G > 0 || sc.B > 0))
+            {
+                float peak = MathF.Max(0.001f, MathF.Max(sc.Rf, MathF.Max(sc.Gf, sc.Bf)));
+                mat.SetShaderParameter("specular_color_tint", new Vector3(sc.Rf / peak, sc.Gf / peak, sc.Bf / peak));
+                mat.SetShaderParameter("specular_tint_strength", Math.Clamp(0.18f + specFactor * 0.18f, 0.18f, 0.36f));
+            }
             ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false);
+        }
 
         return mat;
     }
