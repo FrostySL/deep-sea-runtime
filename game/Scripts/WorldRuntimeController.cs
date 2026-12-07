@@ -76,6 +76,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly List<PickupState> _interactables;
     private readonly MoverRuntimeHost _movers;
     private readonly DestructiblePropRuntime _destructibles;
+    private readonly AudioDiaryPlayback _diaries;
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -244,6 +245,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _triggerVolumes = new TriggerVolumeRuntime(level.TriggerZones, ScriptRuntime);
         _radioLogs = new RadioLogPlayback(StoryDirector, EffectsDirector, CutsceneDirector, Localization, ScriptRuntime);
         StoryDirector.RadioLogStarted += _radioLogs.Start;
+        _diaries = new AudioDiaryPlayback(_audio, Localization, CutsceneDirector, ScriptRuntime);
         _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
@@ -1539,13 +1541,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     pickup.Data.ItemClassName, pickup.Data.ClassName, pickup.Data.StackSize, itemRef);
                 if (pickup.Data.Kind == InteractableKind.AudioDiary)
                 {
-                    msg = _audio.PlayNextAudioDiary();
-                    string? itemLeaf = pickup.Data.ItemClassName is { } ic ? ic[(ic.LastIndexOf('.') + 1)..] : null;
-                    string? diaryText = (itemLeaf is not null ? Localization.TryGetDiaryText(itemLeaf) : null)
-                        ?? Localization.TryGetDiaryText(pickup.Data.Label);
-                    if (diaryText is not null)
-                        CutsceneDirector.HandleWorldAction(new WorldActionRequest(ScriptRuntime.TimeSeconds, 0, 0, "ActionAISpeech",
-                            new Dictionary<string, object?> { ["Subtitle"] = diaryText, ["Duration"] = 8f }, Array.Empty<int>()));
+                    msg = _diaries.Play(pickup.Data);
                 }
                 else
                 {
