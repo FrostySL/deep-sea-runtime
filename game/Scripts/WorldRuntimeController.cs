@@ -1277,6 +1277,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var frameMat = new StandardMaterial3D { AlbedoColor = new Color(0.24f, 0.22f, 0.19f), Metallic = 0.65f, Roughness = 0.42f };
         var panelMat = new StandardMaterial3D { AlbedoColor = new Color(0.18f, 0.26f, 0.25f), Metallic = 0.58f, Roughness = 0.36f };
 
+        var builder = new DoorSceneBuilder(_level, _rigLoader, _matFactory, _sharedStaticMeshes, _sharedSkeletalMeshes);
         foreach (var d in _level.Doors)
         {
             var root = new Node3D { Name = $"Door_{d.Label}" };
@@ -1296,14 +1297,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             var panel = new Node3D { Name = "DoorPanel" };
             bool isLoadRoomDoor = d.ClassName.Equals("LoadRoomDoor", StringComparison.OrdinalIgnoreCase);
 
-            string? doorMeshHint = null;
-            if (d.SkeletalMeshRef > 0 && _level.SkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var skMeta))
-                doorMeshHint = skMeta.Name;
-            else if (d.StaticMeshRef > 0 && _level.StaticMeshes.TryGetValue(d.StaticMeshRef, out var stMeta))
-                doorMeshHint = stMeta.Name;
-            else
-                doorMeshHint = d.ClassName;
-
             ArrayMesh? authenticMesh = null;
             if (d.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var skm))
                 authenticMesh = skm;
@@ -1315,200 +1308,25 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             Vector3 slideOffset;
             AnimationPlayer? doorAnimPlayer = null;
             NativeRigPlayer? nativeDoorRig = null;
-            GltfRigLoader.RigInstance? doorRig = null;
-            AnimationClip? openClip = null;
-            AnimationClip? closeClip = null;
             string? openClipName = null;
             string? closeClipName = null;
             var splitLeaves = new List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)>();
 
-            SkeletalMeshData? doorLevelMesh = d.SkeletalMeshRef > 0 ? _level.SkeletalMeshes.GetValueOrDefault(d.SkeletalMeshRef) : null;
-            var createdNativeDoor = d.MeshReference is { } doorMeshSource
-                ? NativeRigPlayer.TryCreate(doorMeshSource, _level, _matFactory, doorLevelMesh, d.MaterialOverrideRefs,
-                    allowMeshless: !isLoadRoomDoor && d.Attachments.Count > 0, castShadows: true, resolveRagdollPair: true,
-                    name: $"NativeDoor_{d.Label}")
-                : null;
-            if (createdNativeDoor is null && !isLoadRoomDoor)
-            {
-                openClip = _rigLoader.Catalog.TryResolveDoorClip(d.OpenAnimationName, doorMeshHint);
-                closeClip = _rigLoader.Catalog.TryResolveDoorClip(d.CloseAnimationName, doorMeshHint);
-                string? fallbackGlbPath = openClip is null ? FindDoorGlbPath(doorMeshHint, d.ClassName) : null;
-                if (openClip is not null)
-                    doorRig = _rigLoader.InstantiateForClip(openClip, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-                else if (fallbackGlbPath is not null)
-                    doorRig = _rigLoader.InstantiateGlb(fallbackGlbPath, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-            }
-
-            if (createdNativeDoor is { } createdDoor)
+            var rig = builder.TryBuildRig(d, panel, isLoadRoomDoor);
+            if (rig is not null)
             {
                 AuthenticMeshDoorCount++;
-                nativeDoorRig = createdDoor;
-
-                int attachedCount = 0;
-                Aabb combinedLeafAabb = new();
-                bool hasLeafAabb = false;
-                var mountedLeafNodes = new List<(string Socket, Node3D Holder)>();
-
-                // Load-room attachments are collision proxies for the skinned door and lever.
-                foreach (var att in isLoadRoomDoor ? Array.Empty<ActorAttachment>() : d.Attachments)
-                {
-                    ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                        ? sm
-                        : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var sk) ? sk : null);
-                    if (attMesh is null) continue;
-
-                    var holder = createdDoor.AttachMeshToSocket(
-                        att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"DoorLeaf_{att.SocketName}");
-                    if (holder is not null)
-                    {
-                        attachedCount++;
-                        DoorAttachmentCount++;
-                        mountedLeafNodes.Add((att.SocketName, holder));
-                        var la = attMesh.GetAabb();
-                        combinedLeafAabb = hasLeafAabb ? combinedLeafAabb.Merge(la) : la;
-                        hasLeafAabb = true;
-                    }
-                }
-
-                // Hide skeleton-only dummy bars (e.g. Med_DoorAnim 2cm rod) when real door leaves are mounted
-                if (attachedCount > 0 && createdDoor.Mesh?.Mesh is { } doorRigMesh)
-                {
-                    var sz = doorRigMesh.GetAabb().Size;
-                    int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                    if (tinyAxes >= 2) createdDoor.Mesh.Visible = false;
-                }
-
-                panel.AddChild(createdDoor.Root);
-
-                var (nativeOpen, nativeClose) = NativeAnimationResolver.ResolveDoorClips(
-                    createdDoor.Rig.Clips, d.OpenAnimationName, d.CloseAnimationName);
-                if (nativeOpen is not null)
-                {
+                DoorAttachmentCount += rig.AttachmentCount;
+                if (rig.OpenClipName is not null)
                     AnimatedDoorCount++;
-                    openClipName = nativeOpen.Name;
-                    closeClipName = nativeClose?.Name;
-                    createdDoor.Park(openClipName, 0.0, allowPartial: false);
-                }
-                else if (mountedLeafNodes.Count >= 2)
-                {
-                    foreach (var (socket, holder) in mountedLeafNodes)
-                    {
-                        float sign = socket.Contains("Right", StringComparison.OrdinalIgnoreCase) ? -1f : 1f;
-                        splitLeaves.Add((holder, holder.Position, new Vector3(0f, 0f, sign * 0.95f)));
-                    }
-                }
-
-                float bxW = d.BoundsSizeMeters is { } b ? Math.Clamp(b.X, 0.24f, 6.5f) : 0.28f;
-                float bxH = d.BoundsSizeMeters is { } b2 ? Math.Clamp(b2.Y, 1.8f, 5.0f) : d.HeightMeters;
-                float bxZ = d.BoundsSizeMeters is { } b3 ? Math.Clamp(b3.Z, 0.24f, 6.5f) : d.WidthMeters;
-                if (hasLeafAabb)
-                {
-                    bxH = MathF.Max(bxH, Math.Clamp(combinedLeafAabb.Size.Y, 1.8f, 5.0f));
-                    bxZ = MathF.Max(bxZ, Math.Clamp(combinedLeafAabb.Size.Z * (mountedLeafNodes.Count >= 2 ? 1.85f : 1f), 1.4f, 6.0f));
-                }
-                boxSize = new Vector3(bxW, bxH, bxZ);
-                boxCenter = new Vector3(0f, (createdDoor.MinY + createdDoor.MaxY) * 0.5f, 0f);
-                if (MathF.Abs(boxCenter.Y) < 0.05f && hasLeafAabb)
-                    boxCenter = new Vector3(0f, combinedLeafAabb.GetCenter().Y, 0f);
-
-                bool verticalGate = d.ClassName.Contains("Bulkhead", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Elevator", StringComparison.OrdinalIgnoreCase);
-                slideOffset = verticalGate
-                    ? new Vector3(0f, Math.Clamp(boxSize.Y * 0.92f, 2.0f, 3.8f), 0f)
-                    : new Vector3(0f, 0f, Math.Clamp(MathF.Max(boxSize.X, boxSize.Z) * 0.90f, 1.4f, 4.0f));
-            }
-            else if (doorRig is not null)
-            {
-                AuthenticMeshDoorCount++;
-                var preExistingMeshes = new List<MeshInstance3D>();
-                CollectMeshes(doorRig.Root, preExistingMeshes);
-
-                int attachedCount = 0;
-                Aabb combinedLeafAabb = new();
-                bool hasLeafAabb = false;
-                var mountedLeafNodes = new List<(string Socket, Node3D Holder)>();
-
-                foreach (var att in d.Attachments)
-                {
-                    ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                        ? sm
-                        : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var sk) ? sk : null);
-                    if (attMesh is null) continue;
-
-                    var holder = GltfRigLoader.AttachMeshToSocket(
-                        doorRig, att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"DoorLeaf_{att.SocketName}");
-                    if (holder is not null)
-                    {
-                        attachedCount++;
-                        DoorAttachmentCount++;
-                        mountedLeafNodes.Add((att.SocketName, holder));
-                        var la = attMesh.GetAabb();
-                        combinedLeafAabb = hasLeafAabb ? combinedLeafAabb.Merge(la) : la;
-                        hasLeafAabb = true;
-                    }
-                }
-
-                // Hide skeleton-only dummy bars (e.g. Med_DoorAnim 2cm rod) when real door leaves are mounted
-                if (attachedCount > 0)
-                {
-                    foreach (var mi in preExistingMeshes)
-                    {
-                        if (mi.Mesh is null) continue;
-                        var sz = mi.Mesh.GetAabb().Size * doorRig.AppliedScale;
-                        int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                        if (tinyAxes >= 2) mi.Visible = false;
-                    }
-                }
-
-                panel.AddChild(doorRig.Root);
-
-                if (doorRig.Player is not null && openClip is not null &&
-                    GltfRigLoader.ResolveAnimName(doorRig.Player, openClip.Name) is { } resolvedOpen)
-                {
-                    AnimatedDoorCount++;
-                    doorAnimPlayer = doorRig.Player;
-                    openClipName = resolvedOpen;
-                    if (closeClip is not null && GltfRigLoader.ResolveAnimName(doorRig.Player, closeClip.Name) is { } resolvedClose)
-                        closeClipName = resolvedClose;
-
-                    // Park the door cleanly in frame 0 (closed) of its authentic open animation
-                    var anim = doorAnimPlayer.GetAnimation(resolvedOpen);
-                    if (anim is not null) anim.LoopMode = Animation.LoopModeEnum.None;
-                    doorAnimPlayer.Play(resolvedOpen, customBlend: 0f);
-                    doorAnimPlayer.Seek(0.0, update: true);
-                    doorAnimPlayer.Pause();
-                }
-                else if (mountedLeafNodes.Count >= 2)
-                {
-                    // Multi-leaf socket-only door (e.g. SlidingStoreDoors): slide left & right leaves apart smoothly!
-                    float invScale = doorRig.AppliedScale > 1e-4f ? 1f / doorRig.AppliedScale : 1f;
-                    foreach (var (socket, holder) in mountedLeafNodes)
-                    {
-                        float sign = socket.Contains("Right", StringComparison.OrdinalIgnoreCase) ? -1f : 1f;
-                        splitLeaves.Add((holder, holder.Position, new Vector3(0f, 0f, sign * 0.95f * invScale)));
-                    }
-                }
-
-                float bxW = d.BoundsSizeMeters is { } b ? Math.Clamp(b.X, 0.24f, 6.5f) : 0.28f;
-                float bxH = d.BoundsSizeMeters is { } b2 ? Math.Clamp(b2.Y, 1.8f, 5.0f) : d.HeightMeters;
-                float bxZ = d.BoundsSizeMeters is { } b3 ? Math.Clamp(b3.Z, 0.24f, 6.5f) : d.WidthMeters;
-                if (hasLeafAabb)
-                {
-                    bxH = MathF.Max(bxH, Math.Clamp(combinedLeafAabb.Size.Y, 1.8f, 5.0f));
-                    bxZ = MathF.Max(bxZ, Math.Clamp(combinedLeafAabb.Size.Z * (mountedLeafNodes.Count >= 2 ? 1.85f : 1f), 1.4f, 6.0f));
-                }
-                boxSize = new Vector3(bxW, bxH, bxZ);
-                boxCenter = new Vector3(0f, (doorRig.MinY + doorRig.MaxY) * 0.5f, 0f);
-                if (MathF.Abs(boxCenter.Y) < 0.05f && hasLeafAabb)
-                    boxCenter = new Vector3(0f, combinedLeafAabb.GetCenter().Y, 0f);
-
-                bool verticalGate = d.ClassName.Contains("Bulkhead", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Elevator", StringComparison.OrdinalIgnoreCase);
-                slideOffset = verticalGate
-                    ? new Vector3(0f, Math.Clamp(boxSize.Y * 0.92f, 2.0f, 3.8f), 0f)
-                    : new Vector3(0f, 0f, Math.Clamp(MathF.Max(boxSize.X, boxSize.Z) * 0.90f, 1.4f, 4.0f));
+                boxCenter = rig.BoxCenter;
+                boxSize = rig.BoxSize;
+                slideOffset = rig.SlideOffset;
+                splitLeaves = rig.SplitLeaves;
+                nativeDoorRig = rig.NativeRig;
+                doorAnimPlayer = rig.AnimationPlayer;
+                openClipName = rig.OpenClipName;
+                closeClipName = rig.CloseClipName;
             }
             else if (authenticMesh is not null && !isLoadRoomDoor)
             {
@@ -1585,7 +1403,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 Emission = initColor,
                 EmissionEnergyMultiplier = 2.4f
             };
-            if (nativeDoorRig is null && doorRig is null && (authenticMesh is null || isLoadRoomDoor))
+            if (rig is null && (authenticMesh is null || isLoadRoomDoor))
             {
                 root.AddChild(new MeshInstance3D
                 {
@@ -1619,33 +1437,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             _doorsByLabel[d.Label] = st;
             _doorsByLabel[d.ActorName] = st;
         }
-    }
-
-    private string? FindDoorGlbPath(string? meshHint, string className)
-    {
-        string doorsDir = Path.Combine(_rigLoader.CacheRoot, "Doors");
-        if (!Directory.Exists(doorsDir)) return null;
-
-        static string Norm(string s) => string.Concat(s.Where(char.IsLetterOrDigit)).ToLowerInvariant();
-        string hintNorm = Norm(meshHint ?? "");
-        string clsNorm = Norm(className);
-
-        foreach (string file in Directory.EnumerateFiles(doorsDir, "*.glb"))
-        {
-            string stem = Norm(Path.GetFileNameWithoutExtension(file));
-            if (stem.Length < 4) continue;
-            if ((!string.IsNullOrEmpty(hintNorm) && (hintNorm.Contains(stem) || stem.Contains(hintNorm))) ||
-                (!string.IsNullOrEmpty(clsNorm) && (clsNorm.Contains(stem) || stem.Contains(clsNorm.Replace("doors", "door")))))
-                return file;
-        }
-        return null;
-    }
-
-    private static void CollectMeshes(Node node, List<MeshInstance3D> output)
-    {
-        if (node is MeshInstance3D mi) output.Add(mi);
-        foreach (Node child in node.GetChildren())
-            CollectMeshes(child, output);
     }
 
     private void BuildInteractables()
