@@ -199,7 +199,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public SecurityCameraRig SecurityCameras { get; }
     public RadioLogAndViewTriggerDirector StoryDirector { get; }
     public RootMotionLibrary RootMotionLibrary { get; }
-    public MoverControllerCore MoverController { get; }
     public WorldEffectsDirector EffectsDirector { get; }
     public WorldEffectsRenderer EffectsRenderer { get; }
     public EffectsCatalog EffectsCatalog { get; }
@@ -329,7 +328,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             _liveMarkerPositions,
             actorRef => _setpiecesByRef.TryGetValue(actorRef, out var sp) ? sp.Root : null);
         _movers.TagMoved += (tag, delta) => MoverTagMoved?.Invoke(tag, delta);
-        MoverController = _movers.Controller;
         var propSurfaces = new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _movers.ContainsActor);
         // Build the detached surfaces during load. Their collision layers become active
         // when the first scripted force requests them.
@@ -3139,7 +3137,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _triggeredOnce.ToList(),
         defeatedEnemies,
         ScriptRuntime.CaptureSnapshot(),
-        MoverController.CaptureSnapshot(),
+        _movers.CaptureSnapshot(),
         EffectsDirector.CaptureSnapshot(),
         ChoreographyDirector.CaptureSnapshot(),
         ActorStateDirector.CaptureSnapshot(),

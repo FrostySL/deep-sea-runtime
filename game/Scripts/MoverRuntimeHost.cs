@@ -32,7 +32,7 @@ internal sealed class MoverRuntimeHost
 
     private LevelScriptRuntime? _scriptRuntime;
 
-    public MoverControllerCore Controller { get; }
+    private readonly MoverControllerCore _controller;
     public int Count => _moversByRef.Count;
 
     public event Action<string, Vector3>? TagMoved;
@@ -54,7 +54,7 @@ internal sealed class MoverRuntimeHost
         _dynamicColliderMetadata = dynamicColliderMetadata;
         _liveMarkerPositions = liveMarkerPositions;
 
-        Controller = new MoverControllerCore(movers);
+        _controller = new MoverControllerCore(movers);
         BuildMovers(movers, tryGetSetpieceRoot);
     }
 
@@ -63,12 +63,12 @@ internal sealed class MoverRuntimeHost
     public void BindScriptRuntime(LevelScriptRuntime scriptRuntime)
     {
         _scriptRuntime = scriptRuntime;
-        Controller.MoverReachedKey += OnMoverReachedKey;
+        _controller.MoverReachedKey += OnMoverReachedKey;
     }
 
     public bool HandleWorldAction(WorldActionRequest req)
     {
-        bool handled = Controller.HandleWorldAction(req);
+        bool handled = _controller.HandleWorldAction(req);
         if (handled)
             ObserveCommands();
         return handled;
@@ -78,7 +78,7 @@ internal sealed class MoverRuntimeHost
     {
         if (_moverRefByBodyRid.TryGetValue(bodyRid, out int actorRef))
         {
-            bool bumped = Controller.Bump(actorRef);
+            bool bumped = _controller.Bump(actorRef);
             if (bumped) ObserveCommands();
             return bumped;
         }
@@ -87,7 +87,7 @@ internal sealed class MoverRuntimeHost
 
     public void Advance(float dt, Vector3 playerPos, Rid? playerFloorRid, Action<Vector3>? carryPlayer)
     {
-        var movedMovers = Controller.Advance(dt);
+        var movedMovers = _controller.Advance(dt);
         foreach (var ms in movedMovers)
         {
             if (!_moversByRef.TryGetValue(ms.ActorExportRef, out var mv)) continue;
@@ -109,13 +109,13 @@ internal sealed class MoverRuntimeHost
         }
     }
 
-    public MoverControllerSnapshot CaptureSnapshot() => Controller.CaptureSnapshot();
+    public MoverControllerSnapshot CaptureSnapshot() => _controller.CaptureSnapshot();
 
     public void RestoreSnapshot(MoverControllerSnapshot snapshot)
     {
-        Controller.RestoreSnapshot(snapshot);
+        _controller.RestoreSnapshot(snapshot);
         foreach (var (actorRef, mv) in _moversByRef)
-            if (Controller.TryGetState(actorRef, out var ms))
+            if (_controller.TryGetState(actorRef, out var ms))
                 ApplyMoverPose(mv, ms);
     }
 
@@ -162,7 +162,7 @@ internal sealed class MoverRuntimeHost
                 list.Add(mi);
             }
             _moversByRef[m.ActorExportRef] = mv;
-            if (Controller.TryGetState(m.ActorExportRef, out var initState))
+            if (_controller.TryGetState(m.ActorExportRef, out var initState))
                 _lastMoverStates[m.ActorExportRef] = initState;
 
             if (!string.IsNullOrWhiteSpace(m.Tag)) moversByTag.TryAdd(m.Tag, mv);
@@ -170,7 +170,7 @@ internal sealed class MoverRuntimeHost
             if (!string.IsNullOrWhiteSpace(m.ActorName)) moversByTag.TryAdd(m.ActorName, mv);
         }
 
-        // Reparent followers to the moving actor identified by their AttachTag.
+        // Track followers of the mover identified by their AttachTag.
         static void AttachFollowerNode(MoverVisual mv, Node3D node)
         {
             if (mv.Nodes.Any(entry => ReferenceEquals(entry.Node, node))) return;
@@ -209,7 +209,7 @@ internal sealed class MoverRuntimeHost
         if (_scriptRuntime is null) return;
         foreach (var (actorRef, previous) in _lastMoverStates.ToArray())
         {
-            if (!Controller.TryGetState(actorRef, out var pose) || !pose.IsMoving ||
+            if (!_controller.TryGetState(actorRef, out var pose) || !pose.IsMoving ||
                 pose.TargetKeyIndex == previous.TargetKeyIndex)
                 continue;
             _lastMoverStates[actorRef] = pose;
@@ -221,7 +221,7 @@ internal sealed class MoverRuntimeHost
 
     private void OnMoverReachedKey(int actorRef, string label, int keyIndex)
     {
-        if (Controller.TryGetState(actorRef, out var pose))
+        if (_controller.TryGetState(actorRef, out var pose))
             _lastMoverStates[actorRef] = pose;
         if (_scriptRuntime is null) return;
         string msg = keyIndex == 0 ? "MessageMoverClosed" : "MessageMoverOpened";
