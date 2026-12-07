@@ -53,6 +53,7 @@ public partial class PlayerController : CharacterBody3D
             Position = new Vector3(0, Profile.StandingHeightMeters * 0.5f, 0)
         };
         AddChild(_collider);
+        CollisionMask |= BlockingVolumeBody.PlayerLayer;
 
         Camera = new Camera3D
         {

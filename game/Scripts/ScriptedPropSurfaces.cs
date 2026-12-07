@@ -10,7 +10,7 @@ internal sealed class ScriptedPropSurfaces(BsmLevelData level, Dictionary<int, L
     internal const uint PropLayer = 1u << 1;
     internal const uint PawnLayer = 1u << 2;
     internal const uint WorldLayer = 1u << 3;
-    internal const uint GameRayMask = ~WorldLayer;
+    internal const uint GameRayMask = ~(WorldLayer | BlockingVolumeBody.PlayerLayer);
     private readonly Dictionary<CollisionShape3D, uint> _owners = [];
     private readonly List<StaticBody3D> _movingSurfaces = [];
     private StaticBody3D? _world;

@@ -1241,7 +1241,8 @@ public partial class DeepSeaApp : Node3D
             if (!_player.MovementDisabled && !_player.Noclip)
             {
                 var q = PhysicsRayQueryParameters3D.Create(center + new Vector3(0f, 0.35f, 0f),
-                    center - new Vector3(0f, 1.85f, 0f), ScriptedPropSurfaces.GameRayMask);
+                    center - new Vector3(0f, 1.85f, 0f),
+                    ScriptedPropSurfaces.GameRayMask | BlockingVolumeBody.PlayerLayer);
                 q.Exclude = new Godot.Collections.Array<Rid> { _player.GetRid() };
                 var hit = GetWorld3D().DirectSpaceState.IntersectRay(q);
                 if (hit.Count > 0 && hit.TryGetValue("position", out var hp))

@@ -282,6 +282,7 @@ public sealed record BsmLevelData(
     public IReadOnlyDictionary<int, PropImpulseBox> PropForces { get; init; } = new Dictionary<int, PropImpulseBox>();
     public IReadOnlyDictionary<int, PropBodyMaterial> PhysicalProps { get; init; } = new Dictionary<int, PropBodyMaterial>();
     public IReadOnlyList<LevelDestructible> Destructibles { get; init; } = [];
+    public IReadOnlyList<LevelBlockingVolume> BlockingVolumes { get; init; } = [];
     public IReadOnlyList<PlacedSkeletalInstance> PlacedSkeletalInstances { get; init; } = [];
     public IReadOnlyDictionary<int, ScriptedHandAttachmentVisual> ScriptedHandAttachmentVisuals { get; init; } =
         new Dictionary<int, ScriptedHandAttachmentVisual>();
@@ -768,6 +769,7 @@ public static class BsmLevelLoader
 
         var actorSet = GetPlacedActorRefs(pkg, link).ToArray();
         LevelAtmosphere? atmosphere = null;
+        var blockingVolumes = new List<LevelBlockingVolume>();
 
         foreach (int actorRef in actorSet)
         {
@@ -802,9 +804,22 @@ public static class BsmLevelLoader
                 continue;
             }
 
+            if (cls == "BlockingVolume")
+            {
+                try
+                {
+                    var volumeProps = actorInfo?.EffectiveProperties.Properties ??
+                        PropertyReader.ReadObjectProperties(pkg, exp, out _, isActor: true);
+                    if (BlockingVolumeReader.Read(pkg, exp, volumeProps) is { } volume)
+                        blockingVolumes.Add(volume);
+                }
+                catch (InvalidDataException) { }
+                continue;
+            }
+
             // Skip obvious non-render/non-interactive helper actors for fast map loading
             if (cls is "Model" or "Polys" or "Brush" or "Level" or "LevelInfo"
-                or "VisualFXProxyReactiveActor" or "BlockingVolume" or "PhysicsVolume")
+                or "VisualFXProxyReactiveActor" or "PhysicsVolume")
                 continue;
 
             PropertyBag props;
@@ -1220,6 +1235,7 @@ public static class BsmLevelLoader
             materials, textures, stats)
         {
             PlacementMetadata = placement,
+            BlockingVolumes = blockingVolumes,
             SecurityCameraBots = cameraBots,
             SpawnedAiRagdolls = spawnedAiRagdolls,
             SpawnedAiVisuals = spawnedAiVisuals,

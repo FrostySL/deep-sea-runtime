@@ -180,6 +180,12 @@ public static class GodotLevelBuilder
                 actorNodes[actorRef] = list = new List<Node3D>(2);
             list.Add(node);
         }
+        foreach (var volume in level.BlockingVolumes)
+        {
+            var body = BlockingVolumeBody.Create(volume);
+            root.AddChild(body);
+            RegisterNode(volume.ExportRef, body);
+        }
         int meshInstances = 0;
         var pickupRefs = level.Interactables.Where(item => PickupAim.IsCollectible(item.Kind))
             .Select(item => item.ActorExportRef).ToHashSet();

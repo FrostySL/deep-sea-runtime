@@ -219,6 +219,7 @@ internal static class Program
         Wave9PropImpulseTests.RunUnit(Check);
         Wave5AliveSpawnsTests.RunUnit(Check);
         Wave5ActorStateTests.RunUnit(Check);
+        BlockingVolumeTests.RunUnit(Check);
         SecurityCameraSightTests.Run(Check);
         InlineTextureMipTests.Run(Check);
         ScriptedSecurityBotTests.RunUnit(Check);

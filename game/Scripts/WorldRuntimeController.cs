@@ -3104,10 +3104,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                  p.BlockPlayers == CollisionChange.SetToTrue ||
                  p.BlockActors == CollisionChange.SetToTrue)
             disable = false;
-        if (disable is not bool d) return;
 
         foreach (var n in ResolveTargetNodes(ch.Target))
-            SetCollisionShapesDisabledRecursive(n, d);
+            if (n is BlockingVolumeBody volume)
+                volume.Apply(p);
+            else if (disable is bool d)
+                SetCollisionShapesDisabledRecursive(n, d);
     }
 
     private void SetCollisionShapesDisabledRecursive(Node node, bool disabled)
