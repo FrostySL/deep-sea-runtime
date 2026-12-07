@@ -172,7 +172,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         BuildDoors();
         _interactables = PickupSceneBuilder.BuildPlaced(level, _actorNodes, _dynamicColliderMetadata, _runtimeRoot);
-        BuildSetpieces();
+        var setpieceBuilder = new SetpieceSceneBuilder(level, _rigLoader, _matFactory, _runtimeRoot,
+            _sharedStaticMeshes, _sharedSkeletalMeshes, RootMotionLibrary);
+        SetpieceAttachmentCount = setpieceBuilder.BuildPlaced(RegisterPlacedSetpiece);
         SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
         ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
         BuildAliveSpawns();
@@ -221,147 +223,22 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     public RootMotionTrack? TryGetRootMotionTrack(string? clipName) => _rootMotionTracks.FindTrack(clipName);
 
-    private void BuildSetpieces()
+    private void RegisterPlacedSetpiece(PlacedSkeletalInstance sk, SetpieceRigState state)
     {
-        var builder = new SetpieceSceneBuilder(_level, _rigLoader, _matFactory, _runtimeRoot,
-            _sharedStaticMeshes, _sharedSkeletalMeshes, RootMotionLibrary);
-        var aliveSourceClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var b in _level.AliveVisualSpawnBindings)
+        // Retain existing actor nodes for lookups and hide the static mesh replaced by the rig.
+        if (_actorNodes.TryGetValue(sk.ActorExportRef, out var existing))
         {
-            if (!string.IsNullOrWhiteSpace(b.SourceClassName))
-                aliveSourceClasses.Add(b.SourceClassName);
+            foreach (var n in existing)
+                if (n is MeshInstance3D mi && GodotObject.IsInstanceValid(mi))
+                    mi.Visible = false;
+            existing.Add(state.Root);
+        }
+        else
+        {
+            _actorNodes[sk.ActorExportRef] = new List<Node3D> { state.Root };
         }
 
-        foreach (var sk in _level.PlacedSkeletalInstances)
-        {
-            if (sk.ClassName.Contains("DeadBody", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string meshHint = sk.MeshReference is { } mr
-                ? mr.Package.GetFullName(mr.Index)
-                : _level.Package.GetFullName(sk.SkeletalMeshRef);
-
-            var basis = new Basis(ToGodot(sk.BasisX), ToGodot(sk.BasisY), ToGodot(sk.BasisZ));
-            if (MathF.Abs(basis.Determinant()) < 1e-6f) basis = Basis.Identity;
-            var spawnPos = ToGodot(sk.Position);
-
-            Node3D setpieceRoot;
-            GltfRigLoader.RigInstance? rig = null;
-            AnimationPlayer? animPlayer = null;
-            NativeRigPlayer? nativeRig = null;
-            NativeSetpieceAnimation? nativeAnimation = null;
-            HavokSkeleton? nativeSkeleton = null;
-            string? firstStepClip = sk.ScriptedSequenceSteps.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.AnimationName))?.AnimationName;
-            string? startingPose = sk.ScriptedSequenceSteps.Count == 0 ? sk.StartingPoseAnimation : null;
-            var nativeClipSource = sk.MeshReference;
-            var nativeVisualOffset = sk.VisualMeshOriginMeters is { } visualOrigin ? -ToGodot(visualOrigin) : Vector3.Zero;
-            bool isAmbient = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
-                             meshHint.Contains("InteriorWires", StringComparison.OrdinalIgnoreCase) ||
-                             meshHint.Contains("SecCamera", StringComparison.OrdinalIgnoreCase);
-            bool isHumanoidRig = meshHint.Contains("Agg_", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Aggressor", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Gatherer", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Bouncer", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Protector", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Rosie", StringComparison.OrdinalIgnoreCase);
-
-            SkeletalMeshData? levelSkelMesh = sk.SkeletalMeshRef > 0 ? _level.SkeletalMeshes.GetValueOrDefault(sk.SkeletalMeshRef) : null;
-            bool allowMeshless = sk.Attachments.Count > 0 || aliveSourceClasses.Contains(sk.ClassName);
-            if (sk.MeshReference is { } nativeSource &&
-                NativeRigPlayer.TryCreate(nativeSource, _level, _matFactory, levelSkelMesh, sk.MaterialOverrideRefs,
-                    allowMeshless, castShadows: true, resolveRagdollPair: true, name: $"NativeRig_{sk.Label ?? sk.ActorName}") is { } createdNative)
-            {
-                if (sk.VisualMeshOriginMeters is null && isHumanoidRig && createdNative.MinY >= -0.15f)
-                    spawnPos += Vector3.Down * 0.86f;
-
-                var wrapperRoot = new Node3D
-                {
-                    Name = $"Setpiece_{sk.Label ?? sk.ActorName}",
-                    Transform = new Transform3D(basis, spawnPos),
-                    Visible = sk.Visible
-                };
-                createdNative.Root.Position = nativeVisualOffset;
-                wrapperRoot.AddChild(createdNative.Root);
-                _runtimeRoot.AddChild(wrapperRoot);
-
-                int mountedAtt = 0;
-                foreach (var att in sk.Attachments)
-                {
-                    ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                        ? sm
-                        : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var skm) ? skm : null);
-                    if (attMesh is null) continue;
-                    if (createdNative.AttachMeshToSocket(
-                            att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"SetpieceAtt_{att.SocketName}") is not null)
-                    {
-                        mountedAtt++;
-                        SetpieceAttachmentCount++;
-                    }
-                }
-
-                if (mountedAtt > 0 && createdNative.Mesh?.Mesh is { } rigMesh)
-                {
-                    var sz = rigMesh.GetAabb().Size;
-                    int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                    if (tinyAxes >= 2) createdNative.Mesh.Visible = false;
-                }
-
-                var initialClip = NativeAnimationResolver.ResolveInitialSetpieceClip(
-                    createdNative.Rig.Clips, startingPose, firstStepClip, isAmbient);
-                if (initialClip is not null)
-                {
-                    if (isAmbient && sk.Visible && startingPose is null)
-                        createdNative.Play(initialClip.Name, loop: true, blendSeconds: 0f, allowPartial: false);
-                    else
-                        createdNative.Park(initialClip.Name, 0.0, allowPartial: false);
-                }
-
-                nativeRig = createdNative;
-                setpieceRoot = wrapperRoot;
-                if (!RootMotionLibrary.TryGetInitialConstantPose(meshHint, firstStepClip, out nativeSkeleton))
-                    RootMotionLibrary.TryGetSkeleton(meshHint, out nativeSkeleton);
-            }
-            else
-            {
-                var fallback = builder.BuildFallback(sk, meshHint, new Transform3D(basis, spawnPos), isHumanoidRig,
-                    aliveSourceClasses.Contains(sk.ClassName), isAmbient, firstStepClip, startingPose, nativeVisualOffset);
-                if (fallback is null) continue;
-                setpieceRoot = fallback.Root;
-                rig = fallback.Rig;
-                animPlayer = fallback.Player;
-                nativeAnimation = fallback.NativeAnimation;
-                nativeSkeleton = fallback.NativeSkeleton;
-                SetpieceAttachmentCount += fallback.AttachmentCount;
-            }
-
-            // Replace static fallback MeshInstance3D in _actorNodes so visibility and mover bindings control setpieceRoot cleanly.
-            if (_actorNodes.TryGetValue(sk.ActorExportRef, out var existing))
-            {
-                foreach (var n in existing)
-                    if (n is MeshInstance3D mi && GodotObject.IsInstanceValid(mi))
-                        mi.Visible = false;
-                existing.Add(setpieceRoot);
-            }
-            else
-            {
-                _actorNodes[sk.ActorExportRef] = new List<Node3D> { setpieceRoot };
-            }
-
-            string label = sk.Label ?? sk.ActorName;
-            float baseYaw = MathF.Atan2(-basis.Column0.X, -basis.Column0.Z);
-            var state = new SetpieceRigState(
-                sk.ActorExportRef, label, sk.ClassName, meshHint, setpieceRoot, rig, animPlayer,
-                basis, baseYaw, isChildAttachment: false, isAmbient, sk.ScriptedSequenceSteps, nativeSkeleton)
-            {
-                UseExactClipNames = startingPose is not null,
-                StartingPoseAnimation = startingPose,
-                NativeClipSource = nativeClipSource,
-                NativeVisualOffset = nativeVisualOffset,
-                NativeRig = nativeRig,
-                NativeAnimation = nativeAnimation
-            };
-            RegisterSetpieceState(state, sk.Label, sk.ActorName, sk.Tag);
-        }
+        RegisterSetpieceState(state, sk.Label, sk.ActorName, sk.Tag);
     }
 
     private void BuildAliveSpawns()
