@@ -161,10 +161,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Vector3> _liveMarkerPositions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<int, string> _markerKeysByRef = new();
-    private readonly Dictionary<string, float> _liveMarkerYaws = new(StringComparer.OrdinalIgnoreCase);
     private readonly ActorNodeLookup _actors;
+    private readonly SceneLocationLookup _locations;
     private readonly Dictionary<string, RootMotionTrack?> _rootMotionTrackCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
@@ -301,12 +299,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _runtimeRoot = new Node3D { Name = "InteractiveRuntime" };
         levelRoot.AddChild(_runtimeRoot);
 
-        foreach (var (key, marker) in level.MarkersByLabel)
-        {
-            _liveMarkerPositions[key] = ToGodot(marker.Position);
-            _markerKeysByRef.TryAdd(marker.ActorExportRef, key);
-            _liveMarkerYaws[key] = marker.YawRadians;
-        }
+        _locations = new SceneLocationLookup(level.MarkersByLabel, _actors, FindDoorLocation, FindDoorLocation);
 
         BuildDoors();
         BuildInteractables();
@@ -324,7 +317,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             _actorNodes,
             _sharedStaticMeshes,
             _dynamicColliderMetadata,
-            _liveMarkerPositions,
+            _locations.OffsetMarker,
             actorRef => _setpiecesByRef.TryGetValue(actorRef, out var sp) ? sp.Root : null);
         _movers.TagMoved += (tag, delta) => MoverTagMoved?.Invoke(tag, delta);
         var propSurfaces = new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _movers.ContainsActor);
@@ -1252,8 +1245,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         };
         _runtimeRoot.AddChild(anchor);
         _actors.RegisterDynamicNode(label, anchor);
-        _liveMarkerPositions[label] = pos;
-        _liveMarkerYaws[label] = yaw;
+        _locations.SetMarker(label, pos, yaw);
 
         // Synthesize visual atmosphere for dynamic FX reactive actors (e.g. FXClass.Wel_SheetingWater -> water cascade!)
         VisualEffectKind? fxKind = null;
@@ -1363,21 +1355,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _actors.RegisterDynamicNode(label, root, dynRef);
     }
 
-    public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label)
-    {
-        if (!string.IsNullOrWhiteSpace(label))
-        {
-            if (_liveMarkerPositions.TryGetValue(label, out var mpos))
-                return (mpos, _liveMarkerYaws.GetValueOrDefault(label, 0f));
-            if (_actors.FindDynamicNode(label) is { } dynamicNode)
-                return (dynamicNode.GlobalPosition, dynamicNode.GlobalRotation.Y);
-            if (_doorsByLabel.TryGetValue(label, out var door))
-                return (GetDoorWorldCenter(door), door.Root.GlobalRotation.Y);
-            if (_actors.FindPlacedNode(label) is { } placedNode)
-                return (placedNode.GlobalPosition, placedNode.GlobalRotation.Y);
-        }
-        return (_lastPlayerPos, 0f);
-    }
+    public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label) =>
+        _locations.ResolveMarkerTransform(label, _lastPlayerPos);
+
+    private (Vector3 Position, Node3D Root)? FindDoorLocation(string label) =>
+        _doorsByLabel.TryGetValue(label, out var door) ? (GetDoorWorldCenter(door), door.Root) : null;
+
+    private (Vector3 Position, Node3D Root)? FindDoorLocation(int actorRef) =>
+        _doorsByRef.TryGetValue(actorRef, out var door) ? (GetDoorWorldCenter(door), door.Root) : null;
 
     private void OnVisualEffectStarted(ActiveVisualEffect effect)
     {
@@ -1416,34 +1401,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     }
 
     private (Vector3? Position, Node3D? Parent) ResolveEffectLocation(int actorRef, string actorLabel,
-        Node3D? playerHead = null, bool resolveMarkerByRef = false)
-    {
-        if (actorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase) ||
-            actorLabel.Equals("PlayerHead", StringComparison.OrdinalIgnoreCase))
-            return (playerHead?.GlobalPosition ?? _lastPlayerPos + new Vector3(0f, 1.3f, 0f), playerHead);
-
-        if (actorRef != 0)
-        {
-            if (_doorsByRef.TryGetValue(actorRef, out var door))
-                return (GetDoorWorldCenter(door), door.Root);
-            if (_actors.FindNode(actorRef) is { } node)
-                return (node.GlobalPosition, node);
-            if (resolveMarkerByRef && _markerKeysByRef.TryGetValue(actorRef, out string? key))
-                return (_liveMarkerPositions[key], null);
-        }
-        if (!string.IsNullOrWhiteSpace(actorLabel))
-        {
-            if (_actors.FindDynamicNode(actorLabel) is { } dynamicNode)
-                return (dynamicNode.GlobalPosition, dynamicNode);
-            if (_liveMarkerPositions.TryGetValue(actorLabel, out var mpos))
-                return (mpos, null);
-            if (_doorsByLabel.TryGetValue(actorLabel, out var door))
-                return (GetDoorWorldCenter(door), door.Root);
-            if (_actors.FindPlacedNode(actorLabel) is { } placedNode)
-                return (placedNode.GlobalPosition, placedNode);
-        }
-        return (null, null);
-    }
+        Node3D? playerHead = null, bool resolveMarkerByRef = false) =>
+        _locations.ResolveEffectLocation(actorRef, actorLabel, _lastPlayerPos, playerHead, resolveMarkerByRef);
 
     public void TriggerLevelIntro(bool silentToast = false)
     {
@@ -2967,9 +2926,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 isActive = true;
                 return true;
             }
-            if (_liveMarkerPositions.TryGetValue(label, out var mpos))
+            if (_locations.TryGetMarker(label, out var marker))
             {
-                position = mpos;
+                position = marker.Position;
                 isActive = true;
                 return true;
             }

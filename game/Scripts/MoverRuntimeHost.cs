@@ -24,7 +24,7 @@ internal sealed class MoverRuntimeHost
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
     private readonly Dictionary<int, ArrayMesh> _sharedStaticMeshes;
     private readonly Dictionary<ulong, RaycastColliderMetadata> _dynamicColliderMetadata;
-    private readonly Dictionary<string, Vector3> _liveMarkerPositions;
+    private readonly Action<string, Vector3> _offsetMarker;
 
     private readonly Dictionary<int, MoverVisual> _moversByRef = new();
     private readonly Dictionary<Rid, int> _moverRefByBodyRid = new();
@@ -44,7 +44,7 @@ internal sealed class MoverRuntimeHost
         Dictionary<int, List<Node3D>> actorNodes,
         Dictionary<int, ArrayMesh> sharedStaticMeshes,
         Dictionary<ulong, RaycastColliderMetadata> dynamicColliderMetadata,
-        Dictionary<string, Vector3> liveMarkerPositions,
+        Action<string, Vector3> offsetMarker,
         Func<int, Node3D?> tryGetSetpieceRoot)
     {
         _level = level;
@@ -52,7 +52,7 @@ internal sealed class MoverRuntimeHost
         _actorNodes = actorNodes;
         _sharedStaticMeshes = sharedStaticMeshes;
         _dynamicColliderMetadata = dynamicColliderMetadata;
-        _liveMarkerPositions = liveMarkerPositions;
+        _offsetMarker = offsetMarker;
 
         _controller = new MoverControllerCore(movers);
         BuildMovers(movers, tryGetSetpieceRoot);
@@ -250,8 +250,7 @@ internal sealed class MoverRuntimeHost
                 if (GodotObject.IsInstanceValid(follower))
                     follower.GlobalPosition += deltaG;
             foreach (string mkey in mv.AttachedMarkerKeys)
-                if (_liveMarkerPositions.TryGetValue(mkey, out var mp))
-                    _liveMarkerPositions[mkey] = mp + deltaG;
+                _offsetMarker(mkey, deltaG);
             if (!string.IsNullOrWhiteSpace(mv.Definition.Tag))
                 TagMoved?.Invoke(mv.Definition.Tag, deltaG);
         }
