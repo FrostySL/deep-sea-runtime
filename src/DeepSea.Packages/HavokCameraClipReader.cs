@@ -21,7 +21,7 @@ public sealed partial class RootMotionLibrary
 
 public static partial class HavokRootMotionReader
 {
-    // The camera is a fully bound two-joint rig. Its parent is constant and both scales are identity.
+    // The camera is a fully bound two-joint rig with identity scales. Either joint may carry motion.
     private static HavokCameraClip? ReadCameraClip(ReadOnlySpan<byte> bytes, PackfileIndex index,
         Address binding, Address animation, HavokSkeleton rig)
     {
@@ -31,7 +31,7 @@ public static partial class HavokRootMotionReader
             rig.Bones[joint].ParentIndex != 1 - joint || rig.Bones[1 - joint].ParentIndex != -1) return null;
 
         HavokCameraClip? result = null;
-        bool decoded = ReadBoundWavelet(bytes, index, binding, animation, 2, joint,
+        bool decoded = ReadBoundWavelet(bytes, index, binding, animation, 2,
             ReadOnlySpan<float>.Empty, allowAdditive: false, out _, (duration, count) =>
         {
             var samples = new HavokCameraPose[count];

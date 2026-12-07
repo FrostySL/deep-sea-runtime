@@ -10,7 +10,7 @@ public static partial class HavokRootMotionReader
     private delegate bool WaveletSampleReader(int frame, ReadOnlySpan<float> values);
 
     private static bool ReadBoundWavelet(ReadOnlySpan<byte> bytes, PackfileIndex index,
-        Address binding, Address animation, int boneCount, int? movingBone,
+        Address binding, Address animation, int boneCount,
         ReadOnlySpan<float> referenceRawValues, bool allowAdditive, out bool isAdditive,
         Func<float, int, WaveletSampleReader?> prepareSamples)
     {
@@ -35,7 +35,7 @@ public static partial class HavokRootMotionReader
         float duration = ReadFloat(header, 12);
         int frames = ReadInt(header, 32), blockSize = ReadInt(header, 36), maxWidth = ReadInt(header, 40);
         int channelCount = ReadInt(header, 44), blocks = ReadInt(header, 72), size = ReadInt(header, 88);
-        int maxChannels = movingBone.HasValue ? PoseComponents : trackCount * PoseComponents;
+        int maxChannels = trackCount * PoseComponents;
         if (!float.IsFinite(duration) || duration <= 0 || frames < 2 || blockSize is not (2 or 4 or 8) ||
             maxWidth is not (0 or 8 or 12 or 16) || (uint)channelCount > (uint)maxChannels ||
             blocks != 1 + (frames - 1) / blockSize || size < 0 || !index.Contains(buffer, size)) return false;
@@ -85,7 +85,7 @@ public static partial class HavokRootMotionReader
                 int mode = component < 3 ? mask & 3 : component < 7 ? (mask >> 2) & 3 : (mask >> 4) & 3;
                 int bit = component < 3 ? 8 - component : component < 7 ? 15 - component : 22 - component;
                 bool dynamic = (mask & (1 << bit)) != 0;
-                if (mode == 3 || (dynamic && (mode != 0 || movingBone is int expected && expected != bone))) return false;
+                if (mode == 3 || (dynamic && mode != 0)) return false;
                 int slot = bone * PoseComponents + component;
                 if (dynamic)
                 {
@@ -136,7 +136,7 @@ public static partial class HavokRootMotionReader
         if (channelCount == 0) { frames = 2; blocks = 1; }
         if (prepareSamples(duration, frames) is not { } readSample) return false;
         int decodedCount = channelCount * blockSize;
-        Span<float> decoded = movingBone.HasValue ? stackalloc float[decodedCount] : new float[decodedCount];
+        Span<float> decoded = new float[decodedCount];
         for (int block = 0; block < blocks; block++)
         {
             int start = ReadInt(data, starts + 4 * block);

@@ -67,6 +67,11 @@ internal static class NativeConstantPoseTests
             library.TryGetCameraClip("Alpha", out var loop) && loop.Samples.Count == 2 &&
             loop.Samples[0] == loop.Samples[1] && loop.Samples[0].PositionMeters == new Vector3(0, 0, 2) &&
             Vector3.Distance(Vector3.Transform(Vector3.UnitX, loop.Samples[0].Rotation), Vector3.UnitY) < 1e-5f, null);
+        byte[] swapped = (byte[])bytes.Clone();
+        BitConverter.TryWriteBytes(swapped.AsSpan(Data + TrackMap), 0x00010000); // The moving track drives the parent.
+        check("native_camera_reads_motion_carried_by_the_parent_joint",
+            RootMotionLibrary.ReadFromHkxBytes(swapped, "ParentMotion").TryGetCameraClip("Zulu", out var carried) &&
+            carried.Samples.Select(p => p.PositionMeters).Distinct().Count() == 3, null);
         var eight = RootMotionLibrary.ReadFromHkxBytes(Packfile(camera: true, eightFrames: true), "EightFrames");
         check("native_camera_lifts_eight_bit_coefficients_at_three_scales",
             eight.TryGetCameraClip("Zulu", out var fullBlock) && fullBlock.Samples.Count == 8 &&

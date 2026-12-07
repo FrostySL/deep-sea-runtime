@@ -25,19 +25,17 @@ public partial class PlayerController
     private Vector3 _cameraTranslation;
     private bool _cameraUsesPawnCenter;
     private bool _cutscenePhysicsDisabled;
-    private bool _allowCutsceneMotion;
 
     public void ResetCutscenePhysics()
     {
         ClearCameraEffects();
-        _cutscenePhysicsDisabled = _allowCutsceneMotion = false;
+        _cutscenePhysicsDisabled = false;
     }
 
     public void SetCutscenePhysics(PawnPhysicsChangeRequest change)
     {
         _cutscenePhysicsDisabled = change.DisablePhysics;
-        _allowCutsceneMotion = change.DisablePhysics && change.EnableRootMotionWhenPhysicsDisabled;
-        if (!_allowCutsceneMotion) ClearCameraEffects();
+        if (!change.DisablePhysics) ClearCameraEffects();
         Velocity = Vector3.Zero;
         LastFloorRid = null;
     }
@@ -48,7 +46,9 @@ public partial class PlayerController
         if (effect.CameraAnimation is not { } settings ||
             !effect.ActorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase)) return;
         IPlayerCameraAnimation? clip = null;
-        if (_allowCutsceneMotion)
+        // Camera tracks may move a pawn whose physics is off. EnableRootMotionWhenPhysicsDisabled
+        // concerns skeletal root motion, so a track does not require it.
+        if (_cutscenePhysicsDisabled)
             clip = library.TryGetCameraClip(settings.ClipName, out var native)
                 ? new PackageCameraAnimation(native) : CookedCameraAnimation.TryLoad(loader, settings.ClipName);
         if (clip is null ||

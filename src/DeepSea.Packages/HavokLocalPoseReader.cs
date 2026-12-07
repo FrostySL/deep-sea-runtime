@@ -272,7 +272,7 @@ public static partial class HavokRootMotionReader
 
         HavokLocalClip? clip = null;
         bool additiveFlag = false;
-        bool decoded = ReadBoundWavelet(bytes, index, binding, animation, boneCount, null, rawReference,
+        bool decoded = ReadBoundWavelet(bytes, index, binding, animation, boneCount, rawReference,
             allowAdditive: true, out additiveFlag, (duration, frameCount) =>
         {
             // Bound the expansion of a single requested clip independently of quantized payload size.
