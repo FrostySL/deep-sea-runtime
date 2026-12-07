@@ -906,14 +906,36 @@ internal static class LighthousePolishTests
                                    m.SpecularColor.R > 220 && m.SpecularColor.B < 160) &&
                                level.Materials.Values.Any(m =>
                                    m.FullName.EndsWith("lighthouse_tunnel_30", StringComparison.OrdinalIgnoreCase) &&
-                                   m.SpecularColor.R > 200 && m.SpecularColor.B < 100);
+                                   m.SpecularColor.R > 200 && m.SpecularColor.B < 100 &&
+                                   m.SpecularBrightness >= 7.5f);
             bool ryanBustMetalOk = level.Materials.Values.Any(m =>
                 m.FullName.EndsWith("RyanBust_Diffuse_shader", StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(m.SurfaceType, "ThickMetal", StringComparison.OrdinalIgnoreCase));
+            bool masonryStoneOk = level.Materials.Values.Any(m =>
+                m.FullName.EndsWith("GraniteMasonry_Shader", StringComparison.OrdinalIgnoreCase) &&
+                m.SpecularBrightness >= 5f);
 
             check("polish_b1_0_lighthouse_bathlight1_flicker_palette_and_materials",
-                bathLight1Ok && flickerPaletteOk && shaftSpecOk && ryanBustMetalOk,
-                $"bathLight1={bathLight1Ok}, flickerPalette={flickerPaletteOk}, shaftSpec={shaftSpecOk}, ryanBustMetal={ryanBustMetalOk}");
+                bathLight1Ok && flickerPaletteOk && shaftSpecOk && ryanBustMetalOk && masonryStoneOk,
+                $"bathLight1={bathLight1Ok}, flickerPalette={flickerPaletteOk}, shaftSpec={shaftSpecOk}, ryanBustMetal={ryanBustMetalOk}, masonryStone={masonryStoneOk}");
+
+            bool litAdditiveMistOk = level.PlacedEmitters.Any(e =>
+                e.SubEmitters.Any(s =>
+                    s.BlendMode == EmitterBlendMode.Additive &&
+                    !s.ActorUnlit &&
+                    s.EnableVertexLighting));
+            bool unlitAdditiveBubblesOk = level.EffectEmitters.TryGetValue("IntroBat_Bubbles", out var introBubblesTpl) &&
+                                          introBubblesTpl.SubEmitters.Count >= 3 &&
+                                          introBubblesTpl.SubEmitters.All(s =>
+                                              s.BlendMode == EmitterBlendMode.Additive && s.ActorUnlit);
+            bool lightSkinActionOk = level.ScriptGraph.Nodes.Any(n =>
+                n.ClassName.Equals("ActionSetProperty", StringComparison.OrdinalIgnoreCase) &&
+                n.Properties.TryGetValue("Property", out var prop) &&
+                string.Equals(prop?.ToString(), "Skins", StringComparison.OrdinalIgnoreCase));
+
+            check("polish_b1_b4_0_lighthouse_additive_unlit_distinction_and_skin_actions",
+                litAdditiveMistOk && unlitAdditiveBubblesOk && lightSkinActionOk,
+                $"litAddMist={litAdditiveMistOk}, unlitAddBubbles={unlitAdditiveBubblesOk}, lightSkinAct={lightSkinActionOk}");
         }
     }
 }

@@ -70,7 +70,7 @@ public sealed class PackageEmitterPlayer
     private readonly Shader? _alphaLitShader;
     private readonly Shader? _addShader;
     private readonly Shader? _distortionShader;
-    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
+    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UnlitAddLift, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
     private readonly List<PlacedEmitterEntry> _placed = new();
     private readonly Dictionary<int, PlacedEmitterEntry> _placedByActorRef = new();
     private readonly Dictionary<string, List<PlacedEmitterEntry>> _placedByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -752,6 +752,7 @@ public sealed class PackageEmitterPlayer
     {
         bool effectiveLoop = loopFlipbook && !sub.UseRandomSubdivision;
         bool wantsLit = sub.EnablePerPixelLighting || (!sub.ActorUnlit && sub.EnableVertexLighting);
+        bool unlitAddLift = sub.BlendMode == EmitterBlendMode.Additive && sub.ActorUnlit;
         bool useProjectionNormal = sub.DirectionUsage is ParticleDirectionUsage.Normal
             or ParticleDirectionUsage.UpAndNormal
             or ParticleDirectionUsage.RightAndNormal;
@@ -759,7 +760,7 @@ public sealed class PackageEmitterPlayer
         int nx = useProjectionNormal ? (int)MathF.Round(pn.X * 100f) : 0;
         int ny = useProjectionNormal ? (int)MathF.Round(pn.Y * 100f) : 100;
         int nz = useProjectionNormal ? (int)MathF.Round(pn.Z * 100f) : 0;
-        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, useProjectionNormal, nx, ny, nz);
+        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, unlitAddLift, useProjectionNormal, nx, ny, nz);
         if (_materialCache.TryGetValue(key, out var cached))
             return cached;
 
@@ -939,6 +940,8 @@ public sealed class PackageEmitterPlayer
             shMat.SetShaderParameter("particles_anim_loop", effectiveLoop);
             shMat.SetShaderParameter("use_projection_normal", useProjectionNormal);
             shMat.SetShaderParameter("projection_normal", ToGodot(pn));
+            if (effectiveBlend == EmitterBlendMode.Additive)
+                shMat.SetShaderParameter("albedo_gamma_lift", unlitAddLift ? 0.55f : 1.0f);
             return _materialCache[key] = shMat;
         }
 

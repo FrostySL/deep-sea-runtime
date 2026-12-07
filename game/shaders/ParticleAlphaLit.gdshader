@@ -4,6 +4,7 @@ render_mode blend_mix, depth_draw_never, cull_disabled, diffuse_lambert_wrap, sp
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D opacity_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_disable;
+uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
 uniform bool has_albedo_tex = true;
 uniform bool has_opacity_tex = false;
 uniform bool has_normal_tex = false;
@@ -42,6 +43,7 @@ void vertex() {
         vec4(0.0, 0.0, 1.0, 0.0),
         vec4(0.0, 0.0, 0.0, 1.0));
     MODELVIEW_MATRIX = VIEW_MATRIX * mat_world;
+    MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);
     MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(
         vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0),
         vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0),
@@ -74,11 +76,28 @@ void fragment() {
     float op = has_opacity_tex
         ? sample_channel(texture(opacity_tex, UV), opacity_channel)
         : (has_albedo_tex ? sample_channel(alb, opacity_channel) : 1.0);
-    float edge_band = (particles_anim_h_frames * particles_anim_v_frames > 1) ? 0.08 : 0.04;
+    float edge_band = use_projection_normal
+        ? 0.16
+        : ((particles_anim_h_frames * particles_anim_v_frames > 1) ? 0.08 : 0.05);
     float edge_mask = smoothstep(0.0, edge_band, tile_local_uv.x)
         * smoothstep(0.0, edge_band, 1.0 - tile_local_uv.x)
         * smoothstep(0.0, edge_band, tile_local_uv.y)
         * smoothstep(0.0, edge_band, 1.0 - tile_local_uv.y);
+    float rad_dist = length(tile_local_uv - vec2(0.5)) * 2.0;
+    float radial_mask = smoothstep(1.0, use_projection_normal ? 0.56 : 0.78, rad_dist);
+    edge_mask *= radial_mask;
+
+    float depth_fade = 1.0;
+    float scene_depth_raw = texture(depth_tex, SCREEN_UV).r;
+    if (scene_depth_raw > 0.00001) {
+        vec4 scene_ndc = vec4(SCREEN_UV * 2.0 - 1.0, scene_depth_raw, 1.0);
+        vec4 scene_view = INV_PROJECTION_MATRIX * scene_ndc;
+        float scene_z = -scene_view.z / scene_view.w;
+        float frag_z = -VERTEX.z;
+        float soft_dist = use_projection_normal ? 0.55 : 0.35;
+        depth_fade = clamp((scene_z - frag_z) / soft_dist, 0.0, 1.0);
+    }
+
     vec3 base_color = alb.rgb * material_tint.rgb * COLOR.rgb;
     ALBEDO = base_color;
     if (has_normal_tex) {
@@ -89,8 +108,8 @@ void fragment() {
         EMISSION = base_color * 0.04;
     } else {
         ROUGHNESS = 0.88;
-        SPECULAR = 0.08;
-        EMISSION = base_color * 0.06;
+        SPECULAR = 0.06;
+        EMISSION = base_color * 0.015;
     }
-    ALPHA = clamp(op * edge_mask * material_tint.a * COLOR.a * 0.84, 0.0, 0.92);
+    ALPHA = clamp(op * edge_mask * depth_fade * material_tint.a * COLOR.a * 0.84, 0.0, 0.92);
 }

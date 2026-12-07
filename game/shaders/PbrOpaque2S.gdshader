@@ -30,6 +30,7 @@ uniform float base_metallic = 0.0;
 uniform float base_specular = 0.35;
 uniform vec3 specular_color_tint = vec3(1.0);
 uniform float specular_tint_strength = 0.0;
+uniform float specular_energy_boost = 1.0;
 uniform float emissive_override_multiplier = 1.0;
 uniform vec3 emissive_override_tint = vec3(1.0);
 uniform vec3 dynamic_light_emissive = vec3(0.0);
@@ -91,7 +92,7 @@ void fragment() {
     float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, anim_uv), spec_mask_ch) : 1.0;
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, anim_uv), gloss_mask_ch) : 1.0;
     if (specular_tint_strength > 0.001) {
-        ALBEDO *= mix(vec3(1.0), specular_color_tint, clamp(spec_m * specular_tint_strength, 0.0, 0.45));
+        ALBEDO *= mix(vec3(1.0), specular_color_tint, clamp(spec_m * specular_tint_strength * 0.28, 0.0, 0.26));
     }
     ROUGHNESS = clamp(mix(0.95, base_roughness, spec_m * gloss_m), 0.18, 0.98);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.90);
@@ -114,4 +115,40 @@ void fragment() {
         em += texture(rim_tex, anim_uv).rgb * fresnel * rim_energy;
     }
     EMISSION = em;
+}
+
+void light() {
+    float cNdotL = max(dot(NORMAL, LIGHT), 0.0);
+    if (cNdotL > 0.0001) {
+        vec3 H = normalize(VIEW + LIGHT);
+        float cNdotV = max(dot(NORMAL, VIEW), 0.0001);
+        float cLdotH = max(dot(LIGHT, H), 0.0);
+        float cNdotH = max(dot(NORMAL, H), 0.0);
+
+        // Burley diffuse (matches Godot diffuse_burley).
+        float fd90_minus_1 = 2.0 * cLdotH * cLdotH * ROUGHNESS - 0.5;
+        float fdV = 1.0 + fd90_minus_1 * pow(1.0 - cNdotV, 5.0);
+        float fdL = 1.0 + fd90_minus_1 * pow(1.0 - cNdotL, 5.0);
+        DIFFUSE_LIGHT += (1.0 / PI) * fdV * fdL * cNdotL * ATTENUATION * LIGHT_COLOR;
+
+        // Schlick-GGX specular with UE2 SpecularColor tinting on direct highlights.
+        float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, animate_uv(UV)), spec_mask_ch) : 1.0;
+        float mat_spec = clamp(base_specular * spec_m, 0.02, 0.65);
+        float alpha = max(0.002, ROUGHNESS * ROUGHNESS);
+        float alpha2 = alpha * alpha;
+        float denom = cNdotH * cNdotH * (alpha2 - 1.0) + 1.0;
+        float D = alpha2 / (PI * denom * denom);
+        float k = (ROUGHNESS + 1.0);
+        float k_term = (k * k) * 0.125;
+        float g1V = cNdotV / (cNdotV * (1.0 - k_term) + k_term);
+        float g1L = cNdotL / (cNdotL * (1.0 - k_term) + k_term);
+        float vis = (g1V * g1L) / max(4.0 * cNdotV * cNdotL, 0.0001);
+        float tint_w = clamp(spec_m * specular_tint_strength, 0.0, 0.95);
+        vec3 spec_tint = mix(vec3(1.0), specular_color_tint, tint_w);
+        vec3 F0 = mix(vec3(0.08 * mat_spec) * spec_tint, ALBEDO * mix(vec3(1.0), spec_tint, 0.70), METALLIC);
+        vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - cLdotH, 5.0);
+        vec3 colored_F = mix(F, F * spec_tint, tint_w * 0.85);
+        float boost = mix(1.0, specular_energy_boost, tint_w);
+        SPECULAR_LIGHT += D * vis * colored_F * cNdotL * ATTENUATION * LIGHT_COLOR * SPECULAR_AMOUNT * boost;
+    }
 }

@@ -520,7 +520,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
 
             _lightStatesByRef[l.ActorExportRef] = st;
-            _builtLevel?.SetBoundMaterialLightState(l.ActorExportRef, initialEnabled, l.Brightness, color);
+            if (initialEnabled && st.LightType is 2 or 3 or 4 or 7 or 8 or 9)
+                ApplyAnimatedLightFrame(l.ActorExportRef, st, 0f);
+            else
+                _builtLevel?.SetBoundMaterialLightState(l.ActorExportRef, initialEnabled, l.Brightness, color);
         }
     }
 
@@ -1230,9 +1233,33 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         return samples;
     }
 
+    private Color[]? TryExtractLightPaletteByName(string? rawTextureRef)
+    {
+        if (string.IsNullOrWhiteSpace(rawTextureRef))
+            return null;
+        string target = NormalizeMaterialLookupName(rawTextureRef);
+        if (string.IsNullOrWhiteSpace(target) || target.Equals("None", StringComparison.OrdinalIgnoreCase))
+            return null;
+        int dot = target.LastIndexOf('.');
+        string leaf = dot >= 0 && dot + 1 < target.Length ? target[(dot + 1)..] : target;
+
+        foreach (var (texRef, tex) in _level.Textures)
+        {
+            if (tex.Format != PackagePixelFormat.Rgba8 || tex.Height > 4 || tex.Width < 2)
+                continue;
+            if (tex.FullName.Equals(target, StringComparison.OrdinalIgnoreCase) ||
+                tex.FullName.EndsWith("." + leaf, StringComparison.OrdinalIgnoreCase) ||
+                tex.FullName.Equals(leaf, StringComparison.OrdinalIgnoreCase))
+            {
+                return TryExtractLightPalette(texRef);
+            }
+        }
+        return null;
+    }
+
     private void ApplyAnimatedLightFrame(int lightRef, RuntimeLightState st, float dt)
     {
-        if (st.LightType is not (2 or 3 or 4 or 7 or 8 or 9))
+        if (st.LightType is not (2 or 3 or 4 or 7 or 8 or 9) || st.BaseEnergy <= 0.001f)
             return;
 
         st.Elapsed += dt;
@@ -1271,9 +1298,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     int idx = Math.Clamp((int)(u * (palette.Length - 1)), 0, palette.Length - 1);
                     var sample = palette[idx];
                     float peak = MathF.Max(sample.R, MathF.Max(sample.G, sample.B));
+                    float minCh = MathF.Min(sample.R, MathF.Min(sample.G, sample.B));
                     if (peak > 0.001f)
                     {
-                        effectiveColor = new Color(sample.R / peak, sample.G / peak, sample.B / peak);
+                        // Preserve authored LightColor when the 1D palette is a grayscale intensity curve.
+                        effectiveColor = (peak - minCh) <= 0.04f * peak
+                            ? st.LightColor
+                            : new Color(sample.R / peak, sample.G / peak, sample.B / peak);
                         mult = peak;
                     }
                     else
@@ -1281,7 +1312,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         mult = 0f;
                     }
                 }
-                else
+                else if (st.LightType == 9)
                 {
                     float freq = st.Period > 0 ? 64f / st.Period : 2.2f;
                     float phase = st.Phase * (MathF.Tau / 256f);
@@ -2950,17 +2981,18 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var (lt, st) in _animatedLights)
         {
             if (!GodotObject.IsInstanceValid(lt)) continue;
-            if (st.LightType == 4) // LT_Flicker
+            if (st.LightType is 3 or 4) // LT_Blink / LT_Flicker
             {
                 float wave = 0.5f + 0.5f * MathF.Sin(_bobTime * (14f + st.Period * 0.12f) + st.Seed) *
                              MathF.Cos(_bobTime * 27.3f + st.Seed * 1.7f);
                 lt.LightEnergy = st.BaseEnergy * (wave > 0.28f ? 1.0f : 0.12f);
             }
-            else if (st.LightType == 9) // LT_Pulse
+            else if (st.LightType is 2 or 7 or 9) // LT_Pulse / LT_SubtlePulse / LT_TextureLoop fallback
             {
                 float freq = st.Period > 0 ? 64f / st.Period : 2.2f;
                 float phase = st.Phase * (MathF.Tau / 256f);
-                float pulse = 0.55f + 0.45f * MathF.Sin(_bobTime * freq + phase);
+                float depth = st.LightType == 7 ? 0.20f : 0.45f;
+                float pulse = (1f - depth) + depth * MathF.Sin(_bobTime * freq + phase);
                 lt.LightEnergy = st.BaseEnergy * pulse;
             }
         }
@@ -4171,9 +4203,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (ch.Properties.LightPeriod is byte per)
                 st.Period = per;
             if (ch.Properties.LightPhase is byte ph)
+            {
                 st.Phase = ph;
+                st.Elapsed = 0f;
+            }
             if (ch.Properties.LightType is byte ltType)
             {
+                if (st.LightType != ltType || ltType is 8 or 9)
+                    st.Elapsed = 0f;
                 st.LightType = ltType;
                 if (ltType != 0)
                 {
@@ -4198,7 +4235,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 lt.LightEnergy = st.LightType == 0 ? 0f : st.BaseEnergy;
             }
 
-            _builtLevel?.SetBoundMaterialLightState(lightRef, st.LightType != 0, st.Brightness, st.LightColor);
+            if (st.LightType is 2 or 3 or 4 or 7 or 8 or 9)
+                ApplyAnimatedLightFrame(lightRef, st, 0f);
+            else
+                _builtLevel?.SetBoundMaterialLightState(lightRef, st.LightType != 0, st.Brightness, st.LightColor);
         }
 
         foreach (var n in ResolveTargetNodes(ch.Target))
@@ -5150,6 +5190,50 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (rawVal is null)
             return;
 
+        string? label = null;
+        foreach (string key in new[] { "Object", "Target", "TargetLabel", "ActorLabel", "Actor", "Label" })
+        {
+            if (req.Args.TryGetValue(key, out var raw) && raw is string s &&
+                !string.IsNullOrWhiteSpace(s) && !s.Equals("None", StringComparison.OrdinalIgnoreCase))
+            {
+                label = s.Trim();
+                break;
+            }
+        }
+        int? directRef = req.TargetActorRefs.Count > 0 ? req.TargetActorRefs[0] : null;
+        if (label is null && directRef is null)
+            return;
+
+        if (prop.Equals("Skins", StringComparison.OrdinalIgnoreCase))
+        {
+            var palette = TryExtractLightPaletteByName(rawVal.ToString());
+            if (palette is null)
+                return;
+            var matchedRefs = new HashSet<int>();
+            if (directRef is int dr && _lightStatesByRef.ContainsKey(dr))
+                matchedRefs.Add(dr);
+            if (label is not null)
+            {
+                if (_lightRefsByKey.TryGetValue(label, out var byKey))
+                    matchedRefs.UnionWith(byKey);
+                if (_level.ActorsByLabel.TryGetValue(label, out var byActors))
+                {
+                    foreach (int r in byActors)
+                        if (_lightStatesByRef.ContainsKey(r))
+                            matchedRefs.Add(r);
+                }
+            }
+            foreach (int lightRef in matchedRefs)
+            {
+                var st = _lightStatesByRef[lightRef];
+                st.PaletteSamples = palette;
+                st.Elapsed = 0f;
+                if (st.LightType is 8 or 9)
+                    ApplyAnimatedLightFrame(lightRef, st, 0f);
+            }
+            return;
+        }
+
         ActorLightProperties? lightChange = null;
         if (prop.Equals("LightType", StringComparison.OrdinalIgnoreCase))
         {
@@ -5157,8 +5241,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             {
                 "LT_NONE" or "0" => (byte)0,
                 "LT_STEADY" or "1" => (byte)1,
-                "LT_PULSE" or "9" => (byte)9,
+                "LT_PULSE" or "2" => (byte)2,
+                "LT_BLINK" or "3" => (byte)3,
                 "LT_FLICKER" or "4" => (byte)4,
+                "LT_SUBTLEPULSE" or "7" => (byte)7,
+                "LT_TEXTUREONCE" or "LT_TEXTUREPALETTEONCE" or "8" => (byte)8,
+                "LT_TEXTURELOOP" or "LT_TEXTUREPALETTELOOP" or "9" => (byte)9,
                 _ => byte.TryParse(rawVal.ToString(), out byte b) ? b : null
             };
             if (parsedType is byte lt)
@@ -5187,19 +5275,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (lightChange is null)
             return;
 
-        string? label = null;
-        foreach (string key in new[] { "Object", "Target", "TargetLabel", "ActorLabel", "Actor", "Label" })
-        {
-            if (req.Args.TryGetValue(key, out var raw) && raw is string s &&
-                !string.IsNullOrWhiteSpace(s) && !s.Equals("None", StringComparison.OrdinalIgnoreCase))
-            {
-                label = s.Trim();
-                break;
-            }
-        }
-        int? directRef = req.TargetActorRefs.Count > 0 ? req.TargetActorRefs[0] : null;
-        if (label is not null || directRef is not null)
-            OnActorStateLightChanged(new ActorLightChange(new ActorStateTarget(label, directRef), lightChange));
+        OnActorStateLightChanged(new ActorLightChange(new ActorStateTarget(label, directRef), lightChange));
     }
 
     private void HandleSwitchSetProperty(WorldActionRequest req)

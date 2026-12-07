@@ -12,6 +12,7 @@ uniform int particles_anim_v_frames = 1;
 uniform bool particles_anim_loop = false;
 uniform bool use_projection_normal = false;
 uniform vec3 projection_normal = vec3(0.0, 1.0, 0.0);
+uniform float albedo_gamma_lift = 1.0;
 varying vec2 tile_local_uv;
 
 void vertex() {
@@ -80,7 +81,14 @@ void fragment() {
             * smoothstep(0.0, 0.05, 1.0 - tile_local_uv.y);
     }
     float eff_op = (has_albedo_tex && has_opacity_tex) ? sqrt(max(op, 0.0)) : op;
+    // UE2 DX9 unlit additive sprites blend in gamma space; recover Forward+ sRGB-to-linear midtone
+    // attenuation above a small black noise floor for unlit emitters (albedo_gamma_lift < 1.0)
+    // while keeping lit atmospheric additive mist unboosted and black DXT backgrounds strictly zero.
+    vec3 alb_clean = max(alb.rgb - vec3(0.002), vec3(0.0));
+    vec3 lift_alb = has_albedo_tex
+        ? (albedo_gamma_lift < 0.99 ? pow(alb_clean, vec3(albedo_gamma_lift)) : alb.rgb)
+        : vec3(1.0);
     vec3 lift_col = pow(max(COLOR.rgb, vec3(0.0)), vec3(0.55));
-    ALBEDO = alb.rgb * material_tint.rgb * lift_col;
+    ALBEDO = lift_alb * material_tint.rgb * lift_col;
     ALPHA = clamp(eff_op * edge_mask * material_tint.a * COLOR.a, 0.0, 1.0);
 }

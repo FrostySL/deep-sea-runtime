@@ -406,8 +406,11 @@ public sealed class GodotMaterialFactory
                                             "leather", "luggage", "suitcase", "couch", "sofa", "chair", "bench", "bed",
                                             "towel", "pillow", "mattress", "canvas", "chalk", "wall_") ||
                                         (ContainsAny(leafName, "concrete") && !hasSpecDetail);
-        bool looksWetOrPolishedStone = ContainsAny(leafName, "marble", "granite", "tile", "porcelain", "ceramic", "wet", "slate", "travertine") ||
-                                       (isStoneSurfaceType && hasSpecDetail);
+        bool looksRoughMasonryOrConcrete = ContainsAny(leafName, "masonry", "scumble", "heavygranite", "granitebrick",
+                                               "granite", "travertine", "slate", "stone", "concrete") &&
+                                           !ContainsAny(leafName, "polished", "wet", "marble", "tile", "porcelain", "ceramic");
+        bool looksWetOrPolishedStone = ContainsAny(leafName, "marble", "tile", "porcelain", "ceramic", "wet", "polished") ||
+                                       (isStoneSurfaceType && hasSpecDetail && !looksRoughMasonryOrConcrete);
         bool looksMetallic = !looksCharacterOrSkin && !looksMatteTextileOrStone &&
                              ((isMetalSurfaceType && !looksExplicitNonMetal) ||
                               looksStatueOrDecorativeMetal ||
@@ -454,9 +457,17 @@ public sealed class GodotMaterialFactory
         }
         else if (looksWetOrPolishedStone)
         {
-            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.84f, 0.32f, 0.68f));
+            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.84f, 0.34f, 0.66f));
             mat.SetShaderParameter("base_metallic", 0.0f);
-            mat.SetShaderParameter("base_specular", Math.Clamp(0.26f + specFactor * 0.24f, 0.24f, 0.50f));
+            mat.SetShaderParameter("base_specular", Math.Clamp(0.24f + specFactor * 0.20f, 0.22f, 0.44f));
+        }
+        else if (looksRoughMasonryOrConcrete)
+        {
+            // Keep architectural stone/granite masonry blocks subtly satin-matte so nearby point
+            // lights do not stamp mirror-like circular specular glare hotspots onto stone walls.
+            mat.SetShaderParameter("base_roughness", Math.Clamp(0.62f + (1f - glossNorm) * 0.24f, 0.60f, 0.86f));
+            mat.SetShaderParameter("base_metallic", 0.0f);
+            mat.SetShaderParameter("base_specular", Math.Clamp(0.14f + specFactor * 0.14f, 0.12f, 0.28f));
         }
         else
         {
@@ -531,15 +542,18 @@ public sealed class GodotMaterialFactory
 
         if (shader == _pbrOpaque || shader == _pbrOpaque2S)
         {
-            // UE2 tinted SpecularColor (e.g. warm golden specular on wet stone/metal surfaces)
-            // warms reflective specular-masked areas without altering matte or neutral white materials.
+            // UE2 tinted SpecularColor (e.g. warm golden specular on wet shaft stone/relief metal
+            // and brass medallions) tints direct specular reflection in light() without altering
+            // neutral white materials.
             var sc = m.SpecularColor;
             float specTintSpread = MathF.Max(MathF.Abs(sc.Rf - sc.Gf), MathF.Max(MathF.Abs(sc.Gf - sc.Bf), MathF.Abs(sc.Rf - sc.Bf)));
             if (specTintSpread > 0.08f && m.SpecularBrightness >= 1.0f && (sc.R > 0 || sc.G > 0 || sc.B > 0))
             {
                 float peak = MathF.Max(0.001f, MathF.Max(sc.Rf, MathF.Max(sc.Gf, sc.Bf)));
                 mat.SetShaderParameter("specular_color_tint", new Vector3(sc.Rf / peak, sc.Gf / peak, sc.Bf / peak));
-                mat.SetShaderParameter("specular_tint_strength", Math.Clamp(0.18f + specFactor * 0.18f, 0.18f, 0.36f));
+                mat.SetShaderParameter("specular_tint_strength", Math.Clamp(0.55f + specFactor * 0.38f, 0.55f, 0.93f));
+                float specBoost = 1.0f + Math.Clamp(MathF.Log2(MathF.Max(1.0f, m.SpecularBrightness)) * 0.38f, 0f, 1.45f);
+                mat.SetShaderParameter("specular_energy_boost", specBoost);
             }
             ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false);
         }

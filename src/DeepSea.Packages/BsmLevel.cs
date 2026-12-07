@@ -1299,6 +1299,39 @@ public static class BsmLevelLoader
                     lightPaletteRefs.Add(palId);
                 }
             }
+            // Also decode any Texture exports assigned dynamically to light Skins via ActionSetProperty.
+            var dynamicSkinTexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var node in scriptGraph.Nodes)
+            {
+                if (!node.ClassName.Equals("ActionSetProperty", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string? prop = node.Properties.TryGetValue("Property", out var pr) ? pr?.ToString() : null;
+                if (!string.Equals(prop, "Skins", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string? rawVal = node.Properties.TryGetValue("NewValue", out var nv) ? nv?.ToString() : null;
+                if (string.IsNullOrWhiteSpace(rawVal))
+                    continue;
+                string trimmed = rawVal.Trim();
+                int q0 = trimmed.IndexOf('\'');
+                int q1 = trimmed.LastIndexOf('\'');
+                if (q0 >= 0 && q1 > q0 + 1)
+                    trimmed = trimmed[(q0 + 1)..q1].Trim();
+                if (!string.IsNullOrWhiteSpace(trimmed))
+                    dynamicSkinTexNames.Add(trimmed);
+            }
+            if (dynamicSkinTexNames.Count > 0)
+            {
+                foreach (var exp in pkg.Exports)
+                {
+                    if (!pkg.GetClassName(exp).Equals("Texture", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (dynamicSkinTexNames.Contains(exp.Name) ||
+                        dynamicSkinTexNames.Contains(pkg.GetFullName(exp.Index)))
+                    {
+                        lightPaletteRefs.Add(exp.Index);
+                    }
+                }
+            }
             var emitterTexRefs = placedEmitters.SelectMany(emitter => emitter.SubEmitters).Select(sub => sub.TextureRef)
                 .Concat(effectEmitters.Values.SelectMany(template => template.SubEmitters).Select(sub => sub.TextureRef));
             var texRefs = projectorRefs.Concat(lightPaletteRefs)
