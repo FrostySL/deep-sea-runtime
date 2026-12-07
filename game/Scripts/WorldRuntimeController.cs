@@ -77,6 +77,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly MoverRuntimeHost _movers;
     private readonly DestructiblePropRuntime _destructibles;
     private readonly AudioDiaryPlayback _diaries;
+    private readonly PickupInteraction _pickupInteraction;
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -246,6 +247,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _radioLogs = new RadioLogPlayback(StoryDirector, EffectsDirector, CutsceneDirector, Localization, ScriptRuntime);
         StoryDirector.RadioLogStarted += _radioLogs.Start;
         _diaries = new AudioDiaryPlayback(_audio, Localization, CutsceneDirector, ScriptRuntime);
+        _pickupInteraction = new PickupInteraction(_interactables, _actorNodes, _audio, _diaries, _playerState,
+            InventoryDirector, Localization, ScriptRuntime, ShowToast);
         _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
@@ -1417,7 +1420,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private (DoorState? Door, PickupState? Pickup) FindLookTarget(Vector3 camPos, Vector3 camForward)
     {
         DoorState? bestDoor = null;
-        PickupState? bestPickup = null;
         float bestScore = float.PositiveInfinity;
 
         foreach (var d in _doors)
@@ -1428,17 +1430,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             float dot = camForward.Dot((center - camPos).Normalized());
             if (dot < 0.72f) continue;
             float score = dist * (1.25f - dot);
-            if (score < bestScore) { bestScore = score; bestDoor = d; bestPickup = null; }
+            if (score < bestScore) { bestScore = score; bestDoor = d; }
         }
 
-        foreach (var p in _interactables)
-        {
-            if (p.Collected || !p.Root.Visible) continue;
-            if (!PickupAim.TryGetScore(p.Aim, p.Root.GlobalPosition, camPos, camForward, out float score)) continue;
-            if (score < bestScore) { bestScore = score; bestPickup = p; bestDoor = null; }
-        }
-
-        return (bestDoor, bestPickup);
+        var pickup = _pickupInteraction.FindLookTarget(camPos, camForward, bestScore);
+        return pickup is null ? (bestDoor, null) : (null, pickup);
     }
 
     private void UpdateCrosshairPrompt(Vector3 camPos, Vector3 camForward)
@@ -1461,22 +1457,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
         else if (pickup is not null)
         {
-            string niceName = !string.IsNullOrWhiteSpace(pickup.Data.FriendlyName) &&
-                              !pickup.Data.FriendlyName.Equals("Unknown", StringComparison.OrdinalIgnoreCase) &&
-                              !pickup.Data.FriendlyName.Equals("Unknown Item", StringComparison.OrdinalIgnoreCase)
-                ? pickup.Data.FriendlyName
-                : Localization.ResolveDisplayName(pickup.Data.Label);
-            string verb = !string.IsNullOrWhiteSpace(pickup.Data.UseVerbText) ? pickup.Data.UseVerbText : "Take";
-            CurrentPrompt = pickup.Data.Kind switch
-            {
-                InteractableKind.AudioDiary => $"[E] Play Audio Diary ({niceName})",
-                InteractableKind.Switch => pickup.IsShockable
-                    ? $"[SHOCKABLE] {niceName} — Zap with Electro Bolt (or [E])"
-                    : $"[E] Activate {niceName}",
-                InteractableKind.VendingOrStation => $"[E] {verb} {niceName}",
-                InteractableKind.Weapon or InteractableKind.Plasmid or InteractableKind.KeyOrQuestItem => $"[E] {verb} {niceName}",
-                _ => $"[E] Take {Localization.ResolveDisplayName(pickup.Data.ClassName.Replace("Pickup", ""))}"
-            };
+            CurrentPrompt = _pickupInteraction.GetPrompt(pickup);
         }
         else
         {
@@ -1504,54 +1485,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             return;
         }
 
-        if (pickup is not null)
-        {
-            if (pickup.Data.Kind == InteractableKind.Switch)
-            {
-                ActivateSwitch(pickup, viaShock: false);
-            }
-            else if (pickup.Data.Kind == InteractableKind.VendingOrStation)
-            {
-                string stationName = !string.IsNullOrWhiteSpace(pickup.Data.FriendlyName)
-                    ? pickup.Data.FriendlyName
-                    : Localization.ResolveDisplayName(pickup.Data.ClassName);
-                if (pickup.Data.IsHealingStation)
-                {
-                    _audio.PlaySfx("pickup");
-                    _playerState.CollectPickup("MedHypoPickup");
-                    ShowToast($"Restored at {stationName}");
-                }
-                else
-                {
-                    _audio.PlaySfx("switch");
-                    ShowToast($"Used {stationName}");
-                }
-                PublishObjectUsed(pickup.Data.Label, pickup.Data.ClassName, pickup.Data.ActorExportRef, "Used");
-                ScriptRuntime.Advance(0);
-            }
-            else
-            {
-                pickup.Collected = true;
-                pickup.Root.Visible = false;
-                if (_actorNodes.TryGetValue(pickup.Data.ActorExportRef, out var nodes))
-                    foreach (var n in nodes) n.Visible = false;
-
-                int? itemRef = pickup.Data.ItemClassRef != 0 ? pickup.Data.ItemClassRef : null;
-                string msg = InventoryDirector.CollectPickup(
-                    pickup.Data.ItemClassName, pickup.Data.ClassName, pickup.Data.StackSize, itemRef);
-                if (pickup.Data.Kind == InteractableKind.AudioDiary)
-                {
-                    msg = _diaries.Play(pickup.Data);
-                }
-                else
-                {
-                    _audio.PlaySfx("pickup");
-                }
-                if (!string.IsNullOrWhiteSpace(msg)) ShowToast(msg);
-                PublishObjectUsed(pickup.Data.Label, pickup.Data.ClassName, pickup.Data.ActorExportRef, "PickedUp");
-                ScriptRuntime.Advance(0);
-            }
-        }
+        if (pickup is null) return;
+        if (pickup.Data.Kind == InteractableKind.Switch)
+            ActivateSwitch(pickup, viaShock: false);
+        else
+            _pickupInteraction.Use(pickup);
     }
 
     private void OnInventoryReceived(InventoryReceivedNotification note)
@@ -1585,15 +1523,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ScriptRuntime.Advance(0);
     }
 
-    private void PublishObjectUsed(string label, string className, int actorRef, string reason)
-    {
-        var fields = new Dictionary<string, object?> { ["Reason"] = reason, ["Instigator"] = "Player" };
-        ScriptRuntime.PublishMessage("MessageRAReacted", label, actorRef, fields);
-        ScriptRuntime.PublishMessage("MessagePlayerUsedObject", label, actorRef, fields);
-        if (!string.IsNullOrWhiteSpace(className) && !className.Equals(label, StringComparison.OrdinalIgnoreCase))
-            ScriptRuntime.PublishMessage("MessagePlayerUsedObject", className, actorRef, fields);
-    }
-
     public void OnCombatImpact(Vector3 hitPos, bool isShock, bool isMelee, float damage, bool showImpactSpark = true)
     {
         if (showImpactSpark)
@@ -1605,13 +1534,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (isShock)
         {
             // Priority 1: Shocking a DoorSwitch (e.g. LoungeDoorControl!) unlocks its linked door immediately
-            foreach (var p in _interactables)
+            if (_pickupInteraction.FindNearbySwitch(hitPos, 3.8f) is { } shockedSwitch)
             {
-                if (p.Data.Kind == InteractableKind.Switch && p.Root.GlobalPosition.DistanceTo(hitPos) < 3.8f)
-                {
-                    ActivateSwitch(p, viaShock: true);
-                    return;
-                }
+                ActivateSwitch(shockedSwitch, viaShock: true);
+                return;
             }
             // Priority 2: Direct Electro Bolt on a locked/shockable door
             foreach (var d in _doors)
@@ -1629,14 +1555,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
 
-        foreach (var p in _interactables)
-        {
-            if (p.Data.Kind == InteractableKind.Switch && p.Root.GlobalPosition.DistanceTo(hitPos) < 2.5f)
-            {
-                ActivateSwitch(p, viaShock: false);
-                return;
-            }
-        }
+        if (_pickupInteraction.FindNearbySwitch(hitPos, 2.5f) is { } hitSwitch)
+            ActivateSwitch(hitSwitch, viaShock: false);
     }
 
     private bool TryDamageDestructible(Vector3 hitPos, bool isShock, bool isMelee)
@@ -1671,12 +1591,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void ActivateSwitch(PickupState sw, bool viaShock)
     {
-        sw.Activated = true;
-        _audio.PlaySfx(viaShock ? "electro_bolt" : "switch");
-        PublishObjectUsed(sw.Data.Label, sw.Data.ClassName, sw.Data.ActorExportRef, viaShock ? "Shocked" : "Used");
-        if (viaShock)
-            ScriptRuntime.PublishMessage("MessageReactiveActorAcquiredState", sw.Data.Label, sw.Data.ActorExportRef,
-                new Dictionary<string, object?> { ["State"] = "STIMULUS_Shocked" });
+        _pickupInteraction.ActivateSwitch(sw, viaShock);
 
         // First unlock any door explicitly linked to this switch via ClassDefaults / ScriptGraph metadata!
         var linkedDoors = _doors.Where(d =>
