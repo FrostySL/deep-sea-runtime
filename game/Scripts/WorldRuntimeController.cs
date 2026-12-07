@@ -147,7 +147,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly List<DoorState> _doors = new();
     private readonly List<PickupState> _interactables = new();
     private readonly List<DestructibleState> _destructibles = new();
-    private readonly HashSet<int> _completedForceMoveRefs = new();
     private readonly MoverRuntimeHost _movers;
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
@@ -157,10 +156,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly RootMotionTrackLookup _rootMotionTracks;
     private readonly AnimatedLightRuntime _animatedLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
-    private readonly List<long> _startedSequenceIdsThisAction = new();
+    private readonly ScriptActionWaits _actionWaits;
     private readonly Predicate<WorldActionRequest> _isWaitingForAction;
-    private readonly Dictionary<(int ScriptRef, int ActionRef), (WorldActionRequest Request, long[] SequenceIds)> _sequenceWaits = new();
-    private readonly HashSet<string> _completedGoals = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<int> _dispatchedWorldActions = new();
     private readonly TriggerVolumeRuntime _triggerVolumes;
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
@@ -260,8 +257,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _rootMotionTracks = new RootMotionTrackLookup(RootMotionLibrary);
         CutsceneDirector = new CutsceneDirector(Localization, Directory.Exists(contentDir) ? contentDir : null,
             RootMotionLibrary.GetAnimationDuration);
-        CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
-        CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;
 
         ChoreographyDirector = new SceneChoreographyDirector();
         ChoreographyDirector.ReactiveActorSpawnRequested += OnReactiveActorSpawnRequested;
@@ -282,6 +277,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         EffectsCatalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, classDefaults);
         EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested);
+        _actionWaits = new ScriptActionWaits(CutsceneDirector, StoryDirector, EffectsDirector);
+        CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
+        CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;
         EffectsRenderer = new WorldEffectsRenderer(levelRoot);
         EffectsDirector.VisualEffectStarted += OnVisualEffectStarted;
         EffectsDirector.VisualEffectStopped += EffectsRenderer.OnEffectStopped;
@@ -853,7 +851,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnCutsceneSequenceStarted(ActiveSequenceActor seq)
     {
-        _startedSequenceIdsThisAction.Add(seq.SequenceId);
+        _actionWaits.RecordSequenceStarted(seq.SequenceId);
         if (!seq.IsFirstPersonHands)
         {
             DoorState? door = seq.ActorRef != 0
@@ -2450,11 +2448,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     public void NotifyMovementGoalReached(string enemyLabel, string? goalName)
     {
-        if (!string.IsNullOrWhiteSpace(goalName))
-            _completedGoals.Add(goalName);
+        _actionWaits.RecordMovementGoalReached(enemyLabel, goalName);
         if (!string.IsNullOrWhiteSpace(enemyLabel))
         {
-            _completedGoals.Add(enemyLabel);
             ScriptRuntime.PublishMessage("MessageGoalComplete", enemyLabel, null,
                 new Dictionary<string, object?> { ["GoalName"] = goalName ?? "", ["AILabel"] = enemyLabel });
         }
@@ -2472,20 +2468,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         WorldActionDispatched?.Invoke(req);
 
         // Route cutscene, choreography, world effects, and movers cleanly!
-        _startedSequenceIdsThisAction.Clear();
-        bool cutsceneHandled = CutsceneDirector.HandleWorldAction(req);
-        if (_startedSequenceIdsThisAction.Count > 0 &&
-            ((req.ActionClass == "ActionPlayAnimation" &&
-                req.Args.TryGetValue("bWaitForCompletion", out var wc) && bool.TryParse(wc?.ToString(), out bool wcb) && wcb) ||
-             (req.ActionClass == "ActionPlayScriptedHandAnimation" &&
-                req.Args.TryGetValue("WaitForAnimationToFinish", out var wh) && bool.TryParse(wh?.ToString(), out bool whb) && whb)))
-        {
-            _sequenceWaits[(req.ScriptRef, req.ActionRef)] = (req, _startedSequenceIdsThisAction.ToArray());
-        }
-
+        bool cutsceneHandled = _actionWaits.DispatchCutsceneAction(req);
         bool choreographyHandled = ChoreographyDirector.HandleWorldAction(req);
         if (req.ActionClass == "ActionForcePlayerMove" && choreographyHandled)
-            _completedForceMoveRefs.Add(req.ActionRef);
+            _actionWaits.RecordForcedMoveCompleted(req.ActionRef);
         bool actorStateHandled = ActorStateDirector.HandleWorldAction(req);
         _propDynamics.HandleWorldAction(req);
         bool storyHandled = StoryDirector.HandleWorldAction(req);
@@ -2784,64 +2770,18 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         return false;
     }
 
-    public double? GetExpectedWorldActionDuration(WorldActionRequest request)
-    {
-        if (request.ActionClass == "ActionWaitForQuestLogToFinish" && !StoryDirector.IsWorldActionComplete(request))
-            return _activeRadioLogDuration;
+    public double? GetExpectedWorldActionDuration(WorldActionRequest request) =>
+        _actionWaits.GetExpectedDuration(request, _activeRadioLogDuration, GetExpectedDoorSequenceDuration);
 
-        if (request.ActionClass == "ActionPlayAnimation" &&
-            _sequenceWaits.TryGetValue((request.ScriptRef, request.ActionRef), out var wait) &&
-            ReferenceEquals(wait.Request, request))
-        {
-            var duration = _doors.Select(door => door.ScriptedPlayback)
-                .Where(playback => playback?.Active is { } sequence && wait.SequenceIds.Contains(sequence.SequenceId))
-                .Select(playback => playback!.ExpectedDuration)
-                .DefaultIfEmpty(0)
-                .Max();
-            if (duration > 0) return duration;
-        }
+    private double GetExpectedDoorSequenceDuration(IReadOnlyList<long> sequenceIds) =>
+        _doors.Select(door => door.ScriptedPlayback)
+            .Where(playback => playback?.Active is { } sequence && sequenceIds.Contains(sequence.SequenceId))
+            .Select(playback => playback!.ExpectedDuration)
+            .DefaultIfEmpty(0)
+            .Max();
 
-        return CutsceneDirector.GetExpectedHandActionDuration(request);
-    }
-
-    public bool IsWorldActionComplete(WorldActionRequest request)
-    {
-        if (StoryDirector.IsWorldActionComplete(request))
-            return true;
-
-        if (CutsceneDirector.IsWorldActionComplete(request))
-            return true;
-
-        if (request.ActionClass.Equals("ActionForcePlayerMove", StringComparison.OrdinalIgnoreCase))
-            return _completedForceMoveRefs.Contains(request.ActionRef);
-
-        if (request.ActionClass.Equals("ActionWaitUntilActorHasLanded", StringComparison.OrdinalIgnoreCase))
-            return _playerOnFloor;
-
-        if (request.ActionClass.Equals("ActionPlayEffectAndWaitForStart", StringComparison.OrdinalIgnoreCase))
-            return EffectsDirector.HasEffectStarted(request);
-
-        if (request.ActionClass.Equals("ActionStopScriptedHandAnimationSequence", StringComparison.OrdinalIgnoreCase))
-            return !CutsceneDirector.ActiveSequenceActors.Any(a => a.IsFirstPersonHands);
-
-        if (request.ActionClass.Equals("ActionWaitForGoal", StringComparison.OrdinalIgnoreCase))
-        {
-            string? goal = request.Args.TryGetValue("GoalName", out var gn) ? gn?.ToString() : null;
-            string? target = request.Args.TryGetValue("Target", out var tg) ? tg?.ToString()
-                           : (request.Args.TryGetValue("AILabel", out var ai) ? ai?.ToString() : null);
-            return (!string.IsNullOrWhiteSpace(goal) && _completedGoals.Contains(goal)) ||
-                   (!string.IsNullOrWhiteSpace(target) && _completedGoals.Contains(target));
-        }
-
-        if (request.ActionClass is "ActionPlayAnimation" or "ActionPlayScriptedHandAnimation")
-        {
-            return !_sequenceWaits.TryGetValue((request.ScriptRef, request.ActionRef), out var wait) ||
-                   !ReferenceEquals(wait.Request, request) ||
-                   !CutsceneDirector.ActiveSequenceActors.Any(a => wait.SequenceIds.Contains(a.SequenceId));
-        }
-
-        return false;
-    }
+    public bool IsWorldActionComplete(WorldActionRequest request) =>
+        _actionWaits.IsComplete(request, _playerOnFloor);
 
     public void OnUnimplementedAction(int scriptRef, int actionRef, string actionClass) =>
         DiagnosticsBuffer.RecordUnimplementedAction(ScriptRuntime.TimeSeconds, scriptRef, actionRef, actionClass);
