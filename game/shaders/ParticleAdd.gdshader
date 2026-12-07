@@ -10,8 +10,10 @@ uniform vec4 material_tint : source_color = vec4(1.0);
 uniform int particles_anim_h_frames = 1;
 uniform int particles_anim_v_frames = 1;
 uniform bool particles_anim_loop = false;
+varying vec2 tile_local_uv;
 
 void vertex() {
+    tile_local_uv = UV;
     mat4 mat_world = mat4(
         normalize(INV_VIEW_MATRIX[0]),
         normalize(INV_VIEW_MATRIX[1]),
@@ -37,7 +39,8 @@ void vertex() {
         frame = particles_anim_loop ? mod(frame, total_frames) : clamp(frame, 0.0, total_frames - 1.0);
         float col = mod(frame, h_frames);
         float row = floor(frame / h_frames);
-        UV = (UV + vec2(col, row)) / vec2(h_frames, v_frames);
+        vec2 inset_uv = mix(vec2(0.02), vec2(0.98), UV);
+        UV = (inset_uv + vec2(col, row)) / vec2(h_frames, v_frames);
     }
 }
 
@@ -54,6 +57,13 @@ void fragment() {
     float op = has_opacity_tex
         ? sample_channel(texture(opacity_tex, UV), opacity_channel)
         : (has_albedo_tex ? sample_channel(alb, opacity_channel) : 1.0);
+    float edge_mask = 1.0;
+    if (particles_anim_h_frames * particles_anim_v_frames > 1) {
+        edge_mask = smoothstep(0.0, 0.05, tile_local_uv.x)
+            * smoothstep(0.0, 0.05, 1.0 - tile_local_uv.x)
+            * smoothstep(0.0, 0.05, tile_local_uv.y)
+            * smoothstep(0.0, 0.05, 1.0 - tile_local_uv.y);
+    }
     ALBEDO = alb.rgb * material_tint.rgb * COLOR.rgb;
-    ALPHA = clamp(op * material_tint.a * COLOR.a, 0.0, 1.0);
+    ALPHA = clamp(op * edge_mask * material_tint.a * COLOR.a, 0.0, 1.0);
 }

@@ -1,7 +1,6 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
 
-uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_linear_mipmap;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_disable;
 uniform bool has_normal_tex = false;
 uniform float distortion_strength = 0.016;
@@ -44,14 +43,19 @@ void vertex() {
 void fragment() {
     vec2 centered = local_uv - vec2(0.5);
     float dist = length(centered);
-    float radial = smoothstep(0.5, 0.14, dist);
+    float radial = smoothstep(0.48, 0.14, dist);
     vec2 nxy = has_normal_tex
         ? (texture(normal_tex, UV).xy * 2.0 - 1.0)
         : (centered * -2.0);
     float fade = clamp(radial * COLOR.a, 0.0, 1.0);
-    vec2 refracted_uv = clamp(SCREEN_UV + nxy * distortion_strength * fade, vec2(0.001), vec2(0.999));
-    vec3 refracted = texture(screen_texture, refracted_uv).rgb;
-    float rim = smoothstep(0.22, 0.44, dist) * radial * 0.18;
-    ALBEDO = refracted + vec3(0.75, 0.85, 0.92) * rim;
-    ALPHA = fade * 0.85;
+    // Avoid opaque screen_texture stamping in Forward+: transparent fire and water are not in
+    // hint_screen_texture, so high-alpha refraction overwrites flames with the opaque skybox behind.
+    // Render a subtle glassy lens-sheen rim and specular highlight so transparents shine through.
+    float rim = smoothstep(0.24, 0.44, dist) * radial;
+    vec3 nrm = normalize(vec3(nxy * 0.85, 1.0));
+    float spec = pow(max(dot(nrm, normalize(vec3(-0.35, 0.65, 0.70))), 0.0), 18.0) * radial;
+    float strength_scale = clamp(distortion_strength / 0.016, 0.5, 1.4);
+    vec3 glass_tint = mix(vec3(0.72, 0.84, 0.90), vec3(1.0, 0.96, 0.88), spec);
+    ALBEDO = glass_tint * (0.35 * rim + 1.15 * spec);
+    ALPHA = clamp((rim * 0.22 + spec * 0.42 + radial * 0.03) * fade * strength_scale, 0.0, 0.48);
 }

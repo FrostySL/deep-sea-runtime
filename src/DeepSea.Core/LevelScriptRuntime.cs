@@ -550,6 +550,21 @@ public sealed partial class LevelScriptRuntime
     public bool IsWaitingForWorldAction(WorldActionRequest request) =>
         _active.TryGetValue(request.ScriptRef, out var execution) && ReferenceEquals(execution.WaitingOnWorld, request);
 
+    /// <summary>Returns true if any script triggered by <paramref name="senderLabel"/> is currently executing.</summary>
+    public bool IsSenderScriptActive(string? senderLabel)
+    {
+        if (string.IsNullOrWhiteSpace(senderLabel) || _active.Count == 0)
+            return false;
+        foreach (int scriptRef in _active.Keys)
+        {
+            if (_scripts.TryGetValue(scriptRef, out var script) &&
+                HasNativeSubscription(script.TriggeredBy) &&
+                MatchesSender(script.TriggeredBy, senderLabel))
+                return true;
+        }
+        return false;
+    }
+
     public ScriptRuntimeSnapshot CaptureSnapshot() => new(
         TimeSeconds,
         new Dictionary<string, object>(_globals, StringComparer.OrdinalIgnoreCase),

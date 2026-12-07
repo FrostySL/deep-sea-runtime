@@ -66,6 +66,8 @@ public sealed record PlayerSaveState(
     public IReadOnlyList<string>? DisabledVolumes { get; init; }
     public IReadOnlyList<string>? EnabledVolumes { get; init; }
     public VolumeStateSnapshot? VolumeSnapshot { get; init; }
+    public IReadOnlyList<string>? ActivatedSwitches { get; init; }
+    public IReadOnlyDictionary<int, int>? TriggerEnterCounts { get; init; }
 }
 
 public sealed record SetpiecePoseSnapshot(int ActorRef, string ClipName, double PositionSeconds);

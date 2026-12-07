@@ -183,6 +183,7 @@ public sealed record LevelInteractable(
     public string? FriendlyName { get; init; }
     public string? UseVerbText { get; init; }
     public bool IsHealingStation { get; init; }
+    public bool InitiallyUsable { get; init; } = true;
 }
 
 public sealed record LevelDestructible(
@@ -1208,8 +1209,20 @@ public static class BsmLevelLoader
             }
         }
 
-        if (handEffects is null && hasDischargeSpec)
+        if (handEffects is null &&
+            (hasDischargeSpec || scriptGraph.Nodes.Any(node => node.ClassName == "ActionPlayEffect")))
             handEffects = EffectsCatalogReader.Read(pkg, defaults);
+        if (handEffects is not null)
+        {
+            foreach (var list in handEffects.VisualEffects.Values)
+            {
+                foreach (var v in list)
+                {
+                    if (v.SpawnedMesh is { } spawnedMesh)
+                        LoadStaticMesh(spawnedMesh.StaticMeshReference);
+                }
+            }
+        }
         var equippedDischarge = handEffects?.TryGetFirstPersonVisuals("ElectricBoltAbility")
             .FirstOrDefault(binding => binding.SpecName.Equals(dischargeSpec, StringComparison.OrdinalIgnoreCase));
         if (equippedDischarge is not null)

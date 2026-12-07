@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json;
 using DeepSea.Core;
 using DeepSea.Packages;
 
@@ -10,9 +11,11 @@ internal static class LighthousePolishTests
     {
         CheckSpotConeHalfAngleMath(check);
         CheckVisualEffectLightLifetimes(check);
+        CheckVisualEffectMeshAndSoundCompletionTracking(check);
         CheckVehicleSocketYawCarryAndWraparound(check);
         CheckProjectorSkinIndexAndShutdown(check);
         CheckPeriodicSoundDeduplicationAndStop(check);
+        CheckSenderScriptActiveAndSavePersistence(check);
         CheckEmitterSubTemplateDefaultsAndStops(check);
     }
 
@@ -21,6 +24,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsLightingClassificationAndCones(originalRoot, check);
         CheckThreeMapsBathysphereTrajectoryScreenAndGlass(originalRoot, check);
         CheckThreeMapsSoundLoopSemanticsAndTriggerMaxEnter(originalRoot, check);
+        CheckThreeMapsSwitchInitialUsability(originalRoot, check);
         CheckThreeMapsEmitterScaleUniformSizeAndMaterials(originalRoot, check);
     }
 
@@ -100,6 +104,153 @@ internal static class LighthousePolishTests
             $"started={started.Count}, stopped={stopped.Count}");
     }
 
+    private static void CheckVisualEffectMeshAndSoundCompletionTracking(Action<string, bool, string?> check)
+    {
+        var beamMesh = new VisualEffectMeshBinding(
+            default, StaticMeshRef: 11009, DrawScale: 4f, DrawScale3D: Vector3.One,
+            LifeSpanSeconds: 0f, SpawnedLabel: "BeamCone");
+        var timedMesh = new VisualEffectMeshBinding(
+            default, StaticMeshRef: 11010, DrawScale: 1f, DrawScale3D: Vector3.One,
+            LifeSpanSeconds: 1.5f, SpawnedLabel: "TimedCone");
+
+        var periodicSound = new SoundEffectBinding(
+            "Choke", "ChokeSpec", ["choke_01"], 1f, 0f, 0f, Looping: false, AttachToSource: true)
+        {
+            IsLocal = true,
+            RepeatIntervalSeconds = new EffectScalarRange(4f, 6f),
+            LoopSoundLimit = 1,
+            Retriggerable = false
+        };
+        var simpleOneShot = new SoundEffectBinding(
+            "Click", "ClickSpec", ["click_01"], 1f, 0f, 0f, Looping: false, AttachToSource: false)
+        {
+            Retriggerable = true
+        };
+        var continuousLoop = new SoundEffectBinding(
+            "Hum", "HumSpec", ["hum_loop"], 1f, 0f, 0f, Looping: true, AttachToSource: false)
+        {
+            Retriggerable = false
+        };
+
+        var catalog = new EffectsCatalog(
+            new Dictionary<string, IReadOnlyList<SoundEffectBinding>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Choke"] = [periodicSound],
+                ["Click"] = [simpleOneShot],
+                ["Hum"] = [continuousLoop]
+            },
+            new Dictionary<string, IReadOnlyList<VisualEffectBinding>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["BeamCone"] =
+                [
+                    new VisualEffectBinding("BeamCone", "BeamSpec", "BeamClass",
+                        VisualEffectKind.Generic, "OutLight", AttachToSource: true)
+                    { SpawnedMesh = beamMesh }
+                ],
+                ["TimedCone"] =
+                [
+                    new VisualEffectBinding("TimedCone", "TimedSpec", "TimedClass",
+                        VisualEffectKind.Generic, "OutLight", AttachToSource: true)
+                    { SpawnedMesh = timedMesh }
+                ]
+            },
+            new Dictionary<string, IReadOnlyList<ModEffectBinding>>(StringComparer.OrdinalIgnoreCase));
+
+        var startedMeshes = new List<ActiveVisualEffect>();
+        var stoppedMeshes = new List<ActiveVisualEffect>();
+        var requestedSounds = new List<SoundEffectRequest>();
+        var director = new WorldEffectsDirector(catalog, (req, _) =>
+        {
+            requestedSounds.Add(req);
+            return Task.CompletedTask;
+        });
+        director.VisualEffectStarted += startedMeshes.Add;
+        director.VisualEffectStopped += stoppedMeshes.Add;
+
+        director.HandleWorldAction(new WorldActionRequest(0.0, 1, 1, "ActionPlayEffect",
+            new Dictionary<string, object?> { ["EffectTag"] = "BeamCone", ["ActorLabel"] = "RigA" }, []));
+        director.HandleWorldAction(new WorldActionRequest(0.0, 1, 2, "ActionPlayEffect",
+            new Dictionary<string, object?> { ["EffectTag"] = "TimedCone", ["ActorLabel"] = "RigA" }, []));
+        director.Update(1.6f);
+
+        bool meshOk = startedMeshes.Count == 2 &&
+                      startedMeshes[0].Mesh == beamMesh && startedMeshes[0].DurationSeconds is null &&
+                      startedMeshes[1].Mesh == timedMesh && startedMeshes[1].DurationSeconds == 1.5f &&
+                      stoppedMeshes.Count == 1 && stoppedMeshes[0].Tag == "TimedCone";
+
+        director.HandleWorldAction(new WorldActionRequest(2.0, 1, 3, "ActionPlayEffect",
+            new Dictionary<string, object?> { ["EffectTag"] = "Choke", ["ActorLabel"] = "Player" }, []));
+        director.HandleWorldAction(new WorldActionRequest(2.0, 1, 4, "ActionPlayEffect",
+            new Dictionary<string, object?> { ["EffectTag"] = "Click", ["ActorLabel"] = "Player" }, []));
+        director.HandleWorldAction(new WorldActionRequest(2.0, 1, 5, "ActionPlayEffect",
+            new Dictionary<string, object?> { ["EffectTag"] = "Hum", ["ActorLabel"] = "Player" }, []));
+
+        bool trackOk = requestedSounds.Count == 3 &&
+                       requestedSounds[0].Tag == "Choke" && requestedSounds[0].TrackCompletion &&
+                       requestedSounds[1].Tag == "Click" && !requestedSounds[1].TrackCompletion &&
+                       requestedSounds[2].Tag == "Hum" && !requestedSounds[2].TrackCompletion;
+
+        check("polish_b1_b3_visual_mesh_and_sound_completion_tracking",
+            meshOk && trackOk,
+            $"meshOk={meshOk}, trackOk={trackOk}");
+    }
+
+    private static void CheckSenderScriptActiveAndSavePersistence(Action<string, bool, string?> check)
+    {
+        var scripts = new[]
+        {
+            new ScriptDefinition(100, "SwitchScript", true, "MessageRAReacted", "TestSwitch", null, [200, 201])
+        };
+        var emptyArrays = new Dictionary<string, IReadOnlyList<int>>(StringComparer.OrdinalIgnoreCase);
+        var nodes = new[]
+        {
+            new ScriptActionNode(200, "ActionWait", new Dictionary<string, object?> { ["Seconds"] = 3.0f }, emptyArrays),
+            new ScriptActionNode(201, "ActionLog", new Dictionary<string, object?> { ["Text"] = "Done" }, emptyArrays)
+        };
+        var runtime = new LevelScriptRuntime(scripts, nodes, new NullTestScriptWorldHost());
+        bool before = runtime.IsSenderScriptActive("TestSwitch");
+        runtime.PublishMessage("MessageRAReacted", "TestSwitch");
+        bool during = runtime.IsSenderScriptActive("TestSwitch");
+        runtime.Advance(1.5);
+        bool midWait = runtime.IsSenderScriptActive("TestSwitch");
+        runtime.Advance(2.0);
+        bool after = runtime.IsSenderScriptActive("TestSwitch");
+
+        var save = new PlayerSaveState(
+            "0-Lighthouse.bsm", 1f, 2f, 3f, 0f, 0f, 100f, 100f, 0, 0, 0, 0, 0, 0, "Wrench",
+            [], [], [], ["FireSpreadTR"], null, null)
+        {
+            ActivatedSwitches = ["BathySwitch", "LoungeDoorControl"],
+            TriggerEnterCounts = new Dictionary<int, int> { [2472] = 1, [3001] = 2 }
+        };
+        string json = JsonSerializer.Serialize(save);
+        var roundTrip = JsonSerializer.Deserialize<PlayerSaveState>(json);
+        bool saveOk = roundTrip?.ActivatedSwitches is { Count: 2 } &&
+                      roundTrip.ActivatedSwitches.Contains("BathySwitch") &&
+                      roundTrip.TriggerEnterCounts is { Count: 2 } &&
+                      roundTrip.TriggerEnterCounts[3001] == 2;
+
+        // Legacy saves without ActivatedSwitches / TriggerEnterCounts must deserialize cleanly to null.
+        var legacySave = new PlayerSaveState(
+            "1-Medical.bsm", 0f, 0f, 0f, 0f, 0f, 100f, 100f, 0, 0, 0, 0, 0, 0, "Wrench",
+            [], [], [], [], null, null);
+        var legacyRoundTrip = JsonSerializer.Deserialize<PlayerSaveState>(JsonSerializer.Serialize(legacySave));
+        bool legacyOk = legacyRoundTrip is not null &&
+                        legacyRoundTrip.ActivatedSwitches is null &&
+                        legacyRoundTrip.TriggerEnterCounts is null;
+
+        check("polish_b3_sender_script_active_and_save_roundtrip",
+            !before && during && midWait && !after && saveOk && legacyOk,
+            $"before={before}, during={during}, midWait={midWait}, after={after}, saveOk={saveOk}, legacyOk={legacyOk}");
+    }
+
+    private sealed class NullTestScriptWorldHost : IScriptWorldHost
+    {
+        public IReadOnlyList<int> ResolveActorsByLabel(string label) => [];
+        public void OnWorldAction(WorldActionRequest request) { }
+        public void OnUnimplementedAction(int scriptRef, int actionRef, string actionClass) { }
+    }
+
     private static void CheckThreeMapsLightingClassificationAndCones(string originalRoot, Action<string, bool, string?> check)
     {
         string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
@@ -157,6 +308,16 @@ internal static class LighthousePolishTests
                 check("polish_b1_0_lighthouse_relays_cabin_and_headlight",
                     hasDimSpot3 && relayOmnisCorrect && spotConesWideEnough && cabinLightOmni && externalBeamsValid,
                     $"dimSpot3={hasDimSpot3}, relayOmnis={relayOmnisCorrect}, cones={spotConesWideEnough}, cabinOmni={cabinLightOmni}, beams={externalBeamsValid}");
+
+                var beamMesh = catalog.TryGetVisuals("Beam")
+                    .FirstOrDefault(v => v.SpawnedMesh is not null);
+                bool beamMeshOk = beamMesh is not null &&
+                                  string.Equals(beamMesh.AttachmentBone, "OutLight", StringComparison.OrdinalIgnoreCase) &&
+                                  beamMesh.SpawnedMesh is { StaticMeshRef: > 0, DrawScale: >= 3.9f and <= 4.1f } &&
+                                  level.StaticMeshes.ContainsKey(beamMesh.SpawnedMesh.StaticMeshRef);
+                check("polish_b1_0_lighthouse_beam_mesh_preloaded_for_outlight",
+                    beamMeshOk,
+                    $"found={beamMesh is not null}, bone={beamMesh?.AttachmentBone}, smRef={beamMesh?.SpawnedMesh?.StaticMeshRef}, scale={beamMesh?.SpawnedMesh?.DrawScale}");
             }
         }
     }
@@ -467,6 +628,32 @@ internal static class LighthousePolishTests
         }
     }
 
+    private static void CheckThreeMapsSwitchInitialUsability(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string medicalPath = Path.Combine(mapsDir, "1-Medical.bsm");
+        if (!File.Exists(medicalPath))
+            return;
+
+        var medical = BsmLevelLoader.LoadMap(medicalPath, null, null, decodeTextures: false);
+        var hallway = medical.Interactables.FirstOrDefault(i =>
+            i.Kind == InteractableKind.Switch &&
+            i.Label.Equals("MedicalHallwaySwitch", StringComparison.OrdinalIgnoreCase));
+        var chompers = medical.Interactables.FirstOrDefault(i =>
+            i.Kind == InteractableKind.Switch &&
+            i.Label.Equals("ChompersSwitch", StringComparison.OrdinalIgnoreCase));
+        var incinerator = medical.Interactables.FirstOrDefault(i =>
+            i.Kind == InteractableKind.Switch &&
+            i.Label.Equals("IncineratorSwitch", StringComparison.OrdinalIgnoreCase));
+
+        bool ok = hallway is { InitiallyUsable: false } &&
+                  chompers is { InitiallyUsable: true } &&
+                  incinerator is { InitiallyUsable: true };
+        check("polish_b3_1_medical_switch_initial_usability_from_bhudelements",
+            ok,
+            $"hallway={hallway?.InitiallyUsable}, chompers={chompers?.InitiallyUsable}, incinerator={incinerator?.InitiallyUsable}");
+    }
+
     private static void CheckEmitterSubTemplateDefaultsAndStops(Action<string, bool, string?> check)
     {
         var cameraDrip = new SubEmitterTemplate(
@@ -603,6 +790,22 @@ internal static class LighthousePolishTests
             check("polish_b4_0_lighthouse_drips_brine_mist_fire_and_bubbles",
                 dripsOk && brineOk && mistOk && dockMistOk && fireOk && bubblesOk,
                 $"drips={dripsOk}, brine={brineOk}, mist={mistOk}, dockMist={dockMistOk}, fire={fireOk}, bubbles={bubblesOk}");
+
+            bool introBubblesOk = level.EffectEmitters.TryGetValue("IntroBat_Bubbles", out var introBubbles) &&
+                                  introBubbles.SubEmitters.Count >= 1 &&
+                                  introBubbles.SubEmitters[0] is { BlendMode: EmitterBlendMode.Additive, MaterialRef: > 0 } introSub &&
+                                  level.Materials.TryGetValue(introSub.MaterialRef, out var introMat) &&
+                                  introMat.AlbedoTextureRef > 0;
+            bool bubblesLitOk = bubbles is not null && bubbles.SubEmitters[0].EnablePerPixelLighting;
+            bool dockWarmupOk = dockMist is not null && dockMist.SubEmitters[0].RelativeWarmupTime >= 0.9f;
+            var smoke = level.PlacedEmitters.FirstOrDefault(e =>
+                string.Equals(e.Label, "LargeFireSmoke", StringComparison.OrdinalIgnoreCase) &&
+                e.SubEmitters.Count > 0 && e.SubEmitters[0].LifetimeMax >= 5f);
+            bool smokeDragOk = smoke is not null && smoke.SubEmitters[0].VelocityLossAxes.Y >= 0.9f;
+
+            check("polish_b4_0_lighthouse_intro_bubbles_lit_bubbles_warmup_and_smoke_drag",
+                introBubblesOk && bubblesLitOk && dockWarmupOk && smokeDragOk,
+                $"introBubbles={introBubblesOk}, bubblesLit={bubblesLitOk}, dockWarmup={dockWarmupOk}, smokeDrag={smokeDragOk}");
         }
     }
 }

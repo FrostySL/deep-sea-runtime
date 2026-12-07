@@ -14,6 +14,7 @@ public sealed record ActiveVisualEffect(
     public FacingEmissionEffectBinding? FacingEmission { get; init; }
     public DepthOfFieldEffectBinding? DepthOfField { get; init; }
     public VisualEffectLightBinding? Light { get; init; }
+    public VisualEffectMeshBinding? Mesh { get; init; }
     public float? DepthOfFieldReleaseTime { get; init; }
 
     /// <summary>The lifetime of a one-shot effect. A null lifetime requires an explicit stop.</summary>
@@ -28,6 +29,7 @@ public sealed record SoundEffectRequest(
     public bool AttachToSource { get; init; }
     public bool IsLocal { get; init; }
     public EffectScalarRange DelaySeconds { get; init; }
+    public bool TrackCompletion { get; init; }
 }
 
 public sealed record DepthOfFieldFrame(float NearDepthMeters, float FocusDepthMeters, float FarDepthMeters, float Radius);
@@ -287,6 +289,8 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             lifetime = looping != true ? depthOfField.DurationSeconds : null;
         else if (binding.SpawnedLight is { } spawnedLight)
             lifetime = PositiveFinite(spawnedLight.LifeSpanSeconds) ? spawnedLight.LifeSpanSeconds : null;
+        else if (binding.SpawnedMesh is { } spawnedMesh)
+            lifetime = PositiveFinite(spawnedMesh.LifeSpanSeconds) ? spawnedMesh.LifeSpanSeconds : null;
         else if (looping != true && cameraAnimation is null)
         {
             // Rumble and screen classes are catalogued as visuals as well as camera feedback.
@@ -304,6 +308,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             FacingEmission = binding.FacingEmission,
             DepthOfField = depthOfField,
             Light = binding.SpawnedLight,
+            Mesh = binding.SpawnedMesh,
             DurationSeconds = lifetime
         };
         _visuals.Add(effect.InstanceId, effect);
@@ -365,7 +370,9 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         {
             AttachToSource = binding.AttachToSource,
             IsLocal = binding.IsLocal,
-            DelaySeconds = clipOffset == 0 ? binding.DelaySeconds : default
+            DelaySeconds = clipOffset == 0 ? binding.DelaySeconds : default,
+            TrackCompletion = !binding.Looping &&
+                              (!binding.Retriggerable || binding.LoopSoundLimit == 1 || binding.RepeatIntervalSeconds.Max > 0f)
         };
         requestId = sound.RequestId;
         _sounds.Add(sound.RequestId, sound);

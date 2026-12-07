@@ -156,6 +156,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public bool IsShockable { get; }
         public bool Collected { get; set; }
         public bool Activated { get; set; }
+        public bool IsOneShotSwitch { get; init; }
+        public double LastActivatedTime { get; set; } = double.NegativeInfinity;
         public MeshInstance3D? InitiallyHiddenPickupMesh { get; init; }
         public PickupAim? Aim { get; init; }
         public PickupState(LevelInteractable data, Node3D root, bool hasOriginalMesh, bool isShockable)
@@ -220,6 +222,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<string, List<int>> _lightRefsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
     private readonly Dictionary<long, (Light3D Node, int LightRef)> _effectLights = new();
+    private readonly Dictionary<long, Node3D> _effectMeshes = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
     private readonly Dictionary<int, MoverState> _lastMoverStates = new();
     private readonly List<long> _startedSequenceIdsThisAction = new();
@@ -526,6 +529,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 node.QueueFree();
         }
         _effectLights.Clear();
+        foreach (var (_, node) in _effectMeshes)
+        {
+            if (GodotObject.IsInstanceValid(node))
+                node.QueueFree();
+        }
+        _effectMeshes.Clear();
 
         foreach (var (lightRef, st) in _lightStatesByRef)
         {
@@ -1096,6 +1105,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 };
                 _interactables.Add(new PickupState(interactableData, holder, hasOriginalMesh: true, isShockable: false)
                 {
+                    IsOneShotSwitch = true,
                     Aim = PickupAim.ForStaticMesh(InteractableKind.Switch, spawnedStaticMeshInstance)
                 });
             }
@@ -1857,11 +1867,38 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             return;
         }
 
-        Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
-            ? _audio.GetViewport()?.GetCamera3D()
-            : null;
-        var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
-        EffectsRenderer.OnEffectStarted(effect, pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f), parent);
+        if (effect.Mesh is { } meshSpec)
+        {
+            SpawnEffectMesh(effect, meshSpec);
+            return;
+        }
+
+        Node3D? attachParent = null;
+        Vector3? effectPos = null;
+        if (effect.AttachToSource && !string.IsNullOrWhiteSpace(effect.AttachmentBone))
+        {
+            SetpieceRigState? targetRig = _setpieces.FirstOrDefault(sp =>
+                (effect.ActorRef > 0 && sp.ActorExportRef == effect.ActorRef) ||
+                (!string.IsNullOrWhiteSpace(effect.ActorLabel) &&
+                 (string.Equals(sp.Label, effect.ActorLabel, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(sp.ClassName, effect.ActorLabel, StringComparison.OrdinalIgnoreCase))));
+            if (targetRig?.NativeRig is { } rig && rig.FindSocket(effect.AttachmentBone) is { } socketNode)
+            {
+                rig.SyncBoneAttachments();
+                attachParent = socketNode;
+                effectPos = socketNode.IsInsideTree() ? socketNode.GlobalPosition : targetRig.Root.GlobalPosition;
+            }
+        }
+
+        if (attachParent is null)
+        {
+            Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
+                ? _audio.GetViewport()?.GetCamera3D()
+                : null;
+            (effectPos, attachParent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
+        }
+
+        EffectsRenderer.OnEffectStarted(effect, effectPos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f), attachParent);
     }
 
     private void OnVisualEffectStopped(ActiveVisualEffect effect)
@@ -1872,7 +1909,69 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (GodotObject.IsInstanceValid(spawned.Node))
                 spawned.Node.QueueFree();
         }
+        if (_effectMeshes.Remove(effect.InstanceId, out var spawnedMesh) &&
+            GodotObject.IsInstanceValid(spawnedMesh))
+        {
+            spawnedMesh.QueueFree();
+        }
         EffectsRenderer.OnEffectStopped(effect);
+    }
+
+    private void SpawnEffectMesh(ActiveVisualEffect effect, VisualEffectMeshBinding spec)
+    {
+        if (spec.StaticMeshRef <= 0 || !_sharedStaticMeshes.TryGetValue(spec.StaticMeshRef, out var arrayMesh) ||
+            arrayMesh.GetSurfaceCount() == 0)
+            return;
+
+        string label = !string.IsNullOrWhiteSpace(spec.SpawnedLabel) ? spec.SpawnedLabel : (effect.EffectClassName ?? effect.Tag);
+        var meshNode = new MeshInstance3D
+        {
+            Name = $"EffectMesh_{label}_{effect.InstanceId}",
+            Mesh = arrayMesh,
+            Scale = new Vector3(
+                spec.DrawScale * spec.DrawScale3D.X,
+                spec.DrawScale * spec.DrawScale3D.Y,
+                spec.DrawScale * spec.DrawScale3D.Z),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+        };
+
+        Node3D trackedNode = meshNode;
+        bool attached = false;
+        if (effect.AttachToSource && !string.IsNullOrWhiteSpace(effect.AttachmentBone))
+        {
+            SetpieceRigState? targetRig = _setpieces.FirstOrDefault(sp =>
+                (effect.ActorRef > 0 && sp.ActorExportRef == effect.ActorRef) ||
+                (!string.IsNullOrWhiteSpace(effect.ActorLabel) &&
+                 (string.Equals(sp.Label, effect.ActorLabel, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(sp.ClassName, effect.ActorLabel, StringComparison.OrdinalIgnoreCase))));
+            if (targetRig?.NativeRig is { } rig &&
+                rig.AttachChildNodeToBone(effect.AttachmentBone, meshNode, System.Numerics.Vector3.Zero,
+                    new UnrealRotator(0, 0, 0), $"EffectMeshHolder_{label}_{effect.InstanceId}", label) is { } holder)
+            {
+                rig.SyncBoneAttachments();
+                trackedNode = holder;
+                attached = true;
+            }
+        }
+
+        if (!attached)
+        {
+            Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
+                ? _audio.GetViewport()?.GetCamera3D()
+                : null;
+            var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
+            if (effect.AttachToSource && parent is not null && GodotObject.IsInstanceValid(parent))
+            {
+                parent.AddChild(meshNode);
+            }
+            else
+            {
+                meshNode.Position = pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f);
+                _runtimeRoot.AddChild(meshNode);
+            }
+        }
+
+        _effectMeshes[effect.InstanceId] = trackedNode;
     }
 
     private void SpawnEffectLight(ActiveVisualEffect effect, VisualEffectLightBinding spec)
@@ -1893,7 +1992,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightEnergy = enabled ? baseEnergy : 0f,
                 SpotRange = range,
                 SpotAngle = GodotLevelBuilder.SpotAngle(spec.ConeDegrees),
-                SpotAttenuation = range >= 12f ? 1.05f : 1.20f,
+                SpotAttenuation = GodotLevelBuilder.SpotAttenuation(range),
                 Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
                 Visible = enabled
             }
@@ -2688,6 +2787,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 ? originalMesh : null;
             _interactables.Add(new PickupState(item, root, hasOriginalMesh, isShockable)
             {
+                Activated = item.Kind == InteractableKind.Switch && !item.InitiallyUsable,
+                IsOneShotSwitch = item.Kind == InteractableKind.Switch &&
+                                  item.ClassName.Contains("BathysphereSwitch", StringComparison.OrdinalIgnoreCase),
                 InitiallyHiddenPickupMesh = hiddenPickupMesh,
                 Aim = PickupAim.ForStaticMesh(item.Kind, hiddenPickupMesh)
             });
@@ -3165,7 +3267,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var p in _interactables)
         {
             if (p.Collected || !p.Root.Visible || !p.Root.IsVisibleInTree()) continue;
-            if (p.Data.Kind == InteractableKind.Switch && p.Activated) continue;
+            if (p.Data.Kind == InteractableKind.Switch &&
+                (p.Activated || ScriptRuntime.IsSenderScriptActive(p.Data.Label))) continue;
             if (!PickupAim.TryGetScore(p.Aim, p.Root.GlobalPosition, camPos, camForward, out float score)) continue;
             if (score < bestScore) { bestScore = score; bestPickup = p; bestDoor = null; }
         }
@@ -3531,9 +3634,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void ActivateSwitch(PickupState sw, bool viaShock)
     {
-        if (sw.Activated)
+        if (sw.Activated ||
+            ScriptRuntime.IsSenderScriptActive(sw.Data.Label) ||
+            (ScriptRuntime.TimeSeconds - sw.LastActivatedTime < 0.6))
             return;
-        sw.Activated = true;
+        sw.LastActivatedTime = ScriptRuntime.TimeSeconds;
+        if (sw.IsOneShotSwitch)
+            sw.Activated = true;
         ClearLookHighlight();
         _audio.PlaySfx(viaShock ? "electro_bolt" : "switch");
         PublishObjectUsed(sw.Data.Label, sw.Data.ClassName, sw.Data.ActorExportRef, viaShock ? "Shocked" : "Used");
@@ -4351,7 +4458,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _propDynamics.CaptureSnapshot(),
         CaptureSetpiecePoses())
     {
-        VolumeSnapshot = VolumeDirector.CaptureSnapshot()
+        VolumeSnapshot = VolumeDirector.CaptureSnapshot(),
+        ActivatedSwitches = _interactables
+            .Where(i => i.Data.Kind == InteractableKind.Switch && i.Activated)
+            .Select(i => i.Data.Label)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList(),
+        TriggerEnterCounts = _triggerEnterCounts.Count > 0
+            ? new Dictionary<int, int>(_triggerEnterCounts)
+            : null
     };
 
     private List<SetpiecePoseSnapshot> CaptureSetpiecePoses()
@@ -4462,11 +4577,19 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             d.Collider.Disabled = !d.Data.BlocksPlayers ? !d.Data.CanBeUsed : d.Open;
         }
         var collected = new HashSet<string>(save.CollectedPickups, StringComparer.OrdinalIgnoreCase);
+        var activatedSwitches = save.ActivatedSwitches is not null
+            ? new HashSet<string>(save.ActivatedSwitches, StringComparer.OrdinalIgnoreCase)
+            : null;
         foreach (var p in _interactables)
         {
             p.Collected = collected.Contains(p.Data.Label);
             if (p.Data.Kind == InteractableKind.Switch)
-                p.Activated = false;
+            {
+                p.Activated = activatedSwitches is not null
+                    ? activatedSwitches.Contains(p.Data.Label)
+                    : !p.Data.InitiallyUsable;
+                p.LastActivatedTime = double.NegativeInfinity;
+            }
             p.Root.Visible = !p.Collected && p.InitiallyHiddenPickupMesh is null;
             if (_actorNodes.TryGetValue(p.Data.ActorExportRef, out var nodes))
                 foreach (var node in nodes)
@@ -4481,9 +4604,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _triggerEnterCounts.Clear();
         _triggeredOnce.Clear();
         foreach (var t in save.TriggeredOnceZones) _triggeredOnce.Add(t);
+        if (save.TriggerEnterCounts is not null)
+        {
+            foreach (var (triggerRef, count) in save.TriggerEnterCounts)
+                if (count > 0)
+                    _triggerEnterCounts[triggerRef] = count;
+        }
         foreach (var tz in _level.TriggerZones)
         {
-            if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label))
+            if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label) &&
+                !_triggerEnterCounts.ContainsKey(tz.ActorExportRef))
                 _triggerEnterCounts[tz.ActorExportRef] = Math.Max(1, tz.MaxEnterCount);
         }
         if (save.ScriptSnapshot is not null)

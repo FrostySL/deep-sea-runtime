@@ -39,6 +39,7 @@ public sealed record SubEmitterTemplate(
     public IReadOnlyList<EmitterSizeStop>? SizeStops { get; init; }
     public int MaterialRef { get; init; }
     public float VelocityLoss { get; init; }
+    public Vector3 VelocityLossAxes { get; init; }
     public bool UseRandomSubdivision { get; init; }
     public bool SpinParticles { get; init; }
     public float StartSpinMinDegrees { get; init; }
@@ -46,6 +47,8 @@ public sealed record SubEmitterTemplate(
     public float SpinSpeedMinDegPerSec { get; init; }
     public float SpinSpeedMaxDegPerSec { get; init; }
     public bool IsOneShot { get; init; }
+    public float RelativeWarmupTime { get; init; }
+    public bool EnablePerPixelLighting { get; init; }
 }
 
 public sealed record PlacedEmitterActor(
@@ -331,7 +334,10 @@ public sealed class EmitterReader
             props, (lifeMin + lifeMax) * 0.5f, colorStops, colorStart, colorEnd);
 
         var sizeStops = ReadSizeStops(subPkg, props);
-        float velocityLoss = ReadVelocityLoss(subPkg, props);
+        var velocityLossAxes = ReadVelocityLossAxes(subPkg, props, cameraSpace);
+        float velocityLoss = MathF.Max(velocityLossAxes.X, MathF.Max(velocityLossAxes.Y, velocityLossAxes.Z));
+        float relativeWarmupTime = Math.Clamp(Number(props, "RelativeWarmupTime", 0f), 0f, 4f);
+        bool enablePerPixelLighting = props.GetBool("EnablePerPixelLighting", false);
         bool spinParticles = props.GetBool("SpinParticles", false);
         float startSpinMin = 0f, startSpinMax = 0f, spinSpeedMin = 0f, spinSpeedMax = 0f;
         if (spinParticles)
@@ -386,13 +392,16 @@ public sealed class EmitterReader
             SizeStops = sizeStops,
             MaterialRef = resolvedMaterialRef,
             VelocityLoss = velocityLoss,
+            VelocityLossAxes = velocityLossAxes,
             UseRandomSubdivision = useRandomSubdivision,
             SpinParticles = spinParticles,
             StartSpinMinDegrees = startSpinMin,
             StartSpinMaxDegrees = startSpinMax,
             SpinSpeedMinDegPerSec = spinSpeedMin,
             SpinSpeedMaxDegPerSec = spinSpeedMax,
-            IsOneShot = isOneShot
+            IsOneShot = isOneShot,
+            RelativeWarmupTime = relativeWarmupTime,
+            EnablePerPixelLighting = enablePerPixelLighting
         };
     }
 
@@ -505,15 +514,21 @@ public sealed class EmitterReader
         return (MathF.Min(lo, hi), MathF.Max(lo, hi));
     }
 
-    private static float ReadVelocityLoss(UnrealPackage owner, PropertyBag props)
+    private static Vector3 ReadVelocityLossAxes(UnrealPackage owner, PropertyBag props, bool cameraSpace)
     {
         if (ReadStruct(owner, props, "VelocityLossRange") is not { } range)
-            return 0f;
+            return Vector3.Zero;
         var (x0, x1) = ReadRange(owner, range, "X", 0f, 0f);
         var (y0, y1) = ReadRange(owner, range, "Y", 0f, 0f);
         var (z0, z1) = ReadRange(owner, range, "Z", 0f, 0f);
-        float avg = (MathF.Abs(x0 + x1) + MathF.Abs(y0 + y1) + MathF.Abs(z0 + z1)) / 6f;
-        return float.IsFinite(avg) ? MathF.Max(0f, avg) : 0f;
+        float ueX = MathF.Max(0f, (MathF.Abs(x0) + MathF.Abs(x1)) * 0.5f);
+        float ueY = MathF.Max(0f, (MathF.Abs(y0) + MathF.Abs(y1)) * 0.5f);
+        float ueZ = MathF.Max(0f, (MathF.Abs(z0) + MathF.Abs(z1)) * 0.5f);
+        if (!float.IsFinite(ueX)) ueX = 0f;
+        if (!float.IsFinite(ueY)) ueY = 0f;
+        if (!float.IsFinite(ueZ)) ueZ = 0f;
+        // Map UE axes to Godot axes (world: UE X,Y,Z -> Godot X,Z,Y; camera: UE X,Y,Z -> Godot X,Y,Z).
+        return cameraSpace ? new Vector3(ueX, ueY, ueZ) : new Vector3(ueX, ueZ, ueY);
     }
 
     private static IReadOnlyList<EmitterSizeStop>? ReadSizeStops(UnrealPackage owner, PropertyBag props)
@@ -586,7 +601,14 @@ public sealed class EmitterReader
         UnrealColor SampleBase(float t)
         {
             if (stops is not { Count: > 0 })
-                return DefaultWhite;
+            {
+                float u = Math.Clamp(t, 0f, 1f);
+                return new UnrealColor(
+                    (byte)Math.Clamp(MathF.Round(colorStart.R + (colorEnd.R - colorStart.R) * u), 0, 255),
+                    (byte)Math.Clamp(MathF.Round(colorStart.G + (colorEnd.G - colorStart.G) * u), 0, 255),
+                    (byte)Math.Clamp(MathF.Round(colorStart.B + (colorEnd.B - colorStart.B) * u), 0, 255),
+                    (byte)Math.Clamp(MathF.Round(colorStart.A + (colorEnd.A - colorStart.A) * u), 0, 255));
+            }
             if (t <= stops[0].Time) return stops[0].Color;
             if (t >= stops[^1].Time) return stops[^1].Color;
             for (int i = 0; i < stops.Count - 1; i++)

@@ -434,8 +434,10 @@ public partial class AudioManager : Node
         if ((_muted && !radio) || _exiting) return false;
         bool silentDriver = AudioServer.GetDriverName() == "Dummy" && !_recordingMovie;
         if (silentDriver) start = null;
-        // A local, finite scene layer owns its channel through the authored sequence.
-        bool sceneSound = radio || (start is not null && request.IsLocal && !request.Looping);
+        // Track completion on dedicated channels for radio logs, authored local scene layers,
+        // and non-retriggerable / periodic finite world sounds so LoopSoundLimit and StopEffect stay accurate.
+        bool sceneSound = radio || (!request.Looping && !silentDriver &&
+            ((start is not null && request.IsLocal) || request.TrackCompletion));
         bool simulateRadio = radio && (_muted || silentDriver);
         var candidates = new List<string>(request.CandidateSoundNames.Count + 2);
         candidates.AddRange(request.CandidateSoundNames);

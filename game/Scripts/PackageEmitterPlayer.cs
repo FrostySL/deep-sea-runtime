@@ -41,14 +41,21 @@ public sealed class PackageEmitterPlayer
         public long InstanceId { get; }
         public Node3D Root { get; }
         public List<CpuParticles3D> Particles { get; }
+        public Node3D? FollowTarget { get; }
         public float? AutoDestroyAge { get; }
         public float Age { get; set; }
 
-        public EffectEmitterEntry(long instanceId, Node3D root, List<CpuParticles3D> particles, float? autoDestroyAge)
+        public EffectEmitterEntry(
+            long instanceId,
+            Node3D root,
+            List<CpuParticles3D> particles,
+            Node3D? followTarget,
+            float? autoDestroyAge)
         {
             InstanceId = instanceId;
             Root = root;
             Particles = particles;
+            FollowTarget = followTarget;
             AutoDestroyAge = autoDestroyAge;
         }
     }
@@ -60,9 +67,10 @@ public sealed class PackageEmitterPlayer
     private readonly Node3D _effectRoot;
     private readonly ImageTexture _fallbackTexture;
     private readonly Shader? _alphaShader;
+    private readonly Shader? _alphaLitShader;
     private readonly Shader? _addShader;
     private readonly Shader? _distortionShader;
-    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop), Material> _materialCache = new();
+    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit), Material> _materialCache = new();
     private readonly List<PlacedEmitterEntry> _placed = new();
     private readonly Dictionary<int, PlacedEmitterEntry> _placedByActorRef = new();
     private readonly Dictionary<string, List<PlacedEmitterEntry>> _placedByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -83,6 +91,7 @@ public sealed class PackageEmitterPlayer
         container.AddChild(_effectRoot);
         _fallbackTexture = fallbackParticleTexture ?? CreateSoftCircleTexture();
         _alphaShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAlpha.gdshader");
+        _alphaLitShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAlphaLit.gdshader");
         _addShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAdd.gdshader");
         _distortionShader = ResourceLoader.Load<Shader>("res://shaders/ParticleDistortion.gdshader");
     }
@@ -192,11 +201,25 @@ public sealed class PackageEmitterPlayer
 
         StopEffectEmitter(instanceId);
 
+        bool needsParentBasis = template.SubEmitters.Any(s =>
+            s.CoordinateSystem is EmitterCoordinateSystem.Relative or EmitterCoordinateSystem.Camera);
+        Node3D? followTarget = null;
         var root = new Node3D { Name = $"FXEmitter_{template.ClassName}_{instanceId}" };
         if (attachToSource && attachParent is not null && GodotObject.IsInstanceValid(attachParent))
         {
-            root.Position = Vector3.Zero;
-            attachParent.AddChild(root);
+            if (needsParentBasis)
+            {
+                root.Position = Vector3.Zero;
+                attachParent.AddChild(root);
+            }
+            else
+            {
+                // UE2 Independent/World sub-emitters author offsets and velocities in upright world
+                // space even when attached to rotated or inverted skeleton sockets (e.g. BatBubbles).
+                root.Position = attachParent.IsInsideTree() ? attachParent.GlobalPosition : worldPos;
+                _effectRoot.AddChild(root);
+                followTarget = attachParent;
+            }
         }
         else
         {
@@ -228,6 +251,7 @@ public sealed class PackageEmitterPlayer
             instanceId,
             root,
             particles,
+            followTarget,
             allFinite ? MathF.Max(0.5f, maxDuration) : null);
         return true;
     }
@@ -320,16 +344,26 @@ public sealed class PackageEmitterPlayer
             }
         }
 
-        if (_effectEmitters.Count > 0 && dt > 0f)
+        if (_effectEmitters.Count > 0)
         {
             List<long>? expired = null;
             foreach (var (id, entry) in _effectEmitters)
             {
-                entry.Age += dt;
-                if (entry.AutoDestroyAge is float maxAge && entry.Age >= maxAge)
+                if (entry.FollowTarget is { } target &&
+                    GodotObject.IsInstanceValid(target) &&
+                    target.IsInsideTree() &&
+                    GodotObject.IsInstanceValid(entry.Root))
                 {
-                    expired ??= new List<long>();
-                    expired.Add(id);
+                    entry.Root.GlobalPosition = target.GlobalPosition;
+                }
+                if (dt > 0f)
+                {
+                    entry.Age += dt;
+                    if (entry.AutoDestroyAge is float maxAge && entry.Age >= maxAge)
+                    {
+                        expired ??= new List<long>();
+                        expired.Add(id);
+                    }
                 }
             }
 
@@ -437,6 +471,49 @@ public sealed class PackageEmitterPlayer
 
         var velMin = ToGodot(sub.VelocityMin);
         var velMax = ToGodot(sub.VelocityMax);
+        var gravity = ToGodot(sub.Acceleration);
+        var lossAxes = ToGodot(sub.VelocityLossAxes);
+        float linearDamping = 0f;
+
+        // UE2 VelocityLoss is exponential per-axis drag (dv/dt = acc - loss*v), which approaches
+        // terminal velocity acc/loss instead of accelerating linearly forever. Fold damped axes
+        // into their analytical UE2 average displacement velocity so rising smoke/embers stay bounded.
+        if (lossAxes.LengthSquared() > 1e-4f)
+        {
+            static float DampedAxisVelocity(float v0, float acc, float loss, float duration)
+            {
+                if (loss <= 0.05f) return v0;
+                float vTerm = acc / loss;
+                float expTerm = 1f - MathF.Exp(-loss * duration);
+                return vTerm + (v0 - vTerm) * (expTerm / MathF.Max(1e-4f, loss * duration));
+            }
+
+            if (lossAxes.X > 0.05f)
+            {
+                velMin.X = DampedAxisVelocity(velMin.X, gravity.X, lossAxes.X, avgLife);
+                velMax.X = DampedAxisVelocity(velMax.X, gravity.X, lossAxes.X, avgLife);
+                gravity.X = 0f;
+            }
+            if (lossAxes.Y > 0.05f)
+            {
+                velMin.Y = DampedAxisVelocity(velMin.Y, gravity.Y, lossAxes.Y, avgLife);
+                velMax.Y = DampedAxisVelocity(velMax.Y, gravity.Y, lossAxes.Y, avgLife);
+                gravity.Y = 0f;
+            }
+            if (lossAxes.Z > 0.05f)
+            {
+                velMin.Z = DampedAxisVelocity(velMin.Z, gravity.Z, lossAxes.Z, avgLife);
+                velMax.Z = DampedAxisVelocity(velMax.Z, gravity.Z, lossAxes.Z, avgLife);
+                gravity.Z = 0f;
+            }
+            float avgDampedSpeed = ((velMin + velMax) * 0.5f).Length();
+            linearDamping = Math.Clamp(avgDampedSpeed * 0.18f / MathF.Max(0.5f, avgLife), 0.05f, 1.5f);
+        }
+        else if (sub.VelocityLoss > 0.01f)
+        {
+            linearDamping = sub.VelocityLoss;
+        }
+
         Vector3 avgVel = (velMin + velMax) * 0.5f;
         Vector3 velHalf = (velMax - velMin) * 0.5f;
         float avgSpeed = avgVel.Length();
@@ -487,6 +564,9 @@ public sealed class PackageEmitterPlayer
         }
 
         bool isCameraSpace = sub.CoordinateSystem == EmitterCoordinateSystem.Camera;
+        float warmupSeconds = sub.RelativeWarmupTime > 0.01f
+            ? MathF.Min(avgLife * sub.RelativeWarmupTime, 12f)
+            : MathF.Min(avgLife, 2.5f);
         var p = new CpuParticles3D
         {
             Name = $"{sub.ClassName}_{index}",
@@ -496,10 +576,10 @@ public sealed class PackageEmitterPlayer
             Lifetime = avgLife,
             LifetimeRandomness = lifeRandomness,
             OneShot = oneShot,
-            Preprocess = (!oneShot && emitting && !isCameraSpace) ? MathF.Min(avgLife, 2.5f) : 0f,
+            Preprocess = (!oneShot && emitting && !isCameraSpace) ? warmupSeconds : 0f,
             Explosiveness = oneShot ? 0.85f : 0.1f,
             LocalCoords = sub.CoordinateSystem is EmitterCoordinateSystem.Relative or EmitterCoordinateSystem.Camera,
-            Gravity = ToGodot(sub.Acceleration),
+            Gravity = gravity,
             Direction = dir,
             Spread = spread,
             InitialVelocityMin = initVelMin,
@@ -521,10 +601,10 @@ public sealed class PackageEmitterPlayer
             p.ScaleAmountCurve = curve;
         }
 
-        if (sub.VelocityLoss > 0.01f)
+        if (linearDamping > 0.01f)
         {
-            p.DampingMin = sub.VelocityLoss * 0.5f;
-            p.DampingMax = sub.VelocityLoss;
+            p.DampingMin = linearDamping * 0.5f;
+            p.DampingMax = linearDamping;
         }
 
         if (sub.SpinParticles)
@@ -634,7 +714,7 @@ public sealed class PackageEmitterPlayer
     private Material GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook)
     {
         bool effectiveLoop = loopFlipbook && !sub.UseRandomSubdivision;
-        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop);
+        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, sub.EnablePerPixelLighting);
         if (_materialCache.TryGetValue(key, out var cached))
             return cached;
 
@@ -643,8 +723,11 @@ public sealed class PackageEmitterPlayer
             ? rm
             : null;
 
-        var effectiveBlend = (sub.BlendMode == EmitterBlendMode.Distortion ||
-                              (resolvedMat is not null && resolvedMat.DistortionStrength > 0f))
+        // Only route a material to the refraction-only shader when it carries no diffuse/emissive
+        // texture of its own (e.g. AirBlast_Shader lens drips). Textured additive/translucent effects
+        // with DistortionStrength (e.g. Bubbles_sequence) must keep their authored blend and texture.
+        bool isRefractionOnly = resolvedMat is { DistortionStrength: > 0f, AlbedoTextureRef: 0, EmissionTextureRef: 0 };
+        var effectiveBlend = (sub.BlendMode == EmitterBlendMode.Distortion || isRefractionOnly)
             ? EmitterBlendMode.Distortion
             : sub.BlendMode;
 
@@ -702,7 +785,13 @@ public sealed class PackageEmitterPlayer
             return _materialCache[key] = opaqueMat;
         }
 
-        Shader? chosenShader = effectiveBlend == EmitterBlendMode.Additive ? _addShader : _alphaShader;
+        bool useLitAlpha = effectiveBlend != EmitterBlendMode.Additive &&
+                           sub.EnablePerPixelLighting &&
+                           resolvedMat is { EmissionTextureRef: 0 } &&
+                           _alphaLitShader is not null;
+        Shader? chosenShader = effectiveBlend == EmitterBlendMode.Additive
+            ? _addShader
+            : (useLitAlpha ? _alphaLitShader : _alphaShader);
         if (chosenShader is not null)
         {
             var shMat = new ShaderMaterial { Shader = chosenShader };
@@ -789,6 +878,15 @@ public sealed class PackageEmitterPlayer
             shMat.SetShaderParameter("has_opacity_tex", hasOpacity);
             if (opTex is not null)
                 shMat.SetShaderParameter("opacity_tex", opTex);
+            if (useLitAlpha)
+            {
+                Texture2D? normTex = (resolvedMat is { NormalTextureRef: > 0 } && _level is not null && _matFactory is not null)
+                    ? _matFactory.GetTexture(resolvedMat.NormalTextureRef, _level)
+                    : null;
+                shMat.SetShaderParameter("has_normal_tex", normTex is not null);
+                if (normTex is not null)
+                    shMat.SetShaderParameter("normal_tex", normTex);
+            }
             shMat.SetShaderParameter("opacity_channel", opChannel);
             shMat.SetShaderParameter("material_tint", tint);
             shMat.SetShaderParameter("particles_anim_h_frames", Math.Max(1, sub.SubdivisionsU));

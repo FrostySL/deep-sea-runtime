@@ -638,9 +638,7 @@ public static class GodotLevelBuilder
                     LightEnergy = effectiveEnergy,
                     SpotRange = range,
                     SpotAngle = SpotAngle(l.ConeDegrees),
-                    SpotAttenuation = l.IsHeroBeacon && l.RangeMeters >= 40f
-                        ? 0.85f
-                        : (l.RangeMeters >= 12f || projectorTex is not null ? 1.00f : 1.15f),
+                    SpotAttenuation = SpotAttenuation(l.RangeMeters, l.IsHeroBeacon, projectorTex is not null),
                     LightProjector = projectorTex,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
@@ -1129,8 +1127,15 @@ public static class GodotLevelBuilder
     internal static float OmniEnergy(float brightness) =>
         brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.95f, 0f, 6.2f);
     internal static float SpotEnergy(float brightness) =>
-        brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.85f, 0f, 6.2f) * 1.25f;
+        brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.85f, 0f, 8.0f) * 1.25f;
     internal static float SpotAngle(float degrees) => Math.Clamp(degrees, 8f, 82f);
+    internal static float SpotAttenuation(float rangeMeters, bool isHeroBeacon = false, bool hasProjector = false)
+    {
+        if (isHeroBeacon && rangeMeters >= 40f) return 0.85f;
+        if (rangeMeters >= 20f) return 0.40f;
+        if (rangeMeters >= 12f || hasProjector) return 0.72f;
+        return 1.12f;
+    }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 

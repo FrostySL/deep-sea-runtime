@@ -30,6 +30,9 @@ internal static class InteractableMetadataReader
                 var item = isPickup ? ReadPickupItem(package, defaults, effective) : null;
                 var kind = isMachine ? InteractableKind.VendingOrStation :
                     isPickup ? ClassifyPickup(package, defaults, actor, item, legacyKind) : legacyKind!.Value;
+                bool showHudElements = !properties.TryGet("bShowHudElements", out var hudProp) ||
+                                       hudProp.Value is not bool bHud || bHud;
+                bool initiallyUsable = properties.GetBool("bCanBeUsed", true) && showHudElements;
                 interactables.Add(new(actor.Actor.Index, actor.Actor.Name, actor.ClassName, label, kind,
                     location.HasValue ? UnrealCoords.ToGodotPoint(location.Value) : actor.Position,
                     BsmLevelLoader.ReadYaw(properties))
@@ -40,7 +43,8 @@ internal static class InteractableMetadataReader
                     FriendlyName = ReadName(properties, "FriendlyName"),
                     UseVerbText = ReadName(properties, "UseVerbText"),
                     IsHealingStation = isMachine &&
-                        defaults.IsDerivedFrom(package, actor.Actor.ClassIndex, "HealthStation")
+                        defaults.IsDerivedFrom(package, actor.Actor.ClassIndex, "HealthStation"),
+                    InitiallyUsable = initiallyUsable
                 });
             }
 

@@ -31,6 +31,14 @@ public sealed record VisualEffectLightBinding(
     float LifeSpanSeconds,
     string? SpawnedLabel);
 
+public sealed record VisualEffectMeshBinding(
+    PackageObjectReference StaticMeshReference,
+    int StaticMeshRef,
+    float DrawScale,
+    Vector3 DrawScale3D,
+    float LifeSpanSeconds,
+    string? SpawnedLabel);
+
 public sealed record VisualEffectBinding(string Tag, string SpecName, string? EffectClassName,
     VisualEffectKind Kind, string? AttachmentBone, bool AttachToSource)
 {
@@ -38,6 +46,7 @@ public sealed record VisualEffectBinding(string Tag, string SpecName, string? Ef
     public FacingEmissionEffectBinding? FacingEmission { get; init; }
     public DepthOfFieldEffectBinding? DepthOfField { get; init; }
     public VisualEffectLightBinding? SpawnedLight { get; init; }
+    public VisualEffectMeshBinding? SpawnedMesh { get; init; }
 }
 
 public sealed record CameraAnimationBinding(string ClipName, bool Loop, bool ApplyRotationToPlayer)
@@ -166,6 +175,9 @@ public static partial class EffectsCatalogReader
         var cameraSettings = new Dictionary<int, CameraAnimationBinding?>();
         var depthOfFieldSettings = new Dictionary<int, DepthOfFieldEffectBinding?>();
         var lightSettings = new Dictionary<int, VisualEffectLightBinding?>();
+        var meshSettings = new Dictionary<int, VisualEffectMeshBinding?>();
+        var materialCache = new Dictionary<int, ResolvedMaterial>();
+        var textureSizeCache = new Dictionary<int, (int Width, int Height)>();
         var modSpecs = new Dictionary<string, ModEffectBinding>(StringComparer.OrdinalIgnoreCase);
         var boundSoundSpecs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var responses = new List<(ExportEntry Export, string SpecClass)>();
@@ -245,13 +257,19 @@ public static partial class EffectsCatalogReader
                                     if (!lightSettings.TryGetValue(effect.Reference, out var spawnedLight))
                                         lightSettings[effect.Reference] = spawnedLight =
                                             ReadVisualEffectLight(package, defaults, effect.Reference);
+                                    if (!meshSettings.TryGetValue(effect.Reference, out var spawnedMesh))
+                                        meshSettings[effect.Reference] = spawnedMesh =
+                                            spawnedLight is null
+                                                ? ReadVisualEffectMesh(package, defaults, effect.Reference, materialCache, textureSizeCache)
+                                                : null;
                                     Add(visuals, tag, new VisualEffectBinding(tag, specification.Name, effect.Name,
                                         kind, specification.AttachmentBone, specification.AttachToSource)
                                     {
                                         CameraAnimation = camera,
                                         FacingEmission = ReadFacingEmission(package, defaults, specification, effect.Reference),
                                         DepthOfField = depthOfField,
-                                        SpawnedLight = spawnedLight
+                                        SpawnedLight = spawnedLight,
+                                        SpawnedMesh = spawnedMesh
                                     });
                                     AddVisualFeedback(mods, tag, specification.Name, effect.Name);
                                     if (handSource)
@@ -335,6 +353,75 @@ public static partial class EffectsCatalogReader
         float lifeSpan = float.IsFinite(rawLife) && rawLife > 0f ? rawLife : 0f;
         string? label = BsmLevelLoader.ResolveClassLabel(defaults, resolved);
         return new(color, brightness, radius, lightType, lightEffect, coneDeg, period, lifeSpan, label);
+    }
+
+    private static VisualEffectMeshBinding? ReadVisualEffectMesh(
+        UnrealPackage package,
+        ClassDefaultsReader defaults,
+        int reference,
+        Dictionary<int, ResolvedMaterial> materialCache,
+        Dictionary<int, (int Width, int Height)> textureSizeCache)
+    {
+        if (defaults.ResolveExport(new(package, reference), package) is not { } resolved ||
+            resolved.Package.GetExport(resolved.Index) is not { ClassIndex: 0 } ||
+            defaults.IsDerivedFrom(resolved.Package, resolved.Index, "Light") ||
+            defaults.IsDerivedFrom(resolved.Package, resolved.Index, "Emitter") ||
+            defaults.IsDerivedFrom(resolved.Package, resolved.Index, "TemporaryScreenEffect"))
+            return null;
+
+        var cls = defaults.ResolveClass(resolved.Package, resolved.Index);
+        var props = cls.Properties;
+        if (props.GetBool("bHidden", false))
+            return null;
+        if (props.TryGet("DrawType", out var dtProp) && dtProp.Value is int dt && dt == 0)
+            return null;
+
+        int rawMeshRef = props.GetObjectRef("StaticMesh", 0);
+        if (rawMeshRef == 0)
+            return null;
+
+        var meshOwner = cls.GetPropertyOwner("StaticMesh") ?? resolved.Package;
+        if (defaults.ResolveExport(new(meshOwner, rawMeshRef), package) is not { } meshSource ||
+            meshSource.Index <= 0 ||
+            meshSource.Package.GetExport(meshSource.Index) is not { } meshExport ||
+            !meshSource.Package.GetClassName(meshExport).Equals("StaticMesh", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        // Only bind translucent/additive/light-beam static meshes (e.g. volumetric light shafts)
+        // so opaque collision helpers or physics props are never spawned as standalone visual effects.
+        var smData = StaticMeshReader.TryRead(meshSource.Package, meshSource.Index);
+        if (smData is null || smData.Sections.Length == 0)
+            return null;
+
+        bool hasVolumetricOrBeamMaterial = false;
+        foreach (var sec in smData.Sections)
+        {
+            if (sec.MaterialRef <= 0)
+                continue;
+            var mat = meshSource.Package == package
+                ? MaterialReader.Resolve(package, sec.MaterialRef, materialCache, textureSizeCache)
+                : MaterialReader.Resolve(meshSource.Package, sec.MaterialRef, new Dictionary<int, ResolvedMaterial>(), new Dictionary<int, (int, int)>());
+            if (mat.ShaderKind == MaterialShaderKind.LightBeam || mat.BlendMode == MaterialBlendMode.Additive)
+            {
+                hasVolumetricOrBeamMaterial = true;
+                break;
+            }
+        }
+        if (!hasVolumetricOrBeamMaterial)
+            return null;
+
+        float rawScale = props.GetFloat("DrawScale", 1f);
+        float drawScale = float.IsFinite(rawScale) && rawScale > 0.001f ? Math.Clamp(rawScale, 0.01f, 64f) : 1f;
+        var rawScale3D = props.GetVector3("DrawScale3D") ?? Vector3.One;
+        var drawScale3D = new Vector3(
+            float.IsFinite(rawScale3D.X) && MathF.Abs(rawScale3D.X) > 0.001f ? rawScale3D.X : 1f,
+            float.IsFinite(rawScale3D.Z) && MathF.Abs(rawScale3D.Z) > 0.001f ? rawScale3D.Z : 1f,
+            float.IsFinite(rawScale3D.Y) && MathF.Abs(rawScale3D.Y) > 0.001f ? rawScale3D.Y : 1f);
+        float rawLife = props.GetFloat("LifeSpan", 0f);
+        float lifeSpan = float.IsFinite(rawLife) && rawLife > 0f ? rawLife : 0f;
+        string? label = BsmLevelLoader.ResolveClassLabel(defaults, resolved);
+        int localMeshRef = meshSource.Package == package ? meshSource.Index : 0;
+        return new(meshSource, localMeshRef, drawScale, drawScale3D, lifeSpan, label);
     }
 
     private static CameraAnimationBinding? ReadCameraAnimation(UnrealPackage package, ClassDefaultsReader defaults, int reference)
