@@ -164,8 +164,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<string, Vector3> _liveMarkerPositions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, string> _markerKeysByRef = new();
     private readonly Dictionary<string, float> _liveMarkerYaws = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, List<Node3D>> _dynamicNodesByLabel = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, List<int>> _dynamicRefsByLabel = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ActorNodeLookup _actors;
     private readonly Dictionary<string, RootMotionTrack?> _rootMotionTrackCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
@@ -173,7 +172,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Predicate<WorldActionRequest> _isWaitingForAction;
     private readonly Dictionary<(int ScriptRef, int ActionRef), (WorldActionRequest Request, long[] SequenceIds)> _sequenceWaits = new();
     private readonly HashSet<string> _completedGoals = new(StringComparer.OrdinalIgnoreCase);
-    private int _nextDynamicActorRef = -100;
     private readonly HashSet<int> _dispatchedWorldActions = new();
     private readonly HashSet<int> _insideTriggers = new();
     private readonly HashSet<string> _triggeredOnce = new(StringComparer.OrdinalIgnoreCase);
@@ -243,6 +241,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         _level = level;
         _actorNodes = actorNodes;
+        _actors = new ActorNodeLookup(level.ActorsByLabel, actorNodes);
         _sharedStaticMeshes = sharedStaticMeshes;
         _sharedStaticShapes = sharedStaticShapes;
         _sharedSkeletalMeshes = sharedSkeletalMeshes;
@@ -740,9 +739,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         childNative.Park(initialClip.Name, 0.0, allowPartial: false);
                 }
 
-                int dynRef = RegisterDynamicNode(label, childNative.Root);
+                int dynRef = _actors.RegisterDynamicNode(label, childNative.Root);
                 if (!string.Equals(binding.EffectClassName, label, StringComparison.OrdinalIgnoreCase))
-                    RegisterDynamicAlias(binding.EffectClassName, childNative.Root, dynRef);
+                    _actors.RegisterDynamicAlias(binding.EffectClassName, childNative.Root, dynRef);
 
                 RootMotionLibrary.TryGetSkeleton(meshHint, out var aliveNativeSkeleton);
                 var childState = new SetpieceRigState(
@@ -785,9 +784,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
                 AttachAliveChildNode(parent, binding, childRig.Root, $"Alive_{label}");
 
-                int dynRef = RegisterDynamicNode(label, childRig.Root);
+                int dynRef = _actors.RegisterDynamicNode(label, childRig.Root);
                 if (!string.Equals(binding.EffectClassName, label, StringComparison.OrdinalIgnoreCase))
-                    RegisterDynamicAlias(binding.EffectClassName, childRig.Root, dynRef);
+                    _actors.RegisterDynamicAlias(binding.EffectClassName, childRig.Root, dynRef);
 
                 var childState = new SetpieceRigState(
                     dynRef, label, binding.EffectClassName, meshHint, childRig.Root, childRig, childRig.Player,
@@ -838,9 +837,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             AttachAliveChildNode(parent, binding, holder, $"Alive_{label}");
             if (childAnimation is not null && attachedRigPose is not null)
                 ParkSetpiecePose(childAnimation.Player, attachedRigPose);
-            int propRef = RegisterDynamicNode(label, holder);
+            int propRef = _actors.RegisterDynamicNode(label, holder);
             if (!string.Equals(binding.EffectClassName, label, StringComparison.OrdinalIgnoreCase))
-                RegisterDynamicAlias(binding.EffectClassName, holder, propRef);
+                _actors.RegisterDynamicAlias(binding.EffectClassName, holder, propRef);
 
             RootMotionLibrary.TryGetSkeleton(meshHint, out var childNativeSkeleton);
             if (childNativeSkeleton is null)
@@ -1252,7 +1251,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             Rotation = new Vector3(0f, yaw, 0f)
         };
         _runtimeRoot.AddChild(anchor);
-        RegisterDynamicNode(label, anchor);
+        _actors.RegisterDynamicNode(label, anchor);
         _liveMarkerPositions[label] = pos;
         _liveMarkerYaws[label] = yaw;
 
@@ -1267,7 +1266,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (fxKind is { } kind)
         {
             var syntheticFx = new ActiveVisualEffect(
-                --_nextDynamicActorRef, label, 0, label, kind, AttachmentBone: null, AttachToSource: true, ElapsedSeconds: 0f)
+                _actors.AllocateDynamicRef(), label, 0, label, kind, AttachmentBone: null, AttachToSource: true, ElapsedSeconds: 0f)
             {
                 SpecName = classLeaf,
                 EffectClassName = req.ActorClassName,
@@ -1305,7 +1304,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (NativeAnimationResolver.ResolveInitialSetpieceClip(nativeRig.Rig.Clips, null, null, isAmbient: false) is { } initClip)
                 nativeRig.Park(initClip.Name, 0.0, allowPartial: false);
 
-            int dynRef = RegisterDynamicNode(label, nativeRig.Root);
+            int dynRef = _actors.RegisterDynamicNode(label, nativeRig.Root);
             var state = new SetpieceRigState(
                 dynRef, label, classLeaf, _level.Package.GetFullName(export.Index), nativeRig.Root, null, null,
                 nativeRig.Root.Basis, yaw, isChildAttachment: false, isAmbientLoop: false)
@@ -1331,7 +1330,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         rig.Root.Rotation = new Vector3(0f, yaw, 0f);
         _runtimeRoot.AddChild(rig.Root);
 
-        int dynRef = RegisterDynamicNode(label, rig.Root);
+        int dynRef = _actors.RegisterDynamicNode(label, rig.Root);
         var state = new SetpieceRigState(
             dynRef, label, alias ?? label, glbRel, rig.Root, rig, rig.Player,
             rig.Root.Basis, yaw, isChildAttachment: false, isAmbientLoop: false);
@@ -1343,7 +1342,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         var (pos, yaw) = ResolveMarkerTransform(req.TargetActorLabel);
         string label = !string.IsNullOrWhiteSpace(req.ActorLabel) ? req.ActorLabel : req.PickupClassName;
-        int dynRef = --_nextDynamicActorRef;
+        int dynRef = _actors.AllocateDynamicRef();
         var item = new LevelInteractable(
             dynRef, label, req.PickupClassName, label, InteractableKind.AmmoOrCash,
             new System.Numerics.Vector3(pos.X, pos.Y, pos.Z), yaw);
@@ -1361,26 +1360,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         });
         _runtimeRoot.AddChild(root);
         _interactables.Add(new PickupState(item, root, hasOriginalMesh: false, isShockable: false));
-        RegisterDynamicNode(label, root, dynRef);
-    }
-
-    private int RegisterDynamicNode(string label, Node3D node, int? explicitRef = null)
-    {
-        int actorRef = explicitRef ?? --_nextDynamicActorRef;
-        _actorNodes[actorRef] = new List<Node3D> { node };
-        RegisterDynamicAlias(label, node, actorRef);
-        return actorRef;
-    }
-
-    private void RegisterDynamicAlias(string? label, Node3D node, int actorRef)
-    {
-        if (string.IsNullOrWhiteSpace(label)) return;
-        if (!_dynamicNodesByLabel.TryGetValue(label, out var nList))
-            _dynamicNodesByLabel[label] = nList = new List<Node3D>(2);
-        if (!nList.Contains(node)) nList.Add(node);
-        if (!_dynamicRefsByLabel.TryGetValue(label, out var rList))
-            _dynamicRefsByLabel[label] = rList = new List<int>(2);
-        if (!rList.Contains(actorRef)) rList.Add(actorRef);
+        _actors.RegisterDynamicNode(label, root, dynRef);
     }
 
     public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label)
@@ -1389,19 +1369,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             if (_liveMarkerPositions.TryGetValue(label, out var mpos))
                 return (mpos, _liveMarkerYaws.GetValueOrDefault(label, 0f));
-            if (_dynamicNodesByLabel.TryGetValue(label, out var dnodes))
-            {
-                var n = dnodes.FirstOrDefault(GodotObject.IsInstanceValid);
-                if (n is not null) return (n.GlobalPosition, n.GlobalRotation.Y);
-            }
+            if (_actors.FindDynamicNode(label) is { } dynamicNode)
+                return (dynamicNode.GlobalPosition, dynamicNode.GlobalRotation.Y);
             if (_doorsByLabel.TryGetValue(label, out var door))
                 return (GetDoorWorldCenter(door), door.Root.GlobalRotation.Y);
-            if (_level.ActorsByLabel.TryGetValue(label, out var refs))
-            {
-                foreach (int r in refs)
-                    if (_actorNodes.TryGetValue(r, out var nodes) && nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
-                        return (n.GlobalPosition, n.GlobalRotation.Y);
-            }
+            if (_actors.FindPlacedNode(label) is { } placedNode)
+                return (placedNode.GlobalPosition, placedNode.GlobalRotation.Y);
         }
         return (_lastPlayerPos, 0f);
     }
@@ -1453,29 +1426,21 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             if (_doorsByRef.TryGetValue(actorRef, out var door))
                 return (GetDoorWorldCenter(door), door.Root);
-            if (_actorNodes.TryGetValue(actorRef, out var nodes))
-            {
-                var n = nodes.FirstOrDefault(GodotObject.IsInstanceValid);
-                if (n is not null) return (n.GlobalPosition, n);
-            }
+            if (_actors.FindNode(actorRef) is { } node)
+                return (node.GlobalPosition, node);
             if (resolveMarkerByRef && _markerKeysByRef.TryGetValue(actorRef, out string? key))
                 return (_liveMarkerPositions[key], null);
         }
         if (!string.IsNullOrWhiteSpace(actorLabel))
         {
-            if (_dynamicNodesByLabel.TryGetValue(actorLabel, out var dnodes) &&
-                dnodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } dn)
-                return (dn.GlobalPosition, dn);
+            if (_actors.FindDynamicNode(actorLabel) is { } dynamicNode)
+                return (dynamicNode.GlobalPosition, dynamicNode);
             if (_liveMarkerPositions.TryGetValue(actorLabel, out var mpos))
                 return (mpos, null);
             if (_doorsByLabel.TryGetValue(actorLabel, out var door))
                 return (GetDoorWorldCenter(door), door.Root);
-            if (_level.ActorsByLabel.TryGetValue(actorLabel, out var refs))
-            {
-                foreach (int r in refs)
-                    if (_actorNodes.TryGetValue(r, out var nodes) && nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
-                        return (n.GlobalPosition, n);
-            }
+            if (_actors.FindPlacedNode(actorLabel) is { } placedNode)
+                return (placedNode.GlobalPosition, placedNode);
         }
         return (null, null);
     }
@@ -2662,16 +2627,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    public IReadOnlyList<int> ResolveActorsByLabel(string label)
-    {
-        if (string.IsNullOrWhiteSpace(label)) return Array.Empty<int>();
-        bool hasStatic = _level.ActorsByLabel.TryGetValue(label, out var list);
-        bool hasDyn = _dynamicRefsByLabel.TryGetValue(label, out var dlist);
-        if (!hasStatic && !hasDyn) return Array.Empty<int>();
-        if (hasStatic && !hasDyn) return list!;
-        if (!hasStatic && hasDyn) return dlist!;
-        return list!.Concat(dlist!).Distinct().ToArray();
-    }
+    public IReadOnlyList<int> ResolveActorsByLabel(string label) => _actors.ResolveActorsByLabel(label);
 
     public void OnWorldAction(WorldActionRequest req)
     {
@@ -2777,33 +2733,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private IEnumerable<Node3D> ResolveTargetNodes(ActorStateTarget target)
-    {
-        var seen = new HashSet<Node3D>();
-        if (target.ActorRef is int actorRef && _actorNodes.TryGetValue(actorRef, out var directNodes))
-        {
-            foreach (var n in directNodes)
-                if (GodotObject.IsInstanceValid(n) && seen.Add(n))
-                    yield return n;
-        }
-        if (!string.IsNullOrWhiteSpace(target.Label))
-        {
-            if (_dynamicNodesByLabel.TryGetValue(target.Label, out var dnodes))
-                foreach (var n in dnodes)
-                    if (GodotObject.IsInstanceValid(n) && seen.Add(n))
-                        yield return n;
-            if (_setpiecesByLabel.TryGetValue(target.Label, out var sps))
-                foreach (var sp in sps)
-                    if (GodotObject.IsInstanceValid(sp.Root) && seen.Add(sp.Root))
-                        yield return sp.Root;
-            if (_level.ActorsByLabel.TryGetValue(target.Label, out var refs))
-                foreach (int r in refs)
-                    if (_actorNodes.TryGetValue(r, out var nodes))
-                        foreach (var n in nodes)
-                            if (GodotObject.IsInstanceValid(n) && seen.Add(n))
-                                yield return n;
-        }
-    }
+    private IEnumerable<Node3D> ResolveTargetNodes(ActorStateTarget target) =>
+        _actors.ResolveTargetNodes(target, FindSetpieceRoots);
+
+    private IEnumerable<Node3D> FindSetpieceRoots(string label) =>
+        _setpiecesByLabel.TryGetValue(label, out var setpieces)
+            ? setpieces.Select(setpiece => setpiece.Root)
+            : Array.Empty<Node3D>();
 
     private void OnActorStateVisibilityChanged(ActorVisibilityChange ch)
     {
@@ -3037,22 +2973,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 isActive = true;
                 return true;
             }
-            if (_dynamicNodesByLabel.TryGetValue(label, out var dnodes) &&
-                dnodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } dn)
+            if ((_actors.FindDynamicNode(label) ?? _actors.FindPlacedNode(label)) is { } node)
             {
-                position = dn.GlobalPosition;
-                isActive = dn.Visible;
+                position = node.GlobalPosition;
+                isActive = node.Visible;
                 return true;
-            }
-            if (_level.ActorsByLabel.TryGetValue(label, out var refs))
-            {
-                foreach (int r in refs)
-                    if (_actorNodes.TryGetValue(r, out var nodes) && nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
-                    {
-                        position = n.GlobalPosition;
-                        isActive = n.Visible;
-                        return true;
-                    }
             }
         }
         position = Vector3.Zero;
