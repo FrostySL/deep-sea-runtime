@@ -9,43 +9,6 @@ namespace DeepSea.Game;
 /// </summary>
 public sealed class WorldRuntimeController : IScriptWorldHost
 {
-    private sealed class DoorState
-    {
-        public LevelDoor Data { get; }
-        public Node3D Root { get; }
-        public Node3D Panel { get; }
-        public CollisionShape3D Collider { get; }
-        public StandardMaterial3D StatusMat { get; }
-        public Vector3 LocalCenter { get; }
-        public Vector3 SlideOffset { get; }
-        public AnimationPlayer? AnimPlayer { get; }
-        public NativeRigPlayer? NativeRig { get; }
-        public ScriptedDoorPlayback? ScriptedPlayback { get; }
-        public string? OpenClipName { get; }
-        public string? CloseClipName { get; }
-        public List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)> SplitLeaves { get; }
-        public bool UsesSkeletalAnim => (NativeRig is not null || AnimPlayer is not null) && !string.IsNullOrEmpty(OpenClipName);
-        public bool UsesSplitLeaves => !UsesSkeletalAnim && SplitLeaves.Count > 0;
-        public bool Locked { get; set; }
-        public bool Open { get; set; }
-        public float OpenFraction { get; set; }
-
-        public DoorState(
-            LevelDoor data, Node3D root, Node3D panel, CollisionShape3D collider,
-            StandardMaterial3D statusMat, Vector3 localCenter, Vector3 slideOffset,
-            AnimationPlayer? animPlayer = null, string? openClipName = null, string? closeClipName = null,
-            List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)>? splitLeaves = null,
-            NativeRigPlayer? nativeRig = null, ScriptedDoorPlayback? scriptedPlayback = null)
-        {
-            Data = data; Root = root; Panel = panel; Collider = collider; StatusMat = statusMat;
-            LocalCenter = localCenter; SlideOffset = slideOffset;
-            AnimPlayer = animPlayer; NativeRig = nativeRig; OpenClipName = openClipName; CloseClipName = closeClipName;
-            ScriptedPlayback = scriptedPlayback;
-            SplitLeaves = splitLeaves ?? new();
-            Locked = data.InitiallyLocked;
-        }
-    }
-
     private sealed class SetpieceRigState
     {
         public int ActorExportRef { get; }
@@ -847,12 +810,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             DoorState? door = seq.ActorRef != 0
                 ? _doorsByRef.GetValueOrDefault(seq.ActorRef)
                 : _doorsByLabel.GetValueOrDefault(seq.ActorLabel);
-            if (door?.ScriptedPlayback?.TryStart(seq) == true)
-            {
-                if (door.ScriptedPlayback.DestinationOpen is bool open)
-                    door.Open = open;
+            if (door?.TryStartScriptedSequence(seq) == true)
                 return;
-            }
 
             var targets = new List<SetpieceRigState>();
             if (seq.ActorRef != 0 && _setpiecesByRef.TryGetValue(seq.ActorRef, out var byRef))
@@ -1886,35 +1845,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         _movers.Advance(dt, playerPos, playerFloorRid, carryPlayer);
 
-        foreach (var d in _doors)
-        {
-            d.NativeRig?.Advance(dt);
-            if (d.ScriptedPlayback is { } playback)
-            {
-                bool canPass = playback.CanPass(d.Open);
-                d.Collider.Disabled = canPass;
-                d.OpenFraction = canPass ? 1f : 0f;
-                if (playback.CompletedSequence is { } sequence)
-                    CutsceneDirector.CompleteSequence(sequence);
-                continue;
-            }
-
-            float target = d.Open ? 1f : 0f;
-            if (MathF.Abs(d.OpenFraction - target) > 0.001f)
-            {
-                d.OpenFraction = Mathf.MoveToward(d.OpenFraction, target, dt * 1.15f);
-                if (d.UsesSplitLeaves)
-                {
-                    foreach (var (node, closedPos, slideDelta) in d.SplitLeaves)
-                        node.Position = closedPos + slideDelta * d.OpenFraction;
-                }
-                else if (!d.UsesSkeletalAnim)
-                {
-                    d.Panel.Position = d.SlideOffset * d.OpenFraction;
-                }
-            }
-            d.Collider.Disabled = d.OpenFraction > 0.55f;
-        }
+        foreach (var door in _doors)
+            if (door.Advance(dt) is { } sequence)
+                CutsceneDirector.CompleteSequence(sequence);
 
         foreach (var item in _interactables)
         {
@@ -2288,37 +2221,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void SetDoorOpen(DoorState d, bool open)
     {
-        if (d.Open == open) return;
-        if (d.ScriptedPlayback?.Active is { } sequence)
-        {
-            if (!sequence.Loop) return;
-            CutsceneDirector.CompleteSequence(sequence);
-        }
-        d.Open = open;
-        if (d.UsesSkeletalAnim && d.NativeRig is { } nativeDoor)
-        {
-            if (open)
-                nativeDoor.Play(d.OpenClipName, loop: false, blendSeconds: 0.08f, forceRestart: true, allowPartial: false);
-            else if (!string.IsNullOrEmpty(d.CloseClipName))
-                nativeDoor.Play(d.CloseClipName, loop: false, blendSeconds: 0.08f, forceRestart: true, allowPartial: false);
-            else if (!string.IsNullOrEmpty(d.OpenClipName))
-                nativeDoor.PlayBackwards(d.OpenClipName, blendSeconds: 0.08f, allowPartial: false);
-        }
-        else if (d.UsesSkeletalAnim && d.AnimPlayer is not null)
-        {
-            if (open)
-            {
-                GltfRigLoader.PlayClip(d.AnimPlayer, d.OpenClipName, loop: false, blendSeconds: 0.08f, forceRestart: true);
-            }
-            else if (!string.IsNullOrEmpty(d.CloseClipName))
-            {
-                GltfRigLoader.PlayClip(d.AnimPlayer, d.CloseClipName, loop: false, blendSeconds: 0.08f, forceRestart: true);
-            }
-            else if (!string.IsNullOrEmpty(d.OpenClipName))
-            {
-                d.AnimPlayer.PlayBackwards(d.OpenClipName);
-            }
-        }
+        if (!d.TrySetOpen(open, CutsceneDirector)) return;
         _audio.PlaySfx("door_slide");
         ShowToast($"{(open ? "Opened" : "Closed")} {d.Data.Label}");
     }
@@ -2733,31 +2636,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var d in _doors)
         {
             SetDoorLocked(d, !unlocked.Contains(d.Data.Label));
-            d.ScriptedPlayback?.Reset();
-            d.Open = opened.Contains(d.Data.Label);
-            d.OpenFraction = d.Open ? 1f : 0f;
-            if (d.UsesSkeletalAnim && d.NativeRig is { } nativeDoor && !string.IsNullOrEmpty(d.OpenClipName))
-            {
-                double targetTime = d.Open && nativeDoor.Rig.TryReadClip(d.OpenClipName, out var clip) ? clip.DurationSeconds : 0.0;
-                nativeDoor.Park(d.OpenClipName, targetTime, allowPartial: false);
-            }
-            else if (d.UsesSkeletalAnim && d.AnimPlayer is not null && !string.IsNullOrEmpty(d.OpenClipName))
-            {
-                var anim = d.AnimPlayer.GetAnimation(d.OpenClipName);
-                d.AnimPlayer.Play(d.OpenClipName, customBlend: 0f);
-                d.AnimPlayer.Seek(d.Open && anim is not null ? anim.Length : 0.0, update: true);
-                d.AnimPlayer.Pause();
-            }
-            else if (d.UsesSplitLeaves)
-            {
-                foreach (var (node, closedPos, slideDelta) in d.SplitLeaves)
-                    node.Position = closedPos + slideDelta * d.OpenFraction;
-            }
-            else
-            {
-                d.Panel.Position = d.SlideOffset * d.OpenFraction;
-            }
-            d.Collider.Disabled = d.Open;
+            d.RestoreOpenState(opened.Contains(d.Data.Label));
         }
         var collected = new HashSet<string>(save.CollectedPickups, StringComparer.OrdinalIgnoreCase);
         foreach (var p in _interactables)
