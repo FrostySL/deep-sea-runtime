@@ -119,14 +119,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private sealed class DestructibleState
-    {
-        public LevelDestructible Data { get; }
-        public bool Destroyed { get; set; }
-        public bool Notified { get; set; }
-        public DestructibleState(LevelDestructible data) => Data = data;
-    }
-
     private readonly BsmLevelData _level;
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
     private readonly ScriptedPropDynamics _propDynamics;
@@ -146,8 +138,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<string, DoorState> _doorsByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<DoorState> _doors = new();
     private readonly List<PickupState> _interactables = new();
-    private readonly List<DestructibleState> _destructibles = new();
     private readonly MoverRuntimeHost _movers;
+    private readonly DestructiblePropRuntime _destructibles;
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -241,8 +233,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         InventoryDirector = new PlayerInventoryDirector(playerState, handProfile);
         InventoryDirector.InventoryReceived += OnInventoryReceived;
 
-        foreach (var d in level.Destructibles)
-            _destructibles.Add(new DestructibleState(d));
+        _destructibles = new DestructiblePropRuntime(level.Destructibles);
 
         var classDefaults = BsmLevelLoader.CreateClassDefaultsReader(originalRoot);
 
@@ -2002,8 +1993,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             pickup.Data.ClassName, pickup.Data.ActorExportRef, pickup.Data.Kind.ToString(),
             origin.DistanceTo(pickup.Root.GlobalPosition), pickup.Collected, false, pickup.IsShockable));
         var shockableRefs = _level.PlacementMetadata.Where(actor => actor.IsShockable).Select(actor => actor.Actor.Index).ToHashSet();
-        var destructibles = _destructibles.Select(prop => new NearbyInteractableInfo(prop.Data.Label,
-            prop.Data.ClassName, prop.Data.ActorExportRef, "Destructible", origin.DistanceTo(ResolveDestructiblePosition(prop)),
+        var destructibles = _destructibles.States.Select(prop => new NearbyInteractableInfo(prop.Data.Label,
+            prop.Data.ClassName, prop.Data.ActorExportRef, "Destructible", origin.DistanceTo(ResolveDestructiblePosition(prop.Data)),
             false, prop.Destroyed, shockableRefs.Contains(prop.Data.ActorExportRef)));
         return pickups.Concat(destructibles).Where(item => item.DistanceMeters <= radiusMeters)
             .OrderBy(item => item.DistanceMeters).Take(maxCount).ToArray();
@@ -2268,70 +2259,32 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private bool TryDamageDestructible(Vector3 hitPos, bool isShock, bool isMelee)
     {
-        float maxDist = isMelee ? 2.8f : (isShock ? 2.2f : 1.8f);
-        DestructibleState? best = null;
-        float bestDist = maxDist;
-        foreach (var d in _destructibles)
-        {
-            if (d.Destroyed) continue;
-            var pos = ResolveDestructiblePosition(d);
-            float dist = pos.DistanceTo(hitPos);
-            if (dist < bestDist)
-            {
-                bestDist = dist;
-                best = d;
-            }
-        }
-        if (best is null) return false;
+        var prop = _destructibles.TryDamage(
+            data => ResolveDestructiblePosition(data).DistanceTo(hitPos),
+            isShock, isMelee, HideDestroyedProp, EffectsDirector, ScriptRuntime);
+        if (prop is null) return false;
 
-        if (best.Data.DestroysOnDamage)
-        {
-            best.Destroyed = true;
-            if (_actorNodes.TryGetValue(best.Data.ActorExportRef, out var nodes))
-            {
-                foreach (var n in nodes)
-                {
-                    if (!GodotObject.IsInstanceValid(n)) continue;
-                    n.Visible = false;
-                    SetCollisionShapesDisabledRecursive(n, true);
-                }
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(best.Data.EffectTag))
-        {
-            EffectsDirector.HandleWorldAction(new WorldActionRequest(
-                ScriptRuntime.TimeSeconds, 0, 0, "ActionPlayEffect",
-                new Dictionary<string, object?> { ["EffectTag"] = best.Data.EffectTag, ["ActorLabel"] = best.Data.Label },
-                new[] { best.Data.ActorExportRef }));
-        }
-
-        if (best.Data.NotifiesScriptingOnDamage && !best.Notified)
-        {
-            best.Notified = true;
-            string reason = !string.IsNullOrWhiteSpace(best.Data.NotifyReason)
-                ? best.Data.NotifyReason
-                : (isShock ? "Shocked" : "Damaged");
-            var fields = new Dictionary<string, object?>
-            {
-                ["RA"] = best.Data.Label,
-                ["Reason"] = reason,
-                ["Instigator"] = "Player"
-            };
-            ScriptRuntime.PublishMessage("MessageRAReacted", best.Data.Label, best.Data.ActorExportRef, fields);
-            ScriptRuntime.Advance(0);
-        }
-
-        ShowToast(best.Data.DestroysOnDamage ? $"Smashed {best.Data.Label}!" : $"Damaged {best.Data.Label}");
+        ShowToast(prop.DestroysOnDamage ? $"Smashed {prop.Label}!" : $"Damaged {prop.Label}");
         return true;
     }
 
-    private Vector3 ResolveDestructiblePosition(DestructibleState d)
+    private void HideDestroyedProp(int actorRef)
     {
-        if (_actorNodes.TryGetValue(d.Data.ActorExportRef, out var nodes) &&
-            nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
-            return n.GlobalPosition;
-        return ToGodot(d.Data.Position);
+        if (!_actorNodes.TryGetValue(actorRef, out var nodes)) return;
+        foreach (var node in nodes)
+        {
+            if (!GodotObject.IsInstanceValid(node)) continue;
+            node.Visible = false;
+            SetCollisionShapesDisabledRecursive(node, true);
+        }
+    }
+
+    private Vector3 ResolveDestructiblePosition(LevelDestructible prop)
+    {
+        if (_actorNodes.TryGetValue(prop.ActorExportRef, out var nodes) &&
+            nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } node)
+            return node.GlobalPosition;
+        return ToGodot(prop.Position);
     }
 
     private void ActivateSwitch(PickupState sw, bool viaShock)
@@ -2582,13 +2535,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     p.SetScriptVisibility(visible, ch.IsDestroyed);
                 }
             }
-            if (ch.IsDestroyed)
-            {
-                foreach (var d in _destructibles)
-                    if (d.Data.Label.Equals(lbl, StringComparison.OrdinalIgnoreCase) ||
-                        d.Data.ActorName.Equals(lbl, StringComparison.OrdinalIgnoreCase))
-                        d.Destroyed = true;
-            }
         }
         else if (ch.Target.ActorRef is int aref)
         {
@@ -2599,13 +2545,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     p.SetScriptVisibility(visible, ch.IsDestroyed);
                 }
             }
-            if (ch.IsDestroyed)
-            {
-                foreach (var d in _destructibles)
-                    if (d.Data.ActorExportRef == aref)
-                        d.Destroyed = true;
-            }
         }
+
+        if (ch.IsDestroyed)
+            _destructibles.MarkDestroyed(ch.Target);
 
         IReadOnlyList<int> refList = ch.Target.ActorRef is int r ? new[] { r } : Array.Empty<int>();
         ActorVisibilityChanged?.Invoke(refList, ch.Target.Label, visible);
@@ -2726,24 +2669,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     return true;
                 }
             }
-            DestructibleState? anyDestructible = null;
-            foreach (var d in _destructibles)
+            if (_destructibles.FindPlaytestTarget(label) is { } prop)
             {
-                if (!d.Data.Label.Equals(label, StringComparison.OrdinalIgnoreCase) &&
-                    !d.Data.ActorName.Equals(label, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                anyDestructible ??= d;
-                if (!d.Destroyed)
-                {
-                    position = ResolveDestructiblePosition(d);
-                    isActive = true;
-                    return true;
-                }
-            }
-            if (anyDestructible is not null)
-            {
-                position = ResolveDestructiblePosition(anyDestructible);
-                isActive = false;
+                position = ResolveDestructiblePosition(prop.Data);
+                isActive = !prop.Destroyed;
                 return true;
             }
             if (_doorsByLabel.TryGetValue(label, out var door))
