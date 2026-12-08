@@ -248,7 +248,10 @@ public sealed class WorldEffectsRenderer
         if (_effectTemplates is null || _effectTemplates.Count == 0)
             return false;
 
-        foreach (string? candidate in new[] { effect.EffectClassName, effect.SpecName, effect.Tag })
+        string?[] candidates = !string.IsNullOrWhiteSpace(effect.EffectClassName)
+            ? [effect.EffectClassName, effect.SpecName]
+            : [effect.SpecName, effect.Tag];
+        foreach (string? candidate in candidates)
         {
             if (string.IsNullOrWhiteSpace(candidate))
                 continue;

@@ -291,12 +291,14 @@ public partial class AudioManager : Node
     {
         if (!_busesInitialized)
         {
+            EnsureMasterLimiter();
             EnsureWorldReverbBus();
             EnsureRadioBus();
             _busesInitialized = true;
             return;
         }
 
+        EnsureMasterLimiter();
         if (AudioServer.GetBusIndex(WorldReverbBusName) < 0)
             EnsureWorldReverbBus();
         if (AudioServer.GetBusIndex(RadioBusName) < 0)
@@ -330,8 +332,10 @@ public partial class AudioManager : Node
             {
                 lowPass.CutoffHz = AudioDirector.DryCutoffHz;
             }
-            for (int i = 0; i < effectCount; i++)
+            for (int i = 0; i < Math.Min(2, effectCount); i++)
                 AudioServer.SetBusEffectEnabled(reverbIdx, i, false);
+            if (effectCount > 2)
+                AudioServer.SetBusEffectEnabled(reverbIdx, 2, true);
         }
 
         int radioIdx = AudioServer.GetBusIndex(RadioBusName);
@@ -352,13 +356,37 @@ public partial class AudioManager : Node
         return idx;
     }
 
+    private static void EnsureMasterLimiter()
+    {
+        int masterIdx = AudioServer.GetBusIndex(MasterBusName);
+        if (masterIdx < 0) return;
+        int count = AudioServer.GetBusEffectCount(masterIdx);
+        for (int i = 0; i < count; i++)
+        {
+            if (AudioServer.GetBusEffect(masterIdx, i) is AudioEffectHardLimiter existing)
+            {
+                existing.CeilingDb = -1.0f;
+                AudioServer.SetBusEffectEnabled(masterIdx, i, true);
+                return;
+            }
+        }
+        AudioServer.AddBusEffect(masterIdx, new AudioEffectHardLimiter
+        {
+            CeilingDb = -1.0f,
+            PreGainDb = 0f,
+            Release = 0.08f
+        }, count);
+        AudioServer.SetBusEffectEnabled(masterIdx, count, true);
+    }
+
     private static void EnsureWorldReverbBus()
     {
         int idx = EnsureBus(WorldReverbBusName, MasterBusName);
         int count = AudioServer.GetBusEffectCount(idx);
-        bool validOrder = count >= 2 &&
+        bool validOrder = count >= 3 &&
             AudioServer.GetBusEffect(idx, 0) is AudioEffectReverb &&
-            AudioServer.GetBusEffect(idx, 1) is AudioEffectLowPassFilter;
+            AudioServer.GetBusEffect(idx, 1) is AudioEffectLowPassFilter &&
+            AudioServer.GetBusEffect(idx, 2) is AudioEffectHardLimiter;
 
         if (!validOrder)
         {
@@ -382,6 +410,14 @@ public partial class AudioManager : Node
                 Resonance = 0.5f
             }, 1);
             AudioServer.SetBusEffectEnabled(idx, 1, false);
+
+            AudioServer.AddBusEffect(idx, new AudioEffectHardLimiter
+            {
+                CeilingDb = -1.5f,
+                PreGainDb = 0f,
+                Release = 0.08f
+            }, 2);
+            AudioServer.SetBusEffectEnabled(idx, 2, true);
         }
     }
 

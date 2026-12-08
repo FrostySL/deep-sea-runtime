@@ -9,6 +9,7 @@ uniform int opacity_ch = 0;
 uniform vec4 diffuse_color : source_color = vec4(1.0);
 uniform float energy = 0.55;
 uniform bool particle_translucent_rgb = false;
+uniform bool compress_hdr = true;
 uniform vec2 uv_pan_speed = vec2(0.0);
 uniform vec2 uv_scale_amp = vec2(0.0);
 uniform float uv_rotate_speed = 0.0;
@@ -64,7 +65,7 @@ void fragment() {
     } else {
         float op = has_opacity ? pick_ch(texture(opacity_tex, anim_uv), opacity_ch) : alb.a;
         vec3 raw_col = alb.rgb * diffuse_color.rgb * energy * op * cycle_tint;
-        ALBEDO = compress_neon_hdr(raw_col);
+        ALBEDO = compress_hdr ? compress_neon_hdr(raw_col) : raw_col;
         ALPHA = clamp(op * energy, 0.0, 1.0);
     }
 }

@@ -19,6 +19,7 @@ internal static class LighthousePolishTests
         CheckEmitterSubTemplateDefaultsAndStops(check);
         CheckLightPaletteSpecularAndEmitterDirectionDefaults(check);
         CheckDescentGlassSpecMaskAndSkylightContracts(check);
+        CheckBlockALightingColorCycleReverbAndBurstContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -30,6 +31,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsSoundLoopSemanticsAndTriggerMaxEnter(originalRoot, check);
         CheckThreeMapsSwitchInitialUsability(originalRoot, check);
         CheckThreeMapsEmitterScaleUniformSizeAndMaterials(originalRoot, check);
+        CheckThreeMapsBlockARegressionStop(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -1069,6 +1071,129 @@ internal static class LighthousePolishTests
             check("polish_b1_0_lighthouse_descent_cabin_glass_spec_headlight_and_skylight",
                 windowMatOk && bathysphereSpecMaskOk && skylightEmissiveOk && cabinOmniOk && longRangeHeadlightOk,
                 $"window={windowMatOk}, bathySpec={bathysphereSpecMaskOk}, skylight={skylightEmissiveOk}, cabinOmni={cabinOmniOk}, headlight={longRangeHeadlightOk}");
+        }
+    }
+
+    private static void CheckBlockALightingColorCycleReverbAndBurstContracts(Action<string, bool, string?> check)
+    {
+        // 1. Linear room light energy + dormant 0.01 cutoff + steep short-range attenuation
+        //    prevent dense interiors (like 1-Welcome Kashmir/Arrival) from washing out while
+        //    preserving long-range architectural spotlights (>= 18m).
+        bool energyOk = Ue2PbrMaterialRules.ComputeOmniEnergy(0.01f) == 0f &&
+                        Ue2PbrMaterialRules.ComputeSpotEnergy(0.01f) == 0f &&
+                        MathF.Abs(Ue2PbrMaterialRules.ComputeOmniEnergy(0.50f) - 0.675f) < 0.01f &&
+                        MathF.Abs(Ue2PbrMaterialRules.ComputeOmniEnergy(1.00f) - 1.35f) < 0.01f &&
+                        Ue2PbrMaterialRules.ComputeSpotEnergy(1.00f) > 1.65f &&
+                        Ue2PbrMaterialRules.ComputeSpotEnergy(1.00f) < 1.85f;
+        bool attenOk = MathF.Abs(Ue2PbrMaterialRules.ComputeOmniAttenuation(4.0f) - 1.65f) < 0.01f &&
+                       MathF.Abs(Ue2PbrMaterialRules.ComputeOmniAttenuation(10.0f) - 1.35f) < 0.01f &&
+                       Ue2PbrMaterialRules.ComputeOmniAttenuation(22.0f) < 1.25f &&
+                       MathF.Abs(Ue2PbrMaterialRules.ComputeSpotAttenuation(8.0f) - 1.50f) < 0.01f &&
+                       Ue2PbrMaterialRules.ComputeSpotAttenuation(20.0f) <= 0.80f;
+
+        check("polish_r2_blockA_lighting_energy_and_attenuation_regression_guard",
+            energyOk && attenOk,
+            $"energy={energyOk}, atten={attenOk}, omni05={Ue2PbrMaterialRules.ComputeOmniEnergy(0.5f):F3}, omniR4={Ue2PbrMaterialRules.ComputeOmniAttenuation(4f):F2}, spotR20={Ue2PbrMaterialRules.ComputeSpotAttenuation(20f):F2}");
+
+        // 2. Multi-stop ColorCycle selects brightest stop and keeps additive pulse bright.
+        UnrealColor[] electricStops =
+        [
+            new(0, 63, 210, 0),
+            new(18, 53, 82, 0),
+            new(145, 219, 255, 0),
+            new(20, 36, 80, 0)
+        ];
+        var addPair = Ue2PbrMaterialRules.ComputeColorCyclePair(electricStops, isAdditive: true);
+        var opaquePair = Ue2PbrMaterialRules.ComputeColorCyclePair(electricStops, isAdditive: false);
+        bool cycleOk = addPair.ColorB.B == 255 && addPair.ColorB.G >= 210 && addPair.ColorB.R >= 140 &&
+                       addPair.ColorA.B >= 135 &&
+                       opaquePair.ColorB == new UnrealColor(145, 219, 255, 0) &&
+                       opaquePair.ColorA == new UnrealColor(20, 36, 80, 0);
+
+        check("polish_r2_blockA_color_cycle_peak_preservation",
+            cycleOk,
+            $"addA={addPair.ColorA}, addB={addPair.ColorB}, opA={opaquePair.ColorA}, opB={opaquePair.ColorB}");
+
+        // 3. Reverb presets stay energy-balanced (Dry + Wet <= 1.15) to avoid clipping multi-layer spatial SFX.
+        bool reverbOk = true;
+        foreach (AudioReverbPreset preset in Enum.GetValues<AudioReverbPreset>())
+        {
+            var s = AudioDirector.GetPresetSettings(preset);
+            if (s.Dry + s.Wet > 1.15f)
+                reverbOk = false;
+        }
+        check("polish_r2_blockA_reverb_headroom_budget", reverbOk, null);
+    }
+
+    private static void CheckThreeMapsBlockARegressionStop(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+            string key = mapName.Replace(".bsm", "", StringComparison.OrdinalIgnoreCase).Replace('-', '_').ToLowerInvariant();
+
+            if (mapName == "1-Welcome.bsm")
+            {
+                bool eyeVeinsFinite = level.EffectEmitters.TryGetValue("Rec_EyeVeins", out var eyeVeins) &&
+                                      eyeVeins.SubEmitters.Count >= 3 &&
+                                      eyeVeins.SubEmitters.All(s => s.IsOneShot && s.LifetimeMax <= 2.5f);
+                bool waterPourContinuous = level.EffectEmitters.TryGetValue("Wel_BathyWaterPour", out var wp) &&
+                                           wp.SubEmitters.Count > 0 &&
+                                           wp.SubEmitters.All(s => !s.IsOneShot);
+                var handMat = level.Materials.Values.FirstOrDefault(m =>
+                    m.FullName.EndsWith("HandElectric_Shader", StringComparison.OrdinalIgnoreCase));
+                bool handElectricOk = handMat?.EmissiveColorCycle is { Colors.Count: >= 2 } cyc &&
+                                      Ue2PbrMaterialRules.ComputeColorCyclePair(cyc.Colors, isAdditive: true).ColorB.B == 255;
+
+                check($"polish_r2_blockA_{key}_plasmid_burst_and_hand_electric",
+                    eyeVeinsFinite && waterPourContinuous && handElectricOk,
+                    $"eyeVeinsFinite={eyeVeinsFinite}, waterPourCont={waterPourContinuous}, handElectric={handElectricOk}");
+            }
+            else if (mapName == "0-Lighthouse.bsm")
+            {
+                bool continuousFireOk = level.PlacedEmitters.Any(e =>
+                    string.Equals(e.Label, "LargeFireFlame", StringComparison.OrdinalIgnoreCase) &&
+                    e.SubEmitters.Any(s => !s.IsOneShot));
+                bool finiteDebrisOk = level.PlacedEmitters.Any(e =>
+                    string.Equals(e.Label, "PlaneJunkShoe", StringComparison.OrdinalIgnoreCase) &&
+                    e.SubEmitters.Any(s => s.ClassName.Equals("MeshEmitter", StringComparison.OrdinalIgnoreCase) && s.IsOneShot && s.LifetimeMax >= 20f) &&
+                    e.SubEmitters.Any(s => s.ClassName.Equals("SpriteEmitter", StringComparison.OrdinalIgnoreCase) && !s.IsOneShot));
+                bool doorHasTwoOutwardPanes = false;
+                if (level.StaticMeshes.Values.FirstOrDefault(m =>
+                        m.Name.Equals("bat_vehicledoor", StringComparison.OrdinalIgnoreCase)) is { } doorSm)
+                {
+                    var glassSec = doorSm.Sections.FirstOrDefault(s => s.MaterialIndex == 1);
+                    if (glassSec is not null && glassSec.TriangleCount >= 12)
+                    {
+                        int negX = 0, posX = 0;
+                        for (int i = 0; i < glassSec.TriangleCount; i++)
+                        {
+                            var vn = doorSm.Normals[doorSm.Indices[glassSec.FirstIndex + i * 3]];
+                            if (vn.X < -0.5f) negX++; else if (vn.X > 0.5f) posX++;
+                        }
+                        doorHasTwoOutwardPanes = negX >= 6 && posX >= 6;
+                    }
+                }
+
+                check($"polish_r2_blockA_{key}_fire_debris_and_door_glass",
+                    continuousFireOk && finiteDebrisOk && doorHasTwoOutwardPanes,
+                    $"contFire={continuousFireOk}, finiteDebris={finiteDebrisOk}, doorPanes={doorHasTwoOutwardPanes}");
+            }
+            else
+            {
+                int totalEmitters = level.EffectEmitters.Count;
+                int finiteBursts = level.EffectEmitters.Values.Count(e => e.SubEmitters.Count > 0 && e.SubEmitters.All(s => s.IsOneShot));
+                check($"polish_r2_blockA_{key}_emitter_burst_classification",
+                    totalEmitters > 0 && finiteBursts > 0,
+                    $"emitters={totalEmitters}, finiteBursts={finiteBursts}");
+            }
         }
     }
 }

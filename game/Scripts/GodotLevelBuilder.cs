@@ -1,3 +1,4 @@
+using DeepSea.Core;
 using DeepSea.Packages;
 using Godot;
 
@@ -619,8 +620,8 @@ public static class GodotLevelBuilder
             float distanceFadeLength = isExtendedLight ? MathF.Max(14f, distanceFadeBegin * 0.25f) : 10f;
             float range = l.IsHeroBeacon
                 ? Math.Clamp(l.RangeMeters, 1.5f, 500f)
-                : Math.Clamp(l.RangeMeters * 1.25f, 1.5f, isExtendedLight ? 48f : 36f);
-            bool initialEnabled = l.LightType != 0 && l.Brightness > 0.001f;
+                : Math.Clamp(l.RangeMeters * (isExtendedLight ? 1.25f : 1.18f), 1.5f, isExtendedLight ? 48f : 34f);
+            bool initialEnabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
             float energy = initialEnabled ? OmniEnergy(l.Brightness) : 0f;
             float effectiveEnergy = isSpot && initialEnabled ? SpotEnergy(l.Brightness) : energy;
             bool enableShadow = shadowedLights < MaxShadowedLights && initialEnabled && l.CastShadows &&
@@ -1125,25 +1126,14 @@ public static class GodotLevelBuilder
     }
 
     internal static float OmniEnergy(float brightness) =>
-        brightness <= 0.001f ? 0f : Math.Clamp(MathF.Pow(brightness, 0.72f) * 2.05f, 0f, 6.2f);
+        Ue2PbrMaterialRules.ComputeOmniEnergy(brightness);
     internal static float SpotEnergy(float brightness) =>
-        brightness <= 0.001f ? 0f : Math.Clamp(brightness * 1.85f, 0f, 8.0f) * 1.25f;
+        Ue2PbrMaterialRules.ComputeSpotEnergy(brightness);
     internal static float SpotAngle(float degrees) => Math.Clamp(degrees, 8f, 82f);
-    internal static float SpotAttenuation(float rangeMeters, bool isHeroBeacon = false, bool hasProjector = false)
-    {
-        if (isHeroBeacon && rangeMeters >= 40f) return 0.85f;
-        if (rangeMeters >= 20f) return 0.40f;
-        if (rangeMeters >= 8f || hasProjector) return 0.68f;
-        return 0.90f;
-    }
-
-    internal static float OmniAttenuation(float rangeMeters, bool isHeroBeacon = false)
-    {
-        if (isHeroBeacon && rangeMeters >= 40f) return 0.95f;
-        if (rangeMeters < 5.5f) return 0.72f;
-        if (rangeMeters >= 7f) return 0.85f;
-        return 0.88f;
-    }
+    internal static float SpotAttenuation(float rangeMeters, bool isHeroBeacon = false, bool hasProjector = false) =>
+        Ue2PbrMaterialRules.ComputeSpotAttenuation(rangeMeters, isHeroBeacon, hasProjector);
+    internal static float OmniAttenuation(float rangeMeters, bool isHeroBeacon = false) =>
+        Ue2PbrMaterialRules.ComputeOmniAttenuation(rangeMeters, isHeroBeacon);
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 

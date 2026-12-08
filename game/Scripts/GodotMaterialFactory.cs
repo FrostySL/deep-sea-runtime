@@ -256,7 +256,7 @@ public sealed class GodotMaterialFactory
                 OpacityChannel = source.OpacityTextureRef != 0 ? source.OpacityChannel : source.EmissiveMaskChannel
             };
         }
-        var material = BuildPbrMaterial(display, level);
+        var material = BuildPbrMaterial(display, level, isFirstPersonEffect: true);
         material.ResourceName = source.FullName;
         return _firstPersonEffectMaterials[key] = material;
     }
@@ -300,7 +300,7 @@ public sealed class GodotMaterialFactory
         return mat;
     }
 
-    private Material BuildPbrMaterial(ResolvedMaterial m, BsmLevelData level)
+    private Material BuildPbrMaterial(ResolvedMaterial m, BsmLevelData level, bool isFirstPersonEffect = false)
     {
         bool isGlass = m.ShaderKind == MaterialShaderKind.Glass ||
                        (m.BlendMode == MaterialBlendMode.Transparent &&
@@ -331,8 +331,10 @@ public sealed class GodotMaterialFactory
                 addMat.SetShaderParameter("opacity_ch", m.OpacityChannel);
             }
             addMat.SetShaderParameter("diffuse_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
-            addMat.SetShaderParameter("energy", Math.Clamp(m.EmissiveBrightness > 0 ? m.EmissiveBrightness * 0.45f : 0.45f, 0.12f, 4.0f));
-            ApplyMaterialAnimators(addMat, m, preferEmissiveAnimator: true);
+            float maxEnergy = isFirstPersonEffect ? 1.85f : 4.0f;
+            addMat.SetShaderParameter("energy", Math.Clamp(m.EmissiveBrightness > 0 ? m.EmissiveBrightness * 0.45f : 0.45f, 0.12f, maxEnergy));
+            addMat.SetShaderParameter("compress_hdr", !isFirstPersonEffect);
+            ApplyMaterialAnimators(addMat, m, preferEmissiveAnimator: true, isAdditive: true);
             return addMat;
         }
 
@@ -426,15 +428,17 @@ public sealed class GodotMaterialFactory
         if (isGlass)
         {
             // Transparent glass that reuses a DXT1 diffuse grime map's RGB channel as opacity
-            // (e.g. ThickGlass window panes) needs a lower opacity scale and subdued specular so
-            // the pane center stays optically clear and grime borders stay subtle without glare.
+            // (e.g. ThickGlass window panes with single-sided cull_back inner/outer panes):
+            // grime borders stay clearly visible from both outside and inside while the cleaner
+            // center stays optically clear during underwater reveals.
             bool selfChannelGlassMask = m.OpacityTextureRef > 0 &&
                                         m.OpacityTextureRef == m.AlbedoTextureRef &&
                                         m.OpacityChannel != 0;
-            mat.SetShaderParameter("base_roughness", selfChannelGlassMask ? 0.22f : 0.08f);
-            mat.SetShaderParameter("base_metallic", selfChannelGlassMask ? 0.0f : 0.06f);
-            mat.SetShaderParameter("base_specular", selfChannelGlassMask ? 0.07f : 0.40f);
-            mat.SetShaderParameter("opacity_scale", selfChannelGlassMask ? 0.12f : 0.45f);
+            mat.SetShaderParameter("base_roughness", selfChannelGlassMask ? 0.08f : 0.08f);
+            mat.SetShaderParameter("base_metallic", selfChannelGlassMask ? 0.04f : 0.06f);
+            mat.SetShaderParameter("base_specular", selfChannelGlassMask ? 0.52f : 0.44f);
+            mat.SetShaderParameter("opacity_scale", selfChannelGlassMask ? 0.54f : 0.50f);
+            mat.SetShaderParameter("glass_fresnel", selfChannelGlassMask ? 0.48f : 0.30f);
         }
         else if (looksMatteTextileOrStone && !looksWetOrPolishedStone)
         {
@@ -572,7 +576,8 @@ public sealed class GodotMaterialFactory
         return mat;
     }
 
-    private static void ApplyMaterialAnimators(ShaderMaterial mat, ResolvedMaterial m, bool preferEmissiveAnimator)
+    private static void ApplyMaterialAnimators(
+        ShaderMaterial mat, ResolvedMaterial m, bool preferEmissiveAnimator, bool isAdditive = false)
     {
         var anim = preferEmissiveAnimator
             ? (m.EmissiveUvAnimator ?? m.DiffuseUvAnimator)
@@ -588,10 +593,9 @@ public sealed class GodotMaterialFactory
 
         if (m.EmissiveColorCycle is { Colors.Count: >= 2 } cycle)
         {
-            var c0 = cycle.Colors[0];
-            var c1 = cycle.Colors[1];
-            mat.SetShaderParameter("color_cycle_a", new Color(c0.Rf, c0.Gf, c0.Bf, 1f));
-            mat.SetShaderParameter("color_cycle_b", new Color(c1.Rf, c1.Gf, c1.Bf, 1f));
+            var pair = DeepSea.Core.Ue2PbrMaterialRules.ComputeColorCyclePair(cycle.Colors, isAdditive);
+            mat.SetShaderParameter("color_cycle_a", new Color(pair.ColorA.Rf, pair.ColorA.Gf, pair.ColorA.Bf, 1f));
+            mat.SetShaderParameter("color_cycle_b", new Color(pair.ColorB.Rf, pair.ColorB.Gf, pair.ColorB.Bf, 1f));
             mat.SetShaderParameter("color_cycle_freq", 1f / Math.Max(0.05f, cycle.DurationSeconds));
         }
     }

@@ -29,6 +29,8 @@ uniform float base_roughness = 0.16;
 uniform float base_metallic = 0.12;
 uniform float base_specular = 0.45;
 uniform float opacity_scale = 0.85;
+uniform float glass_fresnel = 0.0;
+uniform vec3 glass_tint = vec3(0.76, 0.86, 0.88);
 
 float pick_ch(vec4 c, int ch) {
     if (ch < 0) return dot(c.rgb, vec3(0.299, 0.587, 0.114));
@@ -54,12 +56,21 @@ void fragment() {
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, UV), gloss_mask_ch) : 1.0;
     ROUGHNESS = clamp(mix(0.65, base_roughness, spec_m * gloss_m), 0.06, 0.90);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.85);
-    SPECULAR = clamp(base_specular * spec_m, 0.0, 0.90);
+    float fres = 0.0;
+    if (glass_fresnel > 0.001) {
+        float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+        fres = 0.06 + 0.94 * pow(1.0 - ndv, 2.0);
+        ALBEDO = mix(ALBEDO, glass_tint, clamp(fres * 0.45, 0.0, 0.45));
+        BACKLIGHT = mix(ALBEDO, glass_tint, 0.35) * clamp(0.45 + op * 0.75, 0.45, 1.0);
+    }
+    SPECULAR = clamp(base_specular * spec_m + fres * glass_fresnel * 0.65, 0.0, 0.95);
 
     if (has_emissive && emissive_energy > 0.001) {
         float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;
         EMISSION = texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m;
     }
 
-    ALPHA = clamp(op * opacity_scale, 0.0, 0.96);
+    float base_alpha = op * opacity_scale;
+    float fres_alpha = glass_fresnel > 0.001 ? fres * glass_fresnel * 0.55 : 0.0;
+    ALPHA = clamp(max(base_alpha, fres_alpha) + base_alpha * fres * 0.30, 0.0, 0.96);
 }

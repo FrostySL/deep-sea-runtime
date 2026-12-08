@@ -239,7 +239,7 @@ public sealed class PackageEmitterPlayer
         float maxDuration = 0f;
         foreach (var sub in template.SubEmitters)
         {
-            if (!sub.IsOneShot && (sub.ParticlesPerSecond > 0.01f || sub.RespawnDeadParticles))
+            if (!sub.IsOneShot)
             {
                 allFinite = false;
                 break;
@@ -446,18 +446,20 @@ public sealed class PackageEmitterPlayer
         float avgLife = (lifeMin + lifeMax) * 0.5f;
         float lifeRandomness = lifeMax > 1e-4f ? Math.Clamp((lifeMax - lifeMin) / lifeMax, 0f, 1f) : 0f;
 
-        bool oneShot = sub.IsOneShot || (!sub.IsOneShot && sub.ParticlesPerSecond <= 0.01f && !sub.RespawnDeadParticles);
+        bool oneShot = sub.IsOneShot || (sub.ParticlesPerSecond <= 0.01f && !sub.RespawnDeadParticles);
         int maxCount = Math.Clamp(sub.MaxParticles, 1, 512);
-        // CpuParticles3D emits at Amount / Lifetime; when a non-respawning stream authors
-        // InitialParticlesPerSecond * Lifetime > MaxParticles, shorten Godot Lifetime to
-        // MaxParticles / ParticlesPerSecond so the authored emission rate is preserved.
+        // CpuParticles3D emits at Amount / Lifetime; for continuous streams where sustained
+        // ParticlesPerSecond * Lifetime > MaxParticles, shorten Godot Lifetime to
+        // MaxParticles / ParticlesPerSecond so emission rate is preserved. Never shrink one-shot bursts.
         float simLife = (!oneShot && !sub.RespawnDeadParticles && sub.ParticlesPerSecond > 0.01f &&
                          sub.ParticlesPerSecond * avgLife > maxCount)
             ? MathF.Max(0.25f, maxCount / sub.ParticlesPerSecond)
             : avgLife;
-        int amount = sub.ParticlesPerSecond > 0.01f
-            ? Math.Clamp((int)MathF.Ceiling(sub.ParticlesPerSecond * simLife), 1, maxCount)
-            : maxCount;
+        int amount = oneShot
+            ? maxCount
+            : (sub.ParticlesPerSecond > 0.01f
+                ? Math.Clamp((int)MathF.Ceiling(sub.ParticlesPerSecond * simLife), 1, maxCount)
+                : maxCount);
 
         Mesh? mesh = null;
         float scaleMin = 1f;
@@ -591,6 +593,7 @@ public sealed class PackageEmitterPlayer
                                     MathF.Abs(sub.SpinSpeedMaxDegPerSec) > 1e-3f;
         if (sub.SpinParticles && !hasExplicitSpinRange && scaleMin > 0.88f)
             scaleMin *= 0.72f;
+        bool fastBurst = oneShot && (sub.ParticlesPerSecond >= maxCount * 10f || (maxCount <= 4 && sub.ParticlesPerSecond >= maxCount * 2f));
         var p = new CpuParticles3D
         {
             Name = $"{sub.ClassName}_{index}",
@@ -601,7 +604,7 @@ public sealed class PackageEmitterPlayer
             LifetimeRandomness = lifeRandomness,
             OneShot = oneShot,
             Preprocess = (!oneShot && emitting && !isCameraSpace) ? warmupSeconds : 0f,
-            Explosiveness = oneShot ? 0.85f : 0f,
+            Explosiveness = fastBurst ? 1.0f : (oneShot ? 0.85f : 0f),
             LocalCoords = sub.CoordinateSystem is EmitterCoordinateSystem.Relative or EmitterCoordinateSystem.Camera,
             Gravity = gravity,
             Direction = dir,

@@ -502,7 +502,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             bool isSpot = l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0;
             float baseEnergy = isSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness);
-            bool initialEnabled = l.LightType != 0 && l.Brightness > 0.001f;
+            bool initialEnabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             float seed = 0f;
 
@@ -554,7 +554,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             st.Period = l.LightPeriod;
             st.Phase = l.LightPhase;
             st.BaseEnergy = (st.IsSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness)) * st.EnergyScale;
-            bool enabled = l.LightType != 0 && l.Brightness > 0.001f;
+            bool enabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
 
             foreach (var lt in st.Nodes)
             {

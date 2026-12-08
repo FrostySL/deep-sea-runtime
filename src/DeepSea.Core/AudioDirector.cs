@@ -46,10 +46,10 @@ public sealed class AudioDirector
     private const float OcclusionTransitionRate = 10.0f;
 
     private static readonly AudioReverbSettings NoneSettings = new(0.00f, 0.50f, 0.00f, 0.00f, 1.00f, 0.00f);
-    private static readonly AudioReverbSettings RoomSettings = new(0.35f, 0.58f, 0.72f, 0.22f, 1.00f, 0.12f);
-    private static readonly AudioReverbSettings BathRoomSettings = new(0.42f, 0.24f, 0.85f, 0.42f, 0.96f, 0.22f);
-    private static readonly AudioReverbSettings HallSettings = new(0.68f, 0.46f, 0.90f, 0.36f, 0.95f, 0.28f);
-    private static readonly AudioReverbSettings CathedralSettings = new(0.88f, 0.35f, 0.96f, 0.50f, 0.90f, 0.38f);
+    private static readonly AudioReverbSettings RoomSettings = new(0.35f, 0.58f, 0.72f, 0.18f, 0.84f, 0.10f);
+    private static readonly AudioReverbSettings BathRoomSettings = new(0.42f, 0.24f, 0.85f, 0.28f, 0.78f, 0.18f);
+    private static readonly AudioReverbSettings HallSettings = new(0.68f, 0.46f, 0.90f, 0.26f, 0.78f, 0.22f);
+    private static readonly AudioReverbSettings CathedralSettings = new(0.88f, 0.35f, 0.96f, 0.34f, 0.72f, 0.28f);
 
     private float _fadeStartLinearVolume = 1f;
 

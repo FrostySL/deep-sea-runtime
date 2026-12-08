@@ -15,12 +15,106 @@ public readonly record struct SpawnedLightScaling(
     float? SpotAngleAttenuationOverride,
     bool EnableShadows);
 
+public readonly record struct ColorCyclePair(
+    UnrealColor ColorA,
+    UnrealColor ColorB);
+
 /// <summary>
 /// Pure UE2-to-PBR material and dynamic light conversion rules shared by the Godot adapter
 /// and pure .NET unit tests (zero Godot dependencies).
 /// </summary>
 public static class Ue2PbrMaterialRules
 {
+    public const float DormantLightBrightnessThreshold = 0.01f;
+
+    /// <summary>
+    /// Converts UE2 LightBrightness to Godot OmniLight3D energy using a linear response so
+    /// dim accent lights stay moody while bright fixtures retain dynamic range.
+    /// </summary>
+    public static float ComputeOmniEnergy(float brightness) =>
+        !float.IsFinite(brightness) || brightness <= DormantLightBrightnessThreshold
+            ? 0f
+            : Math.Clamp(brightness * 1.35f, 0f, 5.2f);
+
+    /// <summary>
+    /// Converts UE2 LightBrightness to Godot SpotLight3D energy.
+    /// </summary>
+    public static float ComputeSpotEnergy(float brightness) =>
+        !float.IsFinite(brightness) || brightness <= DormantLightBrightnessThreshold
+            ? 0f
+            : Math.Clamp(brightness * 1.40f, 0f, 6.2f) * 1.25f;
+
+    /// <summary>
+    /// Computes Godot OmniAttenuation from UE2 LightRadius. Short-range room lights use steep
+    /// falloff (1.65) to preserve chiaroscuro and avoid washing out dense interiors, while
+    /// large architectural and beacon lights soften gradually so they reach across tall spaces.
+    /// </summary>
+    public static float ComputeOmniAttenuation(float rangeMeters, bool isHeroBeacon = false)
+    {
+        if (isHeroBeacon && rangeMeters >= 40f) return 0.95f;
+        if (rangeMeters >= 18f) return 1.15f;
+        if (rangeMeters >= 9f) return 1.35f;
+        return 1.65f;
+    }
+
+    /// <summary>
+    /// Computes Godot SpotAttenuation from UE2 LightRadius. Compact room spots preserve steep
+    /// falloff (1.50) while tall architectural ceiling spots (&gt;= 18m) carry across shafts and domes.
+    /// </summary>
+    public static float ComputeSpotAttenuation(float rangeMeters, bool isHeroBeacon = false, bool hasProjector = false)
+    {
+        if (isHeroBeacon && rangeMeters >= 40f) return 0.85f;
+        if (rangeMeters >= 18f) return 0.75f;
+        if (rangeMeters >= 12f || hasProjector) return 1.10f;
+        return 1.50f;
+    }
+
+    /// <summary>
+    /// Selects a representative two-color pulse pair from a multi-stop UE2 ColorCycle table.
+    /// Always preserves the brightest authored peak stop; for additive FX materials, normalizes
+    /// peak intensity so multiplying onto an already-tinted diffuse color never crushes electric glow.
+    /// </summary>
+    public static ColorCyclePair ComputeColorCyclePair(IReadOnlyList<UnrealColor> colors, bool isAdditive)
+    {
+        if (colors is null || colors.Count == 0)
+            return new(new UnrealColor(255, 255, 255, 255), new UnrealColor(255, 255, 255, 255));
+        if (colors.Count == 1)
+            return new(colors[0], colors[0]);
+
+        static float Lum(UnrealColor c) => 0.299f * c.Rf + 0.587f * c.Gf + 0.114f * c.Bf;
+
+        UnrealColor brightest = colors[0];
+        UnrealColor darkest = colors[0];
+        float maxLum = Lum(brightest);
+        float minLum = maxLum;
+        for (int i = 1; i < colors.Count; i++)
+        {
+            float lum = Lum(colors[i]);
+            if (lum > maxLum) { maxLum = lum; brightest = colors[i]; }
+            if (lum < minLum) { minLum = lum; darkest = colors[i]; }
+        }
+
+        if (!isAdditive)
+            return new(darkest, brightest);
+
+        float peakCh = MathF.Max(0.001f, MathF.Max(brightest.Rf, MathF.Max(brightest.Gf, brightest.Bf)));
+        byte ScaleByte(float v) => (byte)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
+        var normBright = new UnrealColor(
+            ScaleByte(brightest.Rf / peakCh),
+            ScaleByte(brightest.Gf / peakCh),
+            ScaleByte(brightest.Bf / peakCh),
+            255);
+
+        // Keep additive FX pulsing crisply between full bright peak and a lively lower stop
+        // (>= 55% of peak) so hand lightning and plasma effects never dip into muddy dark tints.
+        float lowFactor = maxLum > 0.001f ? Math.Clamp(minLum / maxLum, 0.55f, 1.0f) : 0.75f;
+        var normLow = new UnrealColor(
+            ScaleByte(normBright.Rf * lowFactor),
+            ScaleByte(normBright.Gf * lowFactor),
+            ScaleByte(normBright.Bf * lowFactor),
+            255);
+        return new(normLow, normBright);
+    }
     /// <summary>
     /// Resolves the shader mask channel for UE2 MaskMaterialValue entries.
     /// Opaque DXT1 / L8 textures carry no independent alpha channel (GPU samples c.a == 1.0),

@@ -290,10 +290,9 @@ public sealed class EmitterReader
         var props = ResolveEffectiveProperties(subPkg, subExp.ClassIndex, instanceProps);
 
         int maxParticles = Math.Clamp(props.GetInt("MaxParticles", 10), 1, 8192);
-        float pps = Number(props, "ParticlesPerSecond", 0f);
+        float sustainedPps = Number(props, "ParticlesPerSecond", 0f);
         float initPps = Number(props, "InitialParticlesPerSecond", 0f);
-        if (pps <= 0f && initPps > 0f)
-            pps = initPps;
+        float pps = sustainedPps > 0f ? sustainedPps : initPps;
 
         var coordSystem = props.GetInt("CoordinateSystem", 0) switch
         {
@@ -388,7 +387,11 @@ public sealed class EmitterReader
 
         bool autoDestroy = actorAutoDestroy || props.GetBool("AutoDestroy", false);
         bool respawnDead = props.GetBool("RespawnDeadParticles", true);
-        bool isOneShot = autoDestroy || pps <= 0.01f;
+        bool autoInitialSpawn = props.GetBool("AutomaticInitialSpawning", true);
+        // UE2/BioShock emitters with no sustained ParticlesPerSecond (<= 0.01) that disable
+        // RespawnDeadParticles emit only their finite initial burst once and never respawn.
+        bool isFiniteBurst = sustainedPps <= 0.01f && !respawnDead && (!autoInitialSpawn || initPps > 0f);
+        bool isOneShot = autoDestroy || pps <= 0.01f || isFiniteBurst;
 
         var rawLocOffset = props.GetVector3("StartLocationOffset") ?? Vector3.Zero;
         var locOffset = cameraSpace ? ToGodotCameraVector(rawLocOffset) : UnrealCoords.ToGodotPoint(rawLocOffset);
