@@ -9,143 +9,6 @@ namespace DeepSea.Game;
 /// </summary>
 public sealed class WorldRuntimeController : IScriptWorldHost
 {
-    private sealed class DoorState
-    {
-        public LevelDoor Data { get; }
-        public Node3D Root { get; }
-        public Node3D Panel { get; }
-        public CollisionShape3D Collider { get; }
-        public StandardMaterial3D StatusMat { get; }
-        public Vector3 LocalCenter { get; }
-        public Vector3 SlideOffset { get; }
-        public AnimationPlayer? AnimPlayer { get; }
-        public NativeRigPlayer? NativeRig { get; }
-        public ScriptedDoorPlayback? ScriptedPlayback { get; }
-        public string? OpenClipName { get; }
-        public string? CloseClipName { get; }
-        public List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)> SplitLeaves { get; }
-        public bool UsesSkeletalAnim => (NativeRig is not null || AnimPlayer is not null) && !string.IsNullOrEmpty(OpenClipName);
-        public bool UsesSplitLeaves => !UsesSkeletalAnim && SplitLeaves.Count > 0;
-        public bool Locked { get; set; }
-        public bool Open { get; set; }
-        public float OpenFraction { get; set; }
-
-        public DoorState(
-            LevelDoor data, Node3D root, Node3D panel, CollisionShape3D collider,
-            StandardMaterial3D statusMat, Vector3 localCenter, Vector3 slideOffset,
-            AnimationPlayer? animPlayer = null, string? openClipName = null, string? closeClipName = null,
-            List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)>? splitLeaves = null,
-            NativeRigPlayer? nativeRig = null, ScriptedDoorPlayback? scriptedPlayback = null)
-        {
-            Data = data; Root = root; Panel = panel; Collider = collider; StatusMat = statusMat;
-            LocalCenter = localCenter; SlideOffset = slideOffset;
-            AnimPlayer = animPlayer; NativeRig = nativeRig; OpenClipName = openClipName; CloseClipName = closeClipName;
-            ScriptedPlayback = scriptedPlayback;
-            SplitLeaves = splitLeaves ?? new();
-            Locked = data.InitiallyLocked;
-        }
-    }
-
-    private sealed class MoverVisual
-    {
-        public LevelMover Definition { get; }
-        public List<(Node3D Node, System.Numerics.Vector3 ScaleUe, Vector3 InitialOffsetFromBase)> Nodes { get; } = new();
-        public List<Node3D> AttachedFollowers { get; } = new();
-        public List<string> AttachedMarkerKeys { get; } = new();
-        public HashSet<Rid> BodyRids { get; } = new();
-        public MoverVisual(LevelMover definition) => Definition = definition;
-    }
-
-    private sealed class SetpieceRigState
-    {
-        public int ActorExportRef { get; }
-        public string Label { get; }
-        public string ClassName { get; }
-        public string MeshHint { get; }
-        public Node3D Root { get; }
-        public GltfRigLoader.RigInstance? Rig { get; }
-        public HavokSkeleton? NativeSkeleton { get; }
-        public AnimationPlayer? Player { get; set; }
-        public NativeRigPlayer? NativeRig { get; set; }
-        public bool HasPlayer => NativeRig is not null || Player is not null;
-        public bool IsAnimPlaying => NativeRig?.IsPlaying == true || Player?.IsPlaying() == true;
-        public Basis BaseBasis { get; }
-        public float BaseYawRadians { get; }
-        public bool IsChildAttachment { get; }
-        public bool IsAmbientLoop { get; }
-        public bool UseExactClipNames { get; init; }
-        public string? StartingPoseAnimation { get; init; }
-        public PackageObjectReference? NativeClipSource { get; init; }
-        public Vector3 NativeVisualOffset { get; init; }
-        public NativeSetpieceAnimation? NativeAnimation { get; set; }
-        public IReadOnlyList<ScriptedSequenceStep> ScriptedSteps { get; }
-        public List<CollisionShape3D> Colliders { get; } = new();
-        public ActiveSequenceActor? ActiveSequence { get; set; }
-        public SetpiecePoseSnapshot? HeldPose { get; set; }
-        public RootMotionInstance? ActiveRootMotion { get; set; }
-        public int ScriptedStepIndex { get; set; } = -1;
-        public float ScriptedWaitRemaining { get; set; }
-
-        public SetpieceRigState(
-            int actorExportRef, string label, string className, string meshHint, Node3D root,
-            GltfRigLoader.RigInstance? rig, AnimationPlayer? player,
-            Basis baseBasis, float baseYawRadians, bool isChildAttachment,
-            bool isAmbientLoop,
-            IReadOnlyList<ScriptedSequenceStep>? scriptedSteps = null,
-            HavokSkeleton? nativeSkeleton = null)
-        {
-            ActorExportRef = actorExportRef; Label = label; ClassName = className; MeshHint = meshHint;
-            Root = root; Rig = rig; NativeSkeleton = nativeSkeleton; Player = player;
-            BaseBasis = baseBasis; BaseYawRadians = baseYawRadians; IsChildAttachment = isChildAttachment;
-            IsAmbientLoop = isAmbientLoop;
-            ScriptedSteps = scriptedSteps ?? Array.Empty<ScriptedSequenceStep>();
-        }
-    }
-
-    private sealed class AnimatedLightState
-    {
-        public float BaseEnergy;
-        public byte LightType;
-        public byte Period;
-        public byte Phase;
-        public float Seed;
-    }
-
-    private sealed class PickupState
-    {
-        public LevelInteractable Data { get; }
-        public Node3D Root { get; }
-        public bool HasOriginalMesh { get; }
-        public bool IsShockable { get; }
-        public bool Collected { get; set; }
-        public bool Activated { get; set; }
-        public MeshInstance3D? InitiallyHiddenPickupMesh { get; init; }
-        public PickupAim? Aim { get; init; }
-        public PickupState(LevelInteractable data, Node3D root, bool hasOriginalMesh, bool isShockable)
-        {
-            Data = data; Root = root; HasOriginalMesh = hasOriginalMesh; IsShockable = isShockable;
-        }
-
-        public void SetScriptVisibility(bool visible, bool destroyed)
-        {
-            if (destroyed) Collected = true;
-            if (InitiallyHiddenPickupMesh is { } mesh)
-            {
-                visible &= !Collected;
-                mesh.Visible = visible;
-            }
-            Root.Visible = visible;
-        }
-    }
-
-    private sealed class DestructibleState
-    {
-        public LevelDestructible Data { get; }
-        public bool Destroyed { get; set; }
-        public bool Notified { get; set; }
-        public DestructibleState(LevelDestructible data) => Data = data;
-    }
-
     private readonly BsmLevelData _level;
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
     private readonly ScriptedPropDynamics _propDynamics;
@@ -164,46 +27,37 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<int, DoorState> _doorsByRef = new();
     private readonly Dictionary<string, DoorState> _doorsByLabel = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<DoorState> _doors = new();
-    private readonly List<PickupState> _interactables = new();
-    private readonly List<DestructibleState> _destructibles = new();
-    private readonly HashSet<int> _completedForceMoveRefs = new();
-    private readonly Dictionary<int, MoverVisual> _moversByRef = new();
-    private readonly Dictionary<Rid, int> _moverRefByBodyRid = new();
+    private readonly List<PickupState> _interactables;
+    private readonly MoverRuntimeHost _movers;
+    private readonly DestructiblePropRuntime _destructibles;
+    private readonly AudioDiaryPlayback _diaries;
+    private readonly PickupInteraction _pickupInteraction;
+    private readonly SetpieceSceneBuilder _setpieceBuilder;
+    private readonly SetpiecePlayback _setpiecePlayback;
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
     private readonly Dictionary<string, List<SetpieceRigState>> _setpiecesByLabel = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Vector3> _liveMarkerPositions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<int, string> _markerKeysByRef = new();
-    private readonly Dictionary<string, float> _liveMarkerYaws = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, List<Node3D>> _dynamicNodesByLabel = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, List<int>> _dynamicRefsByLabel = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, RootMotionTrack?> _rootMotionTrackCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
+    private readonly ActorNodeLookup _actors;
+    private readonly SceneLocationLookup _locations;
+    private readonly RootMotionTrackLookup _rootMotionTracks;
+    private readonly AnimatedLightRuntime _animatedLights = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
-    private readonly Dictionary<int, MoverState> _lastMoverStates = new();
-    private readonly List<long> _startedSequenceIdsThisAction = new();
+    private readonly ScriptActionWaits _actionWaits;
     private readonly Predicate<WorldActionRequest> _isWaitingForAction;
-    private readonly Dictionary<(int ScriptRef, int ActionRef), (WorldActionRequest Request, long[] SequenceIds)> _sequenceWaits = new();
-    private readonly HashSet<string> _completedGoals = new(StringComparer.OrdinalIgnoreCase);
-    private int _nextDynamicActorRef = -100;
     private readonly HashSet<int> _dispatchedWorldActions = new();
-    private readonly HashSet<int> _insideTriggers = new();
-    private readonly HashSet<string> _triggeredOnce = new(StringComparer.OrdinalIgnoreCase);
+    private readonly TriggerVolumeRuntime _triggerVolumes;
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
 
-    private string _activeSoundZone = "";
+    private readonly SoundZoneRuntime _soundZones;
     private float _bobTime;
-    private double _activeRadioLogRemaining;
-    private double? _activeRadioLogDuration;
-    private RadioLogPlaybackRequest? _dispatchingRadioLog;
-    private RadioLogAndViewTriggerSnapshot? _pendingStoryRestore;
+    private readonly RadioLogPlayback _radioLogs;
     private Vector3 _lastPlayerPos;
     private bool _playerOnFloor = true;
 
     public LevelScriptRuntime ScriptRuntime { get; }
     public DiagnosticEventRingBuffer DiagnosticsBuffer { get; } = new();
-    public string ActiveSoundZone => _activeSoundZone;
-    public string? ActiveRadioLogSummary { get; private set; }
+    public string ActiveSoundZone => _soundZones.ActiveLabel;
+    public string? ActiveRadioLogSummary => _radioLogs.Summary;
     public PlayerInventoryDirector InventoryDirector { get; }
     public CutsceneDirector CutsceneDirector { get; }
     public SceneChoreographyDirector ChoreographyDirector { get; }
@@ -211,7 +65,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public SecurityCameraRig SecurityCameras { get; }
     public RadioLogAndViewTriggerDirector StoryDirector { get; }
     public RootMotionLibrary RootMotionLibrary { get; }
-    public MoverControllerCore MoverController { get; }
     public WorldEffectsDirector EffectsDirector { get; }
     public WorldEffectsRenderer EffectsRenderer { get; }
     public EffectsCatalog EffectsCatalog { get; }
@@ -226,7 +79,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public int SetpieceAttachmentCount { get; private set; }
     public int AliveSpawnCount { get; private set; }
     public int AnimatedSetpieceCount => _setpieces.Count;
-    public int MoverCount => _moversByRef.Count;
+    public int MoverCount => _movers.Count;
     public int InteractableCount => _interactables.Count;
 
     public event Action<string>? LevelChangeRequested;
@@ -256,12 +109,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         _level = level;
         _actorNodes = actorNodes;
+        _actors = new ActorNodeLookup(level.ActorsByLabel, actorNodes);
         _sharedStaticMeshes = sharedStaticMeshes;
         _sharedStaticShapes = sharedStaticShapes;
         _sharedSkeletalMeshes = sharedSkeletalMeshes;
         _rigLoader = rigLoader;
         _matFactory = matFactory;
         _audio = audio;
+        _soundZones = new SoundZoneRuntime(level.SoundZones, audio);
         _playerState = playerState;
         _toast = toast;
         _scriptLabelsByRef = level.ScriptGraph.Scripts.ToDictionary(s => s.ExportRef,
@@ -270,8 +125,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         InventoryDirector = new PlayerInventoryDirector(playerState, handProfile);
         InventoryDirector.InventoryReceived += OnInventoryReceived;
 
-        foreach (var d in level.Destructibles)
-            _destructibles.Add(new DestructibleState(d));
+        _destructibles = new DestructiblePropRuntime(level.Destructibles);
 
         var classDefaults = BsmLevelLoader.CreateClassDefaultsReader(originalRoot);
 
@@ -283,10 +137,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             File.Exists(lbfPath) ? lbfPath : null,
             File.Exists(localizedMap) ? new[] { localizedMap } : null, config);
         RootMotionLibrary = HavokRootMotionReader.ReadFromPackage(level.Package);
+        _rootMotionTracks = new RootMotionTrackLookup(RootMotionLibrary);
         CutsceneDirector = new CutsceneDirector(Localization, Directory.Exists(contentDir) ? contentDir : null,
             RootMotionLibrary.GetAnimationDuration);
-        CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
-        CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;
 
         ChoreographyDirector = new SceneChoreographyDirector();
         ChoreographyDirector.ReactiveActorSpawnRequested += OnReactiveActorSpawnRequested;
@@ -302,11 +155,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var radioLogs = StoryTriggerAndLogReader.ReadRadioLogs(level.Package, classDefaults);
         var viewTriggers = StoryTriggerAndLogReader.ReadViewTriggers(level.Package, classDefaults);
         StoryDirector = new RadioLogAndViewTriggerDirector(radioLogs, viewTriggers);
-        StoryDirector.RadioLogStarted += OnRadioLogStarted;
         StoryDirector.ViewTriggerFired += OnViewTriggerFired;
 
         EffectsCatalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, classDefaults);
         EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested);
+        _actionWaits = new ScriptActionWaits(CutsceneDirector, StoryDirector, EffectsDirector);
+        CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
+        CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;
         EffectsRenderer = new WorldEffectsRenderer(levelRoot);
         EffectsDirector.VisualEffectStarted += OnVisualEffectStarted;
         EffectsDirector.VisualEffectStopped += EffectsRenderer.OnEffectStopped;
@@ -315,25 +170,32 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _runtimeRoot = new Node3D { Name = "InteractiveRuntime" };
         levelRoot.AddChild(_runtimeRoot);
 
-        foreach (var (key, marker) in level.MarkersByLabel)
-        {
-            _liveMarkerPositions[key] = ToGodot(marker.Position);
-            _markerKeysByRef.TryAdd(marker.ActorExportRef, key);
-            _liveMarkerYaws[key] = marker.YawRadians;
-        }
+        _locations = new SceneLocationLookup(level.MarkersByLabel, _actors, FindDoorLocation, FindDoorLocation);
 
         BuildDoors();
-        BuildInteractables();
-        BuildSetpieces();
+        _interactables = PickupSceneBuilder.BuildPlaced(level, _actorNodes, _dynamicColliderMetadata, _runtimeRoot);
+        _setpieceBuilder = new SetpieceSceneBuilder(level, _rigLoader, _matFactory, _runtimeRoot,
+            _sharedStaticMeshes, _sharedSkeletalMeshes, RootMotionLibrary);
+        SetpieceAttachmentCount = _setpieceBuilder.BuildPlaced(RegisterPlacedSetpiece);
         SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
         ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
-        BuildAliveSpawns();
-        InitializeAnimatedLights();
+        var aliveSpawner = new AliveSetpieceSpawner(level, _rigLoader, _matFactory, RootMotionLibrary,
+            _sharedStaticMeshes, _sharedSkeletalMeshes, _sharedStaticShapes, RegisterAliveNode, RegisterSetpieceState);
+        AliveSpawnCount = aliveSpawner.Build(_setpieces);
+        _animatedLights.Initialize(level.Lights, _actorNodes);
 
         var movers = ScriptableMoverReader.Read(level.Package, classDefaults);
-        MoverController = new MoverControllerCore(movers);
-        BuildMovers(movers);
-        var propSurfaces = new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _moversByRef.ContainsKey);
+        _movers = new MoverRuntimeHost(
+            level,
+            movers,
+            _runtimeRoot,
+            _actorNodes,
+            _sharedStaticMeshes,
+            _dynamicColliderMetadata,
+            _locations.OffsetMarker,
+            actorRef => _setpiecesByRef.TryGetValue(actorRef, out var sp) ? sp.Root : null);
+        _movers.TagMoved += (tag, delta) => MoverTagMoved?.Invoke(tag, delta);
+        var propSurfaces = new ScriptedPropSurfaces(level, actorNodes, sharedStaticShapes, _runtimeRoot, _movers.ContainsActor);
         // Build the detached surfaces during load. Their collision layers become active
         // when the first scripted force requests them.
         if (level.PropForces.Count > 0 && level.PhysicalProps.Count > 0)
@@ -341,11 +203,19 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _propDynamics = new ScriptedPropDynamics(level, actorNodes, player, propSurfaces);
 
         ScriptRuntime = LevelScriptRuntime.FromPackage(level.Package, this, level.MapName, classDefaults);
+        _triggerVolumes = new TriggerVolumeRuntime(level.TriggerZones, ScriptRuntime);
+        _radioLogs = new RadioLogPlayback(StoryDirector, EffectsDirector, CutsceneDirector, Localization, ScriptRuntime);
+        StoryDirector.RadioLogStarted += _radioLogs.Start;
+        _diaries = new AudioDiaryPlayback(_audio, Localization, CutsceneDirector, ScriptRuntime);
+        _pickupInteraction = new PickupInteraction(_interactables, _actorNodes, _audio, _diaries, _playerState,
+            InventoryDirector, Localization, ScriptRuntime, ShowToast);
+        _setpiecePlayback = new SetpiecePlayback(_setpieces, CutsceneDirector, ScriptRuntime,
+            _rigLoader.Catalog, TryGetRootMotionTrack, _setpieceBuilder.TryEnableNativeClip);
         _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
                 sourceRef is int actorRef ? $"Source export {actorRef}" : "");
-        MoverController.MoverReachedKey += OnMoverReachedKey;
+        _movers.BindScriptRuntime(ScriptRuntime);
     }
 
     internal void RecordToast(string message) =>
@@ -357,568 +227,32 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _toast(message);
     }
 
-    private void InitializeAnimatedLights()
+    public RootMotionTrack? TryGetRootMotionTrack(string? clipName) => _rootMotionTracks.FindTrack(clipName);
+
+    private void RegisterPlacedSetpiece(PlacedSkeletalInstance sk, SetpieceRigState state)
     {
-        foreach (var l in _level.Lights)
+        // Retain existing actor nodes for lookups and hide the static mesh replaced by the rig.
+        if (_actorNodes.TryGetValue(sk.ActorExportRef, out var existing))
         {
-            if (l.LightType is not (4 or 9 or 0)) continue;
-            if (!_actorNodes.TryGetValue(l.ActorExportRef, out var nodes)) continue;
-            foreach (var n in nodes)
-            {
-                if (n is not Light3D lt) continue;
-                float baseEnergy = Math.Clamp(l.Brightness * 1.35f, 0f, 4.8f);
-                _animatedLights[lt] = new AnimatedLightState
-                {
-                    BaseEnergy = baseEnergy,
-                    LightType = l.LightType,
-                    Period = l.LightPeriod,
-                    Phase = l.LightPhase,
-                    Seed = (float)(lt.GetInstanceId() % 997) * 0.13f
-                };
-                if (l.LightType == 0)
-                    lt.LightEnergy = 0f;
-            }
+            foreach (var n in existing)
+                if (n is MeshInstance3D mi && GodotObject.IsInstanceValid(mi))
+                    mi.Visible = false;
+            existing.Add(state.Root);
         }
+        else
+        {
+            _actorNodes[sk.ActorExportRef] = new List<Node3D> { state.Root };
+        }
+
+        RegisterSetpieceState(state, sk.Label, sk.ActorName, sk.Tag);
     }
 
-    public RootMotionTrack? TryGetRootMotionTrack(string? clipName)
+    private int RegisterAliveNode(string label, string effectClassName, Node3D root)
     {
-        if (string.IsNullOrWhiteSpace(clipName)) return null;
-        string key = clipName.Trim();
-        if (_rootMotionTrackCache.TryGetValue(key, out var cached))
-            return cached;
-
-        if (!RootMotionLibrary.TryGetClip(key, out var clip) ||
-            clip.Samples.Count < 2 || clip.DurationSeconds <= 0.001f)
-        {
-            _rootMotionTrackCache[key] = null;
-            return null;
-        }
-
-        var s0 = clip.Samples[0];
-        var keyframes = new List<RootMotionKeyframe>(clip.Samples.Count);
-        float maxDistSq = 0f;
-        float maxYawAbs = 0f;
-        float prevTime = -1f;
-        foreach (var s in clip.Samples)
-        {
-            float t = Math.Clamp(s.TimeSeconds, 0f, clip.DurationSeconds);
-            if (t <= prevTime) continue;
-            var dp = s.PositionMeters - s0.PositionMeters;
-            // HavokRootMotionReader stores UnrealCoords.ToGodotPoint((hx, hy, hz)) = (UE_X, UE_Z, UE_Y) in meters.
-            // RootMotionTrack expects Godot-local space (Right +X = UE_Y, Up +Y = UE_Z, Forward -Z = -UE_X).
-            var localOffset = new System.Numerics.Vector3(dp.Z, dp.Y, -dp.X);
-            float localYaw = s.YawRadians - s0.YawRadians;
-            maxDistSq = MathF.Max(maxDistSq, localOffset.LengthSquared());
-            maxYawAbs = MathF.Max(maxYawAbs, MathF.Abs(localYaw));
-            keyframes.Add(new RootMotionKeyframe(t, localOffset, localYaw));
-            prevTime = t;
-        }
-
-        RootMotionTrack? track = (keyframes.Count >= 2 && (maxDistSq > 0.02f * 0.02f || maxYawAbs > 0.015f))
-            ? new RootMotionTrack(clip.ClipName, clip.DurationSeconds, keyframes)
-            : null;
-        _rootMotionTrackCache[key] = track;
-        return track;
-    }
-
-    private void BuildSetpieces()
-    {
-        var aliveSourceClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var b in _level.AliveVisualSpawnBindings)
-        {
-            if (!string.IsNullOrWhiteSpace(b.SourceClassName))
-                aliveSourceClasses.Add(b.SourceClassName);
-        }
-
-        foreach (var sk in _level.PlacedSkeletalInstances)
-        {
-            if (sk.ClassName.Contains("DeadBody", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string meshHint = sk.MeshReference is { } mr
-                ? mr.Package.GetFullName(mr.Index)
-                : _level.Package.GetFullName(sk.SkeletalMeshRef);
-
-            var basis = new Basis(ToGodot(sk.BasisX), ToGodot(sk.BasisY), ToGodot(sk.BasisZ));
-            if (MathF.Abs(basis.Determinant()) < 1e-6f) basis = Basis.Identity;
-            var spawnPos = ToGodot(sk.Position);
-
-            Node3D setpieceRoot;
-            GltfRigLoader.RigInstance? rig = null;
-            AnimationPlayer? animPlayer = null;
-            NativeRigPlayer? nativeRig = null;
-            NativeSetpieceAnimation? nativeAnimation = null;
-            HavokSkeleton? nativeSkeleton = null;
-            string? firstStepClip = sk.ScriptedSequenceSteps.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.AnimationName))?.AnimationName;
-            string? startingPose = sk.ScriptedSequenceSteps.Count == 0 ? sk.StartingPoseAnimation : null;
-            var nativeClipSource = sk.MeshReference;
-            var nativeVisualOffset = sk.VisualMeshOriginMeters is { } visualOrigin ? -ToGodot(visualOrigin) : Vector3.Zero;
-            bool isAmbient = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
-                             meshHint.Contains("InteriorWires", StringComparison.OrdinalIgnoreCase) ||
-                             meshHint.Contains("SecCamera", StringComparison.OrdinalIgnoreCase);
-            bool isHumanoidRig = meshHint.Contains("Agg_", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Aggressor", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Gatherer", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Bouncer", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Protector", StringComparison.OrdinalIgnoreCase) ||
-                                 meshHint.Contains("Rosie", StringComparison.OrdinalIgnoreCase);
-
-            SkeletalMeshData? levelSkelMesh = sk.SkeletalMeshRef > 0 ? _level.SkeletalMeshes.GetValueOrDefault(sk.SkeletalMeshRef) : null;
-            bool allowMeshless = sk.Attachments.Count > 0 || aliveSourceClasses.Contains(sk.ClassName);
-            if (sk.MeshReference is { } nativeSource &&
-                NativeRigPlayer.TryCreate(nativeSource, _level, _matFactory, levelSkelMesh, sk.MaterialOverrideRefs,
-                    allowMeshless, castShadows: true, resolveRagdollPair: true, name: $"NativeRig_{sk.Label ?? sk.ActorName}") is { } createdNative)
-            {
-                if (sk.VisualMeshOriginMeters is null && isHumanoidRig && createdNative.MinY >= -0.15f)
-                    spawnPos += Vector3.Down * 0.86f;
-
-                var wrapperRoot = new Node3D
-                {
-                    Name = $"Setpiece_{sk.Label ?? sk.ActorName}",
-                    Transform = new Transform3D(basis, spawnPos),
-                    Visible = sk.Visible
-                };
-                createdNative.Root.Position = nativeVisualOffset;
-                wrapperRoot.AddChild(createdNative.Root);
-                _runtimeRoot.AddChild(wrapperRoot);
-
-                int mountedAtt = 0;
-                foreach (var att in sk.Attachments)
-                {
-                    ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                        ? sm
-                        : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var skm) ? skm : null);
-                    if (attMesh is null) continue;
-                    if (createdNative.AttachMeshToSocket(
-                            att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"SetpieceAtt_{att.SocketName}") is not null)
-                    {
-                        mountedAtt++;
-                        SetpieceAttachmentCount++;
-                    }
-                }
-
-                if (mountedAtt > 0 && createdNative.Mesh?.Mesh is { } rigMesh)
-                {
-                    var sz = rigMesh.GetAabb().Size;
-                    int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                    if (tinyAxes >= 2) createdNative.Mesh.Visible = false;
-                }
-
-                var initialClip = NativeAnimationResolver.ResolveInitialSetpieceClip(
-                    createdNative.Rig.Clips, startingPose, firstStepClip, isAmbient);
-                if (initialClip is not null)
-                {
-                    if (isAmbient && sk.Visible && startingPose is null)
-                        createdNative.Play(initialClip.Name, loop: true, blendSeconds: 0f, allowPartial: false);
-                    else
-                        createdNative.Park(initialClip.Name, 0.0, allowPartial: false);
-                }
-
-                nativeRig = createdNative;
-                setpieceRoot = wrapperRoot;
-                if (!RootMotionLibrary.TryGetInitialConstantPose(meshHint, firstStepClip, out nativeSkeleton))
-                    RootMotionLibrary.TryGetSkeleton(meshHint, out nativeSkeleton);
-            }
-            else
-            {
-                string? glbRel = _rigLoader.Catalog.TryResolveGlbPathForMesh(meshHint);
-                if (!string.IsNullOrWhiteSpace(glbRel))
-                {
-                    string fullPath = Path.Combine(_rigLoader.CacheRoot, glbRel.Replace('/', Path.DirectorySeparatorChar));
-                    rig = _rigLoader.InstantiateGlb(fullPath, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-                }
-
-                var legacyNativeClipSource = startingPose is not null && sk.Attachments.Count == 0 ? sk.MeshReference : null;
-                if (rig is not null)
-                {
-                    var legacyOffset = isHumanoidRig && rig.MinY >= -0.15f ? Vector3.Down * 0.86f : Vector3.Zero;
-                    if (sk.VisualMeshOriginMeters is { } origin)
-                        rig.ModelRoot.Position -= ToGodot(origin) + basis.Inverse() * legacyOffset;
-                    spawnPos += legacyOffset;
-                    rig.Root.Name = $"Setpiece_{sk.Label ?? sk.ActorName}";
-                    rig.Root.Transform = new Transform3D(basis, spawnPos);
-                    rig.Root.Visible = sk.Visible;
-                    _runtimeRoot.AddChild(rig.Root);
-
-                    foreach (var att in sk.Attachments)
-                    {
-                        ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                            ? sm
-                            : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var skm) ? skm : null);
-                        if (attMesh is null) continue;
-                        if (GltfRigLoader.AttachMeshToSocket(
-                                rig, att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"SetpieceAtt_{att.SocketName}") is not null)
-                        {
-                            SetpieceAttachmentCount++;
-                        }
-                    }
-
-                    var cachedStartingPose = rig.Player is { } cachedPlayer && startingPose is not null
-                        ? GltfRigLoader.ResolveAnimName(cachedPlayer, startingPose, allowPartial: false)
-                        : null;
-                    if (cachedStartingPose is null && legacyNativeClipSource is { } source && startingPose is { } parkedClip &&
-                        NativeSetpieceAnimation.TryCreate(source, parkedClip, _level, _matFactory) is { } animated)
-                    {
-                        nativeAnimation = animated;
-                        animPlayer = animated.Player;
-                        rig.ModelRoot.Visible = false;
-                        animated.Root.Position = nativeVisualOffset;
-                        rig.Root.AddChild(animated.Root);
-                        ParkSetpiecePose(animated.Player, parkedClip);
-                    }
-                    else if (rig.Player is { } player)
-                    {
-                        animPlayer = player;
-                        string? resolved = cachedStartingPose ?? _rigLoader.ResolveInitialAnimation(rig, meshHint, firstStepClip);
-                        if (resolved is not null && isAmbient && sk.Visible && cachedStartingPose is null)
-                            GltfRigLoader.PlayClip(player, resolved, loop: true, blendSeconds: 0f);
-                        else if (resolved is not null)
-                            ParkSetpiecePose(player, resolved);
-                    }
-
-                    setpieceRoot = rig.Root;
-                }
-                else
-                {
-                    ArrayMesh? nativeSkelMesh = sk.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(sk.SkeletalMeshRef, out var nsm)
-                        ? nsm
-                        : null;
-                    bool needsNativeSetpiece = nativeSkelMesh is not null ||
-                                               sk.Attachments.Count > 0 ||
-                                               aliveSourceClasses.Contains(sk.ClassName) ||
-                                               !string.IsNullOrWhiteSpace(sk.AttachTag) ||
-                                               sk.ScriptedSequenceSteps.Count > 0;
-                    if (!needsNativeSetpiece) continue;
-
-                    var nativeRoot = new Node3D
-                    {
-                        Name = $"Setpiece_{sk.Label ?? sk.ActorName}",
-                        Transform = new Transform3D(basis, spawnPos),
-                        Visible = sk.Visible
-                    };
-                    _runtimeRoot.AddChild(nativeRoot);
-                    if (!RootMotionLibrary.TryGetInitialConstantPose(meshHint, firstStepClip, out var resolvedSkeleton))
-                        RootMotionLibrary.TryGetSkeleton(meshHint, out resolvedSkeleton);
-
-                    int mountedNativeAtt = 0;
-                    var visualOffset = nativeVisualOffset;
-                    foreach (var att in sk.Attachments)
-                    {
-                        ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                            ? sm
-                            : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var skm) ? skm : null);
-                        if (attMesh is null) continue;
-                        var attachmentTransform = ComposeNativeBoneTransform(
-                            resolvedSkeleton, att.SocketName, att.LocationOffsetMeters, att.RotationOffset);
-                        attachmentTransform.Origin += visualOffset;
-                        nativeRoot.AddChild(new MeshInstance3D
-                        {
-                            Name = $"SetpieceAtt_{att.SocketName}",
-                            Mesh = attMesh,
-                            Transform = attachmentTransform
-                        });
-                        mountedNativeAtt++;
-                        SetpieceAttachmentCount++;
-                    }
-
-                    if (legacyNativeClipSource is { } source && startingPose is { } parkedClip &&
-                        NativeSetpieceAnimation.TryCreate(source, parkedClip, _level, _matFactory) is { } animated)
-                    {
-                        nativeAnimation = animated;
-                        animPlayer = animated.Player;
-                        animated.Root.Position = visualOffset;
-                        nativeRoot.AddChild(animated.Root);
-                        ParkSetpiecePose(animated.Player, parkedClip);
-                    }
-                    else if (nativeSkelMesh is not null)
-                    {
-                        var sz = nativeSkelMesh.GetAabb().Size;
-                        int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                        if (mountedNativeAtt == 0 || tinyAxes < 2)
-                        {
-                            nativeRoot.AddChild(new MeshInstance3D
-                            {
-                                Name = "NativeMesh",
-                                Mesh = nativeSkelMesh,
-                                Position = visualOffset
-                            });
-                        }
-                    }
-
-                    setpieceRoot = nativeRoot;
-                    nativeSkeleton = resolvedSkeleton;
-                }
-            }
-
-            // Replace static fallback MeshInstance3D in _actorNodes so visibility and mover bindings control setpieceRoot cleanly.
-            if (_actorNodes.TryGetValue(sk.ActorExportRef, out var existing))
-            {
-                foreach (var n in existing)
-                    if (n is MeshInstance3D mi && GodotObject.IsInstanceValid(mi))
-                        mi.Visible = false;
-                existing.Add(setpieceRoot);
-            }
-            else
-            {
-                _actorNodes[sk.ActorExportRef] = new List<Node3D> { setpieceRoot };
-            }
-
-            string label = sk.Label ?? sk.ActorName;
-            float baseYaw = MathF.Atan2(-basis.Column0.X, -basis.Column0.Z);
-            var state = new SetpieceRigState(
-                sk.ActorExportRef, label, sk.ClassName, meshHint, setpieceRoot, rig, animPlayer,
-                basis, baseYaw, isChildAttachment: false, isAmbient, sk.ScriptedSequenceSteps, nativeSkeleton)
-            {
-                UseExactClipNames = startingPose is not null,
-                StartingPoseAnimation = startingPose,
-                NativeClipSource = nativeClipSource,
-                NativeVisualOffset = nativeVisualOffset,
-                NativeRig = nativeRig,
-                NativeAnimation = nativeAnimation
-            };
-            RegisterSetpieceState(state, sk.Label, sk.ActorName, sk.Tag);
-        }
-    }
-
-    private void BuildAliveSpawns()
-    {
-        if (_level.AliveVisualSpawnBindings.Count == 0) return;
-
-        var bindingsBySource = new Dictionary<string, List<AliveVisualSpawnBinding>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var b in _level.AliveVisualSpawnBindings)
-        {
-            if (string.IsNullOrWhiteSpace(b.SourceClassName)) continue;
-            if (!bindingsBySource.TryGetValue(b.SourceClassName, out var list))
-                bindingsBySource[b.SourceClassName] = list = new List<AliveVisualSpawnBinding>(4);
-            list.Add(b);
-        }
-
-        // Snapshot initially placed setpieces so recursive Alive spawns (e.g. Wel_BathySphere -> Wel_BatDoor -> Wel_BathDoorCollision) resolve cleanly.
-        var initialSetpieces = _setpieces.ToArray();
-        foreach (var sp in initialSetpieces)
-            AttachAliveSpawnsRecursive(sp, bindingsBySource, depth: 0);
-    }
-
-    private void AttachAliveSpawnsRecursive(
-        SetpieceRigState parent,
-        Dictionary<string, List<AliveVisualSpawnBinding>> bindingsBySource,
-        int depth)
-    {
-        if (depth >= 3 || string.IsNullOrWhiteSpace(parent.ClassName)) return;
-        if (!bindingsBySource.TryGetValue(parent.ClassName, out var bindings)) return;
-
-        foreach (var binding in bindings)
-        {
-            string label = !string.IsNullOrWhiteSpace(binding.SpawnedLabel) ? binding.SpawnedLabel : binding.EffectClassName;
-            string meshHint = binding.SkeletalMeshReference is { } smr
-                ? smr.Package.GetFullName(smr.Index)
-                : (binding.SkeletalMeshRef > 0 && _level.SkeletalMeshes.TryGetValue(binding.SkeletalMeshRef, out var skm)
-                    ? skm.Name
-                    : binding.EffectClassName);
-
-            bool isCollisionOnly = binding.EffectClassName.Contains("Collision", StringComparison.OrdinalIgnoreCase) ||
-                                   label.Contains("Collision", StringComparison.OrdinalIgnoreCase);
-
-            // A parked spawned rig drives its own skinned mesh and any children attached to its bones.
-            string? attachedRigPose = binding.StartingPoseAnimation is { } authoredPose &&
-                bindingsBySource.TryGetValue(binding.EffectClassName, out var children) &&
-                children.Any(child => child.AttachToSource && !string.IsNullOrWhiteSpace(child.AttachmentBone))
-                ? authoredPose : null;
-
-            // Prefer native installed rig for animated alive spawns (e.g. Wel_BatDoor, wel_radioanim, InteriorWiresAnim).
-            if (!isCollisionOnly && binding.SkeletalMeshReference is { } aliveSource &&
-                NativeRigPlayer.TryCreate(aliveSource, _level, _matFactory,
-                    binding.SkeletalMeshRef > 0 ? _level.SkeletalMeshes.GetValueOrDefault(binding.SkeletalMeshRef) : null,
-                    allowMeshless: false, castShadows: true, resolveRagdollPair: true, name: $"AliveRig_{label}") is { } childNative)
-            {
-                bool isAmbientAlive = meshHint.Contains("InteriorWires", StringComparison.OrdinalIgnoreCase) ||
-                                      meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase);
-                AttachAliveChildNode(parent, binding, childNative.Root, $"Alive_{label}");
-                var initialClip = NativeAnimationResolver.ResolveInitialSetpieceClip(
-                    childNative.Rig.Clips, attachedRigPose ?? binding.StartingPoseAnimation, null, isAmbientAlive);
-                if (initialClip is not null)
-                {
-                    if (isAmbientAlive && attachedRigPose is null)
-                        childNative.Play(initialClip.Name, loop: true, blendSeconds: 0f, allowPartial: false);
-                    else
-                        childNative.Park(initialClip.Name, 0.0, allowPartial: false);
-                }
-
-                int dynRef = RegisterDynamicNode(label, childNative.Root);
-                if (!string.Equals(binding.EffectClassName, label, StringComparison.OrdinalIgnoreCase))
-                    RegisterDynamicAlias(binding.EffectClassName, childNative.Root, dynRef);
-
-                RootMotionLibrary.TryGetSkeleton(meshHint, out var aliveNativeSkeleton);
-                var childState = new SetpieceRigState(
-                    dynRef, label, binding.EffectClassName, meshHint, childNative.Root, null, null,
-                    Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: isAmbientAlive,
-                    nativeSkeleton: aliveNativeSkeleton)
-                {
-                    NativeRig = childNative,
-                    UseExactClipNames = attachedRigPose is not null,
-                    StartingPoseAnimation = attachedRigPose ?? binding.StartingPoseAnimation,
-                    NativeClipSource = aliveSource
-                };
-                RegisterSetpieceState(childState, label, binding.SpawnedLabel, binding.EffectClassName);
-                AliveSpawnCount++;
-
-                AttachAliveSpawnsRecursive(childState, bindingsBySource, depth + 1);
-                childNative.SyncBoneAttachments();
-                parent.NativeRig?.SyncBoneAttachments();
-                continue;
-            }
-
-            string? glbRel = _rigLoader.Catalog.TryResolveGlbPathForMesh(meshHint)
-                          ?? _rigLoader.Catalog.TryResolveGlbPathForMesh(binding.EffectClassName);
-
-            if (!string.IsNullOrWhiteSpace(glbRel))
-            {
-                string fullPath = Path.Combine(_rigLoader.CacheRoot, glbRel.Replace('/', Path.DirectorySeparatorChar));
-                var childRig = _rigLoader.InstantiateGlb(fullPath, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-                if (childRig is null) continue;
-
-                childRig.Root.Name = $"AliveRig_{label}";
-                string? defaultClip = attachedRigPose ?? _rigLoader.Catalog.TryResolveActorClip(meshHint, null)?.Name
-                                   ?? (childRig.ClipNames.Count > 0 ? childRig.ClipNames[0] : null);
-                if (childRig.Player is not null && !string.IsNullOrEmpty(defaultClip) &&
-                    GltfRigLoader.ResolveAnimName(childRig.Player, defaultClip,
-                        allowPartial: attachedRigPose is null) is { } resolved)
-                {
-                    ParkSetpiecePose(childRig.Player, resolved);
-                }
-
-                AttachAliveChildNode(parent, binding, childRig.Root, $"Alive_{label}");
-
-                int dynRef = RegisterDynamicNode(label, childRig.Root);
-                if (!string.Equals(binding.EffectClassName, label, StringComparison.OrdinalIgnoreCase))
-                    RegisterDynamicAlias(binding.EffectClassName, childRig.Root, dynRef);
-
-                var childState = new SetpieceRigState(
-                    dynRef, label, binding.EffectClassName, meshHint, childRig.Root, childRig, childRig.Player,
-                    Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: false)
-                {
-                    StartingPoseAnimation = attachedRigPose
-                };
-                RegisterSetpieceState(childState, label, binding.SpawnedLabel, binding.EffectClassName);
-                AliveSpawnCount++;
-
-                AttachAliveSpawnsRecursive(childState, bindingsBySource, depth + 1);
-                continue;
-            }
-
-            ArrayMesh? nativeSkeletalFallback = binding.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(binding.SkeletalMeshRef, out var skFallback)
-                ? skFallback
-                : null;
-            // Skeletal actors inherit Actor's default Cube256Diameter StaticMesh; prefer SkeletalMeshRef whenever present.
-            ArrayMesh? fallbackMesh = !isCollisionOnly
-                ? (nativeSkeletalFallback
-                    ?? (binding.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(binding.StaticMeshRef, out var sm) ? sm : null))
-                : null;
-            ConcavePolygonShape3D? colShape = nativeSkeletalFallback is null && binding.StaticMeshRef > 0 && _sharedStaticShapes.TryGetValue(binding.StaticMeshRef, out var cs)
-                ? cs
-                : null;
-            if (fallbackMesh is null && colShape is null && !bindingsBySource.ContainsKey(binding.EffectClassName))
-                continue;
-
-            var holder = new Node3D { Name = $"AliveProp_{label}" };
-            NativeSetpieceAnimation? childAnimation = null;
-            if (!isCollisionOnly && attachedRigPose is { } parkedClip &&
-                binding.SkeletalMeshReference is { } source && _level.SkeletalMeshes.TryGetValue(binding.SkeletalMeshRef, out var levelMesh))
-                childAnimation = NativeSetpieceAnimation.TryCreate(source, parkedClip, _level, _matFactory, levelMesh);
-            if (childAnimation is not null)
-                holder.AddChild(childAnimation.Root);
-            else if (fallbackMesh is not null)
-                holder.AddChild(new MeshInstance3D { Name = "Mesh", Mesh = fallbackMesh });
-            CollisionShape3D? createdCollider = null;
-            if (colShape is not null)
-            {
-                var body = new StaticBody3D { Name = "CollisionBody" };
-                createdCollider = new CollisionShape3D { Name = "CollisionShape", Shape = colShape };
-                body.AddChild(createdCollider);
-                holder.AddChild(body);
-                parent.Colliders.Add(createdCollider);
-            }
-
-            AttachAliveChildNode(parent, binding, holder, $"Alive_{label}");
-            if (childAnimation is not null && attachedRigPose is not null)
-                ParkSetpiecePose(childAnimation.Player, attachedRigPose);
-            int propRef = RegisterDynamicNode(label, holder);
-            if (!string.Equals(binding.EffectClassName, label, StringComparison.OrdinalIgnoreCase))
-                RegisterDynamicAlias(binding.EffectClassName, holder, propRef);
-
-            RootMotionLibrary.TryGetSkeleton(meshHint, out var childNativeSkeleton);
-            if (childNativeSkeleton is null)
-                RootMotionLibrary.TryGetSkeleton(binding.EffectClassName, out childNativeSkeleton);
-            var fallbackChildState = new SetpieceRigState(
-                propRef, label, binding.EffectClassName, meshHint, holder, null, childAnimation?.Player,
-                Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: false,
-                nativeSkeleton: childNativeSkeleton)
-            {
-                NativeAnimation = childAnimation,
-                UseExactClipNames = childAnimation is not null,
-                StartingPoseAnimation = childAnimation is not null ? attachedRigPose : null,
-                NativeClipSource = childAnimation is not null ? binding.SkeletalMeshReference : null
-            };
-            if (createdCollider is not null)
-                fallbackChildState.Colliders.Add(createdCollider);
-            RegisterSetpieceState(fallbackChildState, label, binding.SpawnedLabel, binding.EffectClassName);
-            AliveSpawnCount++;
-
-            AttachAliveSpawnsRecursive(fallbackChildState, bindingsBySource, depth + 1);
-        }
-    }
-
-    private static void AttachAliveChildNode(SetpieceRigState parent, AliveVisualSpawnBinding binding, Node3D childNode, string holderName)
-    {
-        if (binding.AttachToSource && parent.NativeRig is { } parentNative && !string.IsNullOrWhiteSpace(binding.AttachmentBone))
-        {
-            if (parentNative.AttachNodeToSocket(
-                    binding.AttachmentBone, childNode, binding.LocationOffsetMeters, binding.RotationOffset, holderName) is not null)
-                return;
-        }
-        if (binding.AttachToSource && parent.NativeAnimation is { } native && binding.AttachmentBone is { } bone &&
-            native.TryAttachToBone(bone, childNode, ComposeNativeBoneTransform(null, null, binding.LocationOffsetMeters, binding.RotationOffset)))
-            return;
-        if (binding.AttachToSource && parent.Rig is not null && !string.IsNullOrWhiteSpace(binding.AttachmentBone))
-        {
-            if (GltfRigLoader.AttachNodeToSocket(
-                    parent.Rig, binding.AttachmentBone, childNode,
-                    binding.LocationOffsetMeters, binding.RotationOffset, holderName) is not null)
-            {
-                return;
-            }
-        }
-
-        childNode.Transform = ComposeNativeBoneTransform(
-            binding.AttachToSource ? parent.NativeSkeleton : null,
-            binding.AttachmentBone,
-            binding.LocationOffsetMeters,
-            binding.RotationOffset);
-        parent.Root.AddChild(childNode);
-    }
-
-    private static Transform3D ComposeNativeBoneTransform(
-        HavokSkeleton? skeleton,
-        string? boneName,
-        System.Numerics.Vector3 locationOffsetMeters,
-        UnrealRotator rotationOffset)
-    {
-        var (_, bx, by, bz) = UnrealCoords.ComputeActorTransform(
-            System.Numerics.Vector3.Zero, rotationOffset, 1f, System.Numerics.Vector3.One, System.Numerics.Vector3.Zero);
-        var rotBasis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
-        if (MathF.Abs(rotBasis.Determinant()) < 1e-6f) rotBasis = Basis.Identity;
-        var localXform = new Transform3D(rotBasis, ToGodot(locationOffsetMeters));
-
-        if (skeleton is not null && !string.IsNullOrWhiteSpace(boneName) && skeleton.TryGetBone(boneName, out var bone))
-        {
-            var q = bone.ModelRotation;
-            var boneBasis = new Basis(new Godot.Quaternion(q.X, q.Y, q.Z, q.W));
-            var boneXform = new Transform3D(boneBasis, ToGodot(bone.ModelPositionMeters));
-            return boneXform * localXform;
-        }
-
-        return localXform;
+        int actorRef = _actors.RegisterDynamicNode(label, root);
+        if (!string.Equals(effectClassName, label, StringComparison.OrdinalIgnoreCase))
+            _actors.RegisterDynamicAlias(effectClassName, root, actorRef);
+        return actorRef;
     }
 
     private void RegisterSetpieceState(SetpieceRigState state, params string?[] keys)
@@ -937,18 +271,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnCutsceneSequenceStarted(ActiveSequenceActor seq)
     {
-        _startedSequenceIdsThisAction.Add(seq.SequenceId);
+        _actionWaits.RecordSequenceStarted(seq.SequenceId);
         if (!seq.IsFirstPersonHands)
         {
             DoorState? door = seq.ActorRef != 0
                 ? _doorsByRef.GetValueOrDefault(seq.ActorRef)
                 : _doorsByLabel.GetValueOrDefault(seq.ActorLabel);
-            if (door?.ScriptedPlayback?.TryStart(seq) == true)
-            {
-                if (door.ScriptedPlayback.DestinationOpen is bool open)
-                    door.Open = open;
+            if (door?.TryStartScriptedSequence(seq) == true)
                 return;
-            }
 
             var targets = new List<SetpieceRigState>();
             if (seq.ActorRef != 0 && _setpiecesByRef.TryGetValue(seq.ActorRef, out var byRef))
@@ -968,238 +298,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
 
             foreach (var sp in targets)
-            {
-                if (sp.NativeRig is { } spNative)
-                {
-                    if (string.IsNullOrWhiteSpace(seq.ClipName) && sp.ScriptedSteps.Count > 0)
-                    {
-                        sp.Root.Visible = true;
-                        sp.ActiveSequence = seq;
-                        sp.ActiveRootMotion = null;
-                        sp.ScriptedStepIndex = 0;
-                        sp.ScriptedWaitRemaining = 0f;
-                        StartSetpieceScriptedStep(sp);
-                        continue;
-                    }
-
-                    string? resolvedNative = !string.IsNullOrWhiteSpace(seq.ClipName)
-                        ? spNative.ResolveClipName(seq.ClipName, allowPartial: !sp.UseExactClipNames)
-                        : null;
-                    if (resolvedNative is null) continue;
-
-                    sp.Root.Visible = true;
-                    sp.ScriptedStepIndex = -1;
-                    if (!spNative.Play(resolvedNative, loop: seq.Loop,
-                            blendSeconds: seq.TweenSeconds ?? 0.1f, forceRestart: true,
-                            speedScale: seq.AnimationRate, allowPartial: false))
-                        continue;
-                    sp.ActiveSequence = seq;
-                    sp.HeldPose = null;
-
-                    if (sp.Colliders.Count > 0 && IsOpeningClip(resolvedNative))
-                    {
-                        foreach (var col in sp.Colliders)
-                            if (GodotObject.IsInstanceValid(col))
-                                col.Disabled = true;
-                    }
-
-                    if (!sp.IsChildAttachment &&
-                        (TryGetRootMotionTrack(seq.ClipName) ?? TryGetRootMotionTrack(resolvedNative)) is { } nativeTrack)
-                    {
-                        var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
-                        sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, nativeTrack,
-                            seq.AnimationRate, seq.Loop, seq.HoldFinalPose);
-                    }
-                    else
-                    {
-                        sp.ActiveRootMotion = null;
-                        if (sp.NativeClipSource is not null || sp.IsChildAttachment && sp.StartingPoseAnimation is not null)
-                            sp.HeldPose = new SetpiecePoseSnapshot(sp.ActorExportRef, resolvedNative, 0);
-                    }
-                    continue;
-                }
-
-                if (sp.NativeClipSource is not null && !string.IsNullOrWhiteSpace(seq.ClipName) &&
-                    (sp.Player is null || GltfRigLoader.ResolveAnimName(sp.Player, seq.ClipName, allowPartial: false) is null))
-                    TryEnableNativeSetpieceClip(sp, seq.ClipName);
-
-                if (sp.Player is null)
-                {
-                    if (string.IsNullOrWhiteSpace(seq.ClipName) && sp.ScriptedSteps.Count > 0)
-                    {
-                        sp.Root.Visible = true;
-                        sp.ActiveSequence = seq;
-                        sp.ActiveRootMotion = null;
-                        sp.ScriptedStepIndex = 0;
-                        sp.ScriptedWaitRemaining = 0f;
-                        StartSetpieceScriptedStep(sp);
-                        continue;
-                    }
-
-                    if (string.IsNullOrWhiteSpace(seq.ClipName)) continue;
-
-                    sp.Root.Visible = true;
-                    sp.ScriptedStepIndex = -1;
-                    sp.ActiveSequence = seq;
-
-                    if (IsOpeningClip(seq.ClipName))
-                    {
-                        foreach (var col in sp.Colliders)
-                            if (GodotObject.IsInstanceValid(col))
-                                col.Disabled = true;
-                        // Native fallback child doors have no animation player; clear visual door once opened.
-                        if (sp.IsChildAttachment)
-                            sp.Root.Visible = false;
-                    }
-
-                    if (!sp.IsChildAttachment && TryGetRootMotionTrack(seq.ClipName) is { } nativeRmTrack)
-                    {
-                        var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
-                        sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, nativeRmTrack,
-                            seq.AnimationRate, seq.Loop, seq.HoldFinalPose);
-                    }
-                    else
-                    {
-                        sp.ActiveRootMotion = null;
-                    }
-                    continue;
-                }
-
-                // ActionControlScriptedSequence with no explicit clip plays the actor's authored ScriptedSequence steps in order!
-                if (string.IsNullOrWhiteSpace(seq.ClipName) && sp.ScriptedSteps.Count > 0)
-                {
-                    sp.Root.Visible = true;
-                    sp.ActiveSequence = seq;
-                    sp.ActiveRootMotion = null;
-                    sp.ScriptedStepIndex = 0;
-                    sp.ScriptedWaitRemaining = 0f;
-                    StartSetpieceScriptedStep(sp);
-                    continue;
-                }
-
-                string? clipCandidate = sp.UseExactClipNames ? seq.ClipName :
-                    _rigLoader.Catalog.TryResolveActorClip(sp.MeshHint, seq.ClipName)?.Name ?? seq.ClipName;
-                // Strictly verify compatibility with the target rig before playing
-                string? resolved = !string.IsNullOrWhiteSpace(clipCandidate)
-                    ? GltfRigLoader.ResolveAnimName(sp.Player, clipCandidate, allowPartial: !sp.UseExactClipNames)
-                    : null;
-                if (resolved is null) continue;
-
-                sp.Root.Visible = true;
-                sp.Player.Active = true;
-                sp.ScriptedStepIndex = -1;
-                GltfRigLoader.PlayClip(sp.Player, resolved, loop: seq.Loop,
-                    blendSeconds: seq.TweenSeconds ?? 0.1f, forceRestart: true, speedScale: seq.AnimationRate);
-                if (sp.NativeAnimation is not null)
-                    sp.Player.Seek(0, update: true);
-                sp.ActiveSequence = seq;
-                sp.HeldPose = null;
-
-                // Release attached door collision (e.g. Wel_BathDoorCollision on Wel_BatDoor) once an opening clip plays.
-                if (sp.Colliders.Count > 0 && IsOpeningClip(resolved))
-                {
-                    foreach (var col in sp.Colliders)
-                        if (GodotObject.IsInstanceValid(col))
-                            col.Disabled = true;
-                }
-
-                // Apply the current clip's root motion to the placed rig.
-                if (!sp.IsChildAttachment &&
-                    (TryGetRootMotionTrack(seq.ClipName) ?? TryGetRootMotionTrack(resolved)) is { } rmTrack)
-                {
-                    var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
-                    sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, rmTrack,
-                        seq.AnimationRate, seq.Loop, seq.HoldFinalPose);
-                }
-                else
-                {
-                    sp.ActiveRootMotion = null;
-                    if (sp.NativeClipSource is not null || sp.IsChildAttachment && sp.StartingPoseAnimation is not null)
-                        sp.HeldPose = new SetpiecePoseSnapshot(sp.ActorExportRef, resolved, 0);
-                }
-            }
+                _setpiecePlayback.StartSequence(sp, seq);
         }
         SequenceStarted?.Invoke(seq);
-    }
-
-    private static void ParkSetpiecePose(AnimationPlayer player, string clip, double position = 0)
-    {
-        var animation = player.GetAnimation(clip);
-        if (animation is not null) animation.LoopMode = Animation.LoopModeEnum.None;
-        player.Active = true;
-        player.Play(clip, customBlend: 0f);
-        player.Seek(Math.Clamp(position, 0.0, animation?.Length ?? 0), update: true);
-        player.Pause();
-        player.Active = false;
-    }
-
-    private static bool IsOpeningClip(string name) =>
-        name.Contains("Door", StringComparison.OrdinalIgnoreCase) || name.Contains("Open", StringComparison.OrdinalIgnoreCase);
-
-    private void TryEnableNativeSetpieceClip(SetpieceRigState setpiece, string requestedClip)
-    {
-        if (setpiece.NativeAnimation is { } existing)
-        {
-            existing.TryAddClip(requestedClip);
-            return;
-        }
-
-        if (setpiece.NativeClipSource is not { } source ||
-            NativeSetpieceAnimation.TryCreate(source, requestedClip, _level, _matFactory) is not { } native)
-            return;
-
-        setpiece.Player?.Pause();
-        if (setpiece.Rig is { } cachedRig)
-            cachedRig.ModelRoot.Visible = false;
-        else if (setpiece.Root.GetNodeOrNull<MeshInstance3D>("NativeMesh") is { } staticMesh)
-            staticMesh.Visible = false;
-        native.Root.Position = setpiece.NativeVisualOffset;
-        setpiece.Root.AddChild(native.Root);
-        setpiece.NativeAnimation = native;
-        setpiece.Player = native.Player;
-    }
-
-    private void StartSetpieceScriptedStep(SetpieceRigState sp)
-    {
-        if (sp.ScriptedStepIndex < 0 || sp.ScriptedStepIndex >= sp.ScriptedSteps.Count)
-        {
-            sp.ScriptedStepIndex = -1;
-            if (sp.ActiveSequence is { } doneSeq)
-            {
-                sp.ActiveSequence = null;
-                CutsceneDirector.CompleteSequence(doneSeq);
-            }
-            return;
-        }
-
-        var step = sp.ScriptedSteps[sp.ScriptedStepIndex];
-        if (!string.IsNullOrWhiteSpace(step.TriggerEvent))
-            ScriptRuntime.PublishMessage("MessageTrigger", step.TriggerEvent, sp.ActorExportRef);
-
-        if (sp.NativeRig is { } stepNative && !string.IsNullOrWhiteSpace(step.AnimationName) &&
-            stepNative.ResolveClipName(step.AnimationName) is { } resolvedNativeStep)
-        {
-            sp.ScriptedWaitRemaining = step.WaitSeconds;
-            stepNative.Play(resolvedNativeStep, loop: step.Loop, blendSeconds: 0.08f, forceRestart: true,
-                speedScale: step.Rate, allowPartial: false);
-        }
-        else if (sp.Player is not null && !string.IsNullOrWhiteSpace(step.AnimationName) &&
-            GltfRigLoader.ResolveAnimName(sp.Player, step.AnimationName) is { } resolved)
-        {
-            sp.Player.Active = true;
-            sp.ScriptedWaitRemaining = step.WaitSeconds;
-            GltfRigLoader.PlayClip(sp.Player, resolved, loop: step.Loop,
-                blendSeconds: 0.08f, forceRestart: true, speedScale: step.Rate);
-        }
-        else if (step.WaitSeconds > 0f)
-        {
-            sp.ScriptedWaitRemaining = step.WaitSeconds;
-        }
-        else
-        {
-            sp.ScriptedStepIndex++;
-            StartSetpieceScriptedStep(sp);
-        }
     }
 
     private void OnCutsceneSequenceStopped(ActiveSequenceActor seq)
@@ -1208,27 +309,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ? _doorsByRef.GetValueOrDefault(seq.ActorRef)
             : _doorsByLabel.GetValueOrDefault(seq.ActorLabel);
         door?.ScriptedPlayback?.Stop(seq);
-        foreach (var sp in _setpieces)
-        {
-            if (sp.ActiveSequence?.SequenceId == seq.SequenceId)
-            {
-                if (sp.HeldPose is { } pose)
-                {
-                    if (sp.NativeRig is { IsPlaying: true } nr)
-                        sp.HeldPose = pose with { PositionSeconds = nr.CurrentTimeSeconds };
-                    else if (sp.Player is { } player && player.IsPlaying())
-                        sp.HeldPose = pose with { PositionSeconds = player.CurrentAnimationPosition };
-                }
-                sp.ActiveSequence = null;
-                sp.ActiveRootMotion = null;
-                sp.ScriptedStepIndex = -1;
-                if (!seq.HoldFinalPose)
-                {
-                    sp.NativeRig?.Pause();
-                    sp.Player?.Pause();
-                }
-            }
-        }
+        _setpiecePlayback.StopSequence(seq);
         SequenceStopped?.Invoke(seq);
     }
 
@@ -1238,7 +319,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var (pos, yaw) = ResolveMarkerTransform(req.TargetActorLabel);
 
         string classLeaf = req.ActorClassName[(req.ActorClassName.LastIndexOf('.') + 1)..];
-        if (TrySpawnDynamicNativeSetpieceRig(label, req.ActorClassName, classLeaf, pos, yaw) is not null)
+        if (_setpieceBuilder.TrySpawnNative(label, req.ActorClassName, classLeaf, pos, yaw,
+                (name, node) => _actors.RegisterDynamicNode(name, node), RegisterSetpieceState) is not null)
             return;
 
         string? glbRel = _rigLoader.Catalog.TryResolveGlbPathForMesh(req.ActorClassName)
@@ -1257,9 +339,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             Rotation = new Vector3(0f, yaw, 0f)
         };
         _runtimeRoot.AddChild(anchor);
-        RegisterDynamicNode(label, anchor);
-        _liveMarkerPositions[label] = pos;
-        _liveMarkerYaws[label] = yaw;
+        _actors.RegisterDynamicNode(label, anchor);
+        _locations.SetMarker(label, pos, yaw);
 
         // Synthesize visual atmosphere for dynamic FX reactive actors (e.g. FXClass.Wel_SheetingWater -> water cascade!)
         VisualEffectKind? fxKind = null;
@@ -1272,7 +353,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (fxKind is { } kind)
         {
             var syntheticFx = new ActiveVisualEffect(
-                --_nextDynamicActorRef, label, 0, label, kind, AttachmentBone: null, AttachToSource: true, ElapsedSeconds: 0f)
+                _actors.AllocateDynamicRef(), label, 0, label, kind, AttachmentBone: null, AttachToSource: true, ElapsedSeconds: 0f)
             {
                 SpecName = classLeaf,
                 EffectClassName = req.ActorClassName,
@@ -1282,134 +363,27 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private SetpieceRigState? TrySpawnDynamicNativeSetpieceRig(
-        string label, string actorClassName, string classLeaf, Vector3 pos, float yaw)
-    {
-        string normalized = classLeaf.Replace("_", "");
-        foreach (var export in _level.Package.Exports)
-        {
-            if (!_level.Package.GetClassName(export).Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
-                continue;
-            string outerName = export.Outer != 0 ? _level.Package.GetFullName(export.Outer) : "";
-            string meshName = export.Name;
-            if (!meshName.Equals(classLeaf, StringComparison.OrdinalIgnoreCase) &&
-                !outerName.Equals(classLeaf, StringComparison.OrdinalIgnoreCase) &&
-                !meshName.Replace("_", "").Equals(normalized, StringComparison.OrdinalIgnoreCase) &&
-                !outerName.Replace("_", "").Equals(normalized, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var source = new PackageObjectReference(_level.Package, export.Index);
-            var levelMesh = _level.SkeletalMeshes.GetValueOrDefault(export.Index);
-            if (NativeRigPlayer.TryCreate(source, _level, _matFactory, levelMesh,
-                    allowMeshless: false, castShadows: true, resolveRagdollPair: true, name: $"DynamicNative_{label}") is not { } nativeRig)
-                continue;
-
-            nativeRig.Root.Position = pos;
-            nativeRig.Root.Rotation = new Vector3(0f, yaw, 0f);
-            _runtimeRoot.AddChild(nativeRig.Root);
-            if (NativeAnimationResolver.ResolveInitialSetpieceClip(nativeRig.Rig.Clips, null, null, isAmbient: false) is { } initClip)
-                nativeRig.Park(initClip.Name, 0.0, allowPartial: false);
-
-            int dynRef = RegisterDynamicNode(label, nativeRig.Root);
-            var state = new SetpieceRigState(
-                dynRef, label, classLeaf, _level.Package.GetFullName(export.Index), nativeRig.Root, null, null,
-                nativeRig.Root.Basis, yaw, isChildAttachment: false, isAmbientLoop: false)
-            {
-                NativeRig = nativeRig,
-                NativeClipSource = source
-            };
-            RegisterSetpieceState(state, label, classLeaf, actorClassName);
-            return state;
-        }
-        return null;
-    }
-
-    private SetpieceRigState? TrySpawnDynamicSetpieceRig(string label, string glbRel, string targetMarkerLabel, string? alias = null)
-    {
-        string fullPath = Path.Combine(_rigLoader.CacheRoot, glbRel.Replace('/', Path.DirectorySeparatorChar));
-        var rig = _rigLoader.InstantiateGlb(fullPath, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-        if (rig is null) return null;
-
-        var (pos, yaw) = ResolveMarkerTransform(targetMarkerLabel);
-        rig.Root.Name = $"DynamicSetpiece_{label}";
-        rig.Root.Position = pos;
-        rig.Root.Rotation = new Vector3(0f, yaw, 0f);
-        _runtimeRoot.AddChild(rig.Root);
-
-        int dynRef = RegisterDynamicNode(label, rig.Root);
-        var state = new SetpieceRigState(
-            dynRef, label, alias ?? label, glbRel, rig.Root, rig, rig.Player,
-            rig.Root.Basis, yaw, isChildAttachment: false, isAmbientLoop: false);
-        RegisterSetpieceState(state, label, alias);
-        return state;
-    }
+    private SetpieceRigState? TrySpawnDynamicSetpieceRig(string label, string glbRel, string targetMarkerLabel, string? alias = null) =>
+        _setpieceBuilder.TrySpawnCached(label, glbRel, targetMarkerLabel, alias, ResolveMarkerTransform,
+            (name, node) => _actors.RegisterDynamicNode(name, node), RegisterSetpieceState);
 
     private void OnPickupSpawnRequested(PickupSpawnRequest req)
     {
         var (pos, yaw) = ResolveMarkerTransform(req.TargetActorLabel);
-        string label = !string.IsNullOrWhiteSpace(req.ActorLabel) ? req.ActorLabel : req.PickupClassName;
-        int dynRef = --_nextDynamicActorRef;
-        var item = new LevelInteractable(
-            dynRef, label, req.PickupClassName, label, InteractableKind.AmmoOrCash,
-            new System.Numerics.Vector3(pos.X, pos.Y, pos.Z), yaw);
-        var root = new Node3D { Name = $"DynPickup_{label}", Position = pos, Rotation = new Vector3(0f, yaw, 0f) };
-        root.AddChild(new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = new Vector3(0.22f, 0.16f, 0.18f) },
-            MaterialOverride = new StandardMaterial3D
-            {
-                AlbedoColor = new Color(0.88f, 0.72f, 0.34f),
-                EmissionEnabled = true,
-                Emission = new Color(0.88f, 0.72f, 0.34f),
-                EmissionEnergyMultiplier = 1.1f
-            }
-        });
-        _runtimeRoot.AddChild(root);
-        _interactables.Add(new PickupState(item, root, hasOriginalMesh: false, isShockable: false));
-        RegisterDynamicNode(label, root, dynRef);
+        int dynRef = _actors.AllocateDynamicRef();
+        var pickup = PickupSceneBuilder.BuildSpawned(req, dynRef, pos, yaw, _runtimeRoot);
+        _interactables.Add(pickup);
+        _actors.RegisterDynamicNode(pickup.Data.Label, pickup.Root, dynRef);
     }
 
-    private int RegisterDynamicNode(string label, Node3D node, int? explicitRef = null)
-    {
-        int actorRef = explicitRef ?? --_nextDynamicActorRef;
-        _actorNodes[actorRef] = new List<Node3D> { node };
-        RegisterDynamicAlias(label, node, actorRef);
-        return actorRef;
-    }
+    public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label) =>
+        _locations.ResolveMarkerTransform(label, _lastPlayerPos);
 
-    private void RegisterDynamicAlias(string? label, Node3D node, int actorRef)
-    {
-        if (string.IsNullOrWhiteSpace(label)) return;
-        if (!_dynamicNodesByLabel.TryGetValue(label, out var nList))
-            _dynamicNodesByLabel[label] = nList = new List<Node3D>(2);
-        if (!nList.Contains(node)) nList.Add(node);
-        if (!_dynamicRefsByLabel.TryGetValue(label, out var rList))
-            _dynamicRefsByLabel[label] = rList = new List<int>(2);
-        if (!rList.Contains(actorRef)) rList.Add(actorRef);
-    }
+    private (Vector3 Position, Node3D Root)? FindDoorLocation(string label) =>
+        _doorsByLabel.TryGetValue(label, out var door) ? (GetDoorWorldCenter(door), door.Root) : null;
 
-    public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label)
-    {
-        if (!string.IsNullOrWhiteSpace(label))
-        {
-            if (_liveMarkerPositions.TryGetValue(label, out var mpos))
-                return (mpos, _liveMarkerYaws.GetValueOrDefault(label, 0f));
-            if (_dynamicNodesByLabel.TryGetValue(label, out var dnodes))
-            {
-                var n = dnodes.FirstOrDefault(GodotObject.IsInstanceValid);
-                if (n is not null) return (n.GlobalPosition, n.GlobalRotation.Y);
-            }
-            if (_doorsByLabel.TryGetValue(label, out var door))
-                return (GetDoorWorldCenter(door), door.Root.GlobalRotation.Y);
-            if (_level.ActorsByLabel.TryGetValue(label, out var refs))
-            {
-                foreach (int r in refs)
-                    if (_actorNodes.TryGetValue(r, out var nodes) && nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
-                        return (n.GlobalPosition, n.GlobalRotation.Y);
-            }
-        }
-        return (_lastPlayerPos, 0f);
-    }
+    private (Vector3 Position, Node3D Root)? FindDoorLocation(int actorRef) =>
+        _doorsByRef.TryGetValue(actorRef, out var door) ? (GetDoorWorldCenter(door), door.Root) : null;
 
     private void OnVisualEffectStarted(ActiveVisualEffect effect)
     {
@@ -1421,69 +395,17 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     {
         Vector3? LocateSource() => ResolveEffectLocation(req.ActorRef, req.ActorLabel,
             _audio.GetViewport().GetCamera3D(), resolveMarkerByRef: true).Position;
-        var radio = _activeRadioLogDuration is null ? _dispatchingRadioLog : null;
-        void CompleteSound()
-        {
-            EffectsDirector.CompleteSoundEffect(req.RequestId);
-            if (radio is not null && ReferenceEquals(StoryDirector.ActiveRadioLog, radio) &&
-                _activeRadioLogDuration is not null && _activeRadioLogRemaining <= 0)
-                _activeRadioLogRemaining = 5.5;
-        }
-        bool started = _audio.TryPlayWorldSound(req, LocateSource, start, CompleteSound, out var playback,
-            radio is null ? null : duration =>
-            {
-                if (!ReferenceEquals(StoryDirector.ActiveRadioLog, radio) || !double.IsFinite(duration) || duration <= 0)
-                    return;
-                _activeRadioLogDuration = duration;
-                _activeRadioLogRemaining = 0;
-            },
-            radio is null ? null : duration =>
-            {
-                if (ReferenceEquals(StoryDirector.ActiveRadioLog, radio))
-                    _activeRadioLogRemaining = double.IsFinite(duration) && duration > 0 ? duration : 5.5;
-            });
+        var callbacks = _radioLogs.BindSoundCallbacks(() => EffectsDirector.CompleteSoundEffect(req.RequestId));
+        bool started = _audio.TryPlayWorldSound(req, LocateSource, start, callbacks.Complete, out var playback,
+            callbacks.Prepared, callbacks.Started);
         if (!started)
             EffectsDirector.CompleteSoundEffect(req.RequestId);
         return playback;
     }
 
     private (Vector3? Position, Node3D? Parent) ResolveEffectLocation(int actorRef, string actorLabel,
-        Node3D? playerHead = null, bool resolveMarkerByRef = false)
-    {
-        if (actorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase) ||
-            actorLabel.Equals("PlayerHead", StringComparison.OrdinalIgnoreCase))
-            return (playerHead?.GlobalPosition ?? _lastPlayerPos + new Vector3(0f, 1.3f, 0f), playerHead);
-
-        if (actorRef != 0)
-        {
-            if (_doorsByRef.TryGetValue(actorRef, out var door))
-                return (GetDoorWorldCenter(door), door.Root);
-            if (_actorNodes.TryGetValue(actorRef, out var nodes))
-            {
-                var n = nodes.FirstOrDefault(GodotObject.IsInstanceValid);
-                if (n is not null) return (n.GlobalPosition, n);
-            }
-            if (resolveMarkerByRef && _markerKeysByRef.TryGetValue(actorRef, out string? key))
-                return (_liveMarkerPositions[key], null);
-        }
-        if (!string.IsNullOrWhiteSpace(actorLabel))
-        {
-            if (_dynamicNodesByLabel.TryGetValue(actorLabel, out var dnodes) &&
-                dnodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } dn)
-                return (dn.GlobalPosition, dn);
-            if (_liveMarkerPositions.TryGetValue(actorLabel, out var mpos))
-                return (mpos, null);
-            if (_doorsByLabel.TryGetValue(actorLabel, out var door))
-                return (GetDoorWorldCenter(door), door.Root);
-            if (_level.ActorsByLabel.TryGetValue(actorLabel, out var refs))
-            {
-                foreach (int r in refs)
-                    if (_actorNodes.TryGetValue(r, out var nodes) && nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
-                        return (n.GlobalPosition, n);
-            }
-        }
-        return (null, null);
-    }
+        Node3D? playerHead = null, bool resolveMarkerByRef = false) =>
+        _locations.ResolveEffectLocation(actorRef, actorLabel, _lastPlayerPos, playerHead, resolveMarkerByRef);
 
     public void TriggerLevelIntro(bool silentToast = false)
     {
@@ -1493,620 +415,25 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ShowToast($"Triggered MessageLevelStarted on {_level.MapName} ({FiredScriptActions} actions)");
     }
 
-    private void BuildMovers(IReadOnlyList<LevelMover> movers)
-    {
-        var moversByTag = new Dictionary<string, MoverVisual>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var m in movers)
-        {
-            var mv = new MoverVisual(m);
-            if (_actorNodes.TryGetValue(m.ActorExportRef, out var existingNodes))
-            {
-                foreach (var n in existingNodes)
-                {
-                    var b = n.Basis;
-                    var scaleUe = new System.Numerics.Vector3(
-                        MathF.Max(1e-3f, b.Column0.Length()),
-                        MathF.Max(1e-3f, b.Column2.Length()),
-                        MathF.Max(1e-3f, b.Column1.Length()));
-                    mv.Nodes.Add((n, scaleUe, n.Position - ToGodot(m.BasePositionMeters)));
-                    if (n is StaticBody3D sb)
-                    {
-                        var rid = sb.GetRid();
-                        mv.BodyRids.Add(rid);
-                        _moverRefByBodyRid[rid] = m.ActorExportRef;
-                        _dynamicColliderMetadata.TryAdd(sb.GetInstanceId(),
-                            new(m.Label, m.ClassName, m.ActorExportRef, null, 0, m.StaticMeshRef));
-                    }
-                }
-            }
-            else if (m.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(m.StaticMeshRef, out var mesh))
-            {
-                var (_, bx, by, bz) = UnrealCoords.ComputeActorTransform(
-                    System.Numerics.Vector3.Zero, m.BaseRotation, 1f, System.Numerics.Vector3.One, System.Numerics.Vector3.Zero);
-                var basis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
-                if (MathF.Abs(basis.Determinant()) < 1e-6f) basis = Basis.Identity;
-                var xform = new Transform3D(basis, ToGodot(m.BasePositionMeters));
-
-                var mi = new MeshInstance3D { Name = $"Mover_{m.Label}", Mesh = mesh, Transform = xform };
-                _runtimeRoot.AddChild(mi);
-                mv.Nodes.Add((mi, System.Numerics.Vector3.One, Vector3.Zero));
-                if (!_actorNodes.TryGetValue(m.ActorExportRef, out var list))
-                    _actorNodes[m.ActorExportRef] = list = new List<Node3D>(2);
-                list.Add(mi);
-            }
-            _moversByRef[m.ActorExportRef] = mv;
-            if (MoverController.TryGetState(m.ActorExportRef, out var initState))
-                _lastMoverStates[m.ActorExportRef] = initState;
-
-            if (!string.IsNullOrWhiteSpace(m.Tag)) moversByTag.TryAdd(m.Tag, mv);
-            if (!string.IsNullOrWhiteSpace(m.Label)) moversByTag.TryAdd(m.Label, mv);
-            if (!string.IsNullOrWhiteSpace(m.ActorName)) moversByTag.TryAdd(m.ActorName, mv);
-        }
-
-        // Reparent followers to the moving actor identified by their AttachTag.
-        void AttachFollowerNode(MoverVisual mv, Node3D node)
-        {
-            if (mv.Nodes.Any(entry => ReferenceEquals(entry.Node, node))) return;
-            if (!mv.AttachedFollowers.Contains(node))
-                mv.AttachedFollowers.Add(node);
-        }
-
-        foreach (var sk in _level.PlacedSkeletalInstances)
-        {
-            if (string.IsNullOrWhiteSpace(sk.AttachTag) || !moversByTag.TryGetValue(sk.AttachTag, out var mv)) continue;
-            if (_setpiecesByRef.TryGetValue(sk.ActorExportRef, out var sp))
-                AttachFollowerNode(mv, sp.Root);
-            if (_actorNodes.TryGetValue(sk.ActorExportRef, out var nodes))
-                foreach (var n in nodes) AttachFollowerNode(mv, n);
-        }
-
-        foreach (var inst in _level.Instances)
-        {
-            if (string.IsNullOrWhiteSpace(inst.AttachTag) || !moversByTag.TryGetValue(inst.AttachTag, out var mv)) continue;
-            if (_actorNodes.TryGetValue(inst.ActorExportRef, out var nodes))
-                foreach (var n in nodes) AttachFollowerNode(mv, n);
-        }
-
-        foreach (var (key, marker) in _level.MarkersByLabel)
-        {
-            if (string.IsNullOrWhiteSpace(marker.AttachTag) || !moversByTag.TryGetValue(marker.AttachTag, out var mv)) continue;
-            if (!mv.AttachedMarkerKeys.Contains(key))
-                mv.AttachedMarkerKeys.Add(key);
-            if (_actorNodes.TryGetValue(marker.ActorExportRef, out var nodes))
-                foreach (var n in nodes) AttachFollowerNode(mv, n);
-        }
-    }
-
-    private void ObserveMoverCommands()
-    {
-        foreach (var (actorRef, previous) in _lastMoverStates.ToArray())
-        {
-            if (!MoverController.TryGetState(actorRef, out var pose) || !pose.IsMoving ||
-                pose.TargetKeyIndex == previous.TargetKeyIndex)
-                continue;
-            _lastMoverStates[actorRef] = pose;
-            if (pose.TargetKeyIndex < previous.TargetKeyIndex)
-                ScriptRuntime.PublishMessage("MessageMoverClosing", pose.Label, actorRef,
-                    new Dictionary<string, object?> { ["KeyIndex"] = pose.TargetKeyIndex });
-        }
-    }
-
-    private void OnMoverReachedKey(int actorRef, string label, int keyIndex)
-    {
-        if (MoverController.TryGetState(actorRef, out var pose))
-            _lastMoverStates[actorRef] = pose;
-        string msg = keyIndex == 0 ? "MessageMoverClosed" : "MessageMoverOpened";
-        ScriptRuntime.PublishMessage(msg, label, actorRef, new Dictionary<string, object?> { ["KeyIndex"] = keyIndex });
-        ScriptRuntime.PublishMessage("MessageMoverReachedKey", label, actorRef, new Dictionary<string, object?> { ["KeyIndex"] = keyIndex });
-    }
-
-    public bool TryBumpMover(Rid bodyRid)
-    {
-        if (_moverRefByBodyRid.TryGetValue(bodyRid, out int actorRef))
-        {
-            bool bumped = MoverController.Bump(actorRef);
-            if (bumped) ObserveMoverCommands();
-            return bumped;
-        }
-        return false;
-    }
-
-    private void ApplyMoverPose(MoverVisual mv, MoverState state)
-    {
-        _lastMoverStates[state.ActorExportRef] = state;
-        foreach (var (node, scaleUe, offsetFromBase) in mv.Nodes)
-        {
-            if (!GodotObject.IsInstanceValid(node)) continue;
-            var (_, bx, by, bz) = UnrealCoords.ComputeActorTransform(
-                System.Numerics.Vector3.Zero, state.Rotation, 1f, scaleUe, System.Numerics.Vector3.Zero);
-            var basis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
-            if (MathF.Abs(basis.Determinant()) > 1e-6f)
-                node.Basis = basis;
-            node.Position = ToGodot(state.Position) + offsetFromBase;
-        }
-
-        if (state.FrameDeltaMeters != System.Numerics.Vector3.Zero)
-        {
-            var deltaG = ToGodot(state.FrameDeltaMeters);
-            foreach (var follower in mv.AttachedFollowers)
-                if (GodotObject.IsInstanceValid(follower))
-                    follower.GlobalPosition += deltaG;
-            foreach (string mkey in mv.AttachedMarkerKeys)
-                if (_liveMarkerPositions.TryGetValue(mkey, out var mp))
-                    _liveMarkerPositions[mkey] = mp + deltaG;
-            if (!string.IsNullOrWhiteSpace(mv.Definition.Tag))
-                MoverTagMoved?.Invoke(mv.Definition.Tag, deltaG);
-        }
-    }
+    public bool TryBumpMover(Rid bodyRid) => _movers.TryBump(bodyRid);
 
     private void BuildDoors()
     {
-        var frameMat = new StandardMaterial3D { AlbedoColor = new Color(0.24f, 0.22f, 0.19f), Metallic = 0.65f, Roughness = 0.42f };
-        var panelMat = new StandardMaterial3D { AlbedoColor = new Color(0.18f, 0.26f, 0.25f), Metallic = 0.58f, Roughness = 0.36f };
-
+        var builder = new DoorSceneBuilder(_level, _rigLoader, _matFactory, _sharedStaticMeshes, _sharedSkeletalMeshes);
         foreach (var d in _level.Doors)
         {
-            var root = new Node3D { Name = $"Door_{d.Label}" };
-            if (d.BasisX is { } bx && d.BasisY is { } by && d.BasisZ is { } bz)
-            {
-                var basis = new Basis(ToGodot(bx), ToGodot(by), ToGodot(bz));
-                root.Transform = MathF.Abs(basis.Determinant()) > 1e-6f
-                    ? new Transform3D(basis, ToGodot(d.Position))
-                    : new Transform3D(Basis.FromEuler(new Vector3(0f, d.YawRadians, 0f)), ToGodot(d.Position));
-            }
-            else
-            {
-                root.Position = ToGodot(d.Position);
-                root.Rotation = new Vector3(0f, d.YawRadians, 0f);
-            }
-
-            var panel = new Node3D { Name = "DoorPanel" };
-            bool isLoadRoomDoor = d.ClassName.Equals("LoadRoomDoor", StringComparison.OrdinalIgnoreCase);
-
-            string? doorMeshHint = null;
-            if (d.SkeletalMeshRef > 0 && _level.SkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var skMeta))
-                doorMeshHint = skMeta.Name;
-            else if (d.StaticMeshRef > 0 && _level.StaticMeshes.TryGetValue(d.StaticMeshRef, out var stMeta))
-                doorMeshHint = stMeta.Name;
-            else
-                doorMeshHint = d.ClassName;
-
-            ArrayMesh? authenticMesh = null;
-            if (d.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var skm))
-                authenticMesh = skm;
-            else if (d.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(d.StaticMeshRef, out var stm))
-                authenticMesh = stm;
-
-            Vector3 boxCenter;
-            Vector3 boxSize;
-            Vector3 slideOffset;
-            AnimationPlayer? doorAnimPlayer = null;
-            NativeRigPlayer? nativeDoorRig = null;
-            GltfRigLoader.RigInstance? doorRig = null;
-            AnimationClip? openClip = null;
-            AnimationClip? closeClip = null;
-            string? openClipName = null;
-            string? closeClipName = null;
-            var splitLeaves = new List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)>();
-
-            SkeletalMeshData? doorLevelMesh = d.SkeletalMeshRef > 0 ? _level.SkeletalMeshes.GetValueOrDefault(d.SkeletalMeshRef) : null;
-            var createdNativeDoor = d.MeshReference is { } doorMeshSource
-                ? NativeRigPlayer.TryCreate(doorMeshSource, _level, _matFactory, doorLevelMesh, d.MaterialOverrideRefs,
-                    allowMeshless: !isLoadRoomDoor && d.Attachments.Count > 0, castShadows: true, resolveRagdollPair: true,
-                    name: $"NativeDoor_{d.Label}")
-                : null;
-            if (createdNativeDoor is null && !isLoadRoomDoor)
-            {
-                openClip = _rigLoader.Catalog.TryResolveDoorClip(d.OpenAnimationName, doorMeshHint);
-                closeClip = _rigLoader.Catalog.TryResolveDoorClip(d.CloseAnimationName, doorMeshHint);
-                string? fallbackGlbPath = openClip is null ? FindDoorGlbPath(doorMeshHint, d.ClassName) : null;
-                if (openClip is not null)
-                    doorRig = _rigLoader.InstantiateForClip(openClip, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-                else if (fallbackGlbPath is not null)
-                    doorRig = _rigLoader.InstantiateGlb(fallbackGlbPath, _level, _matFactory, normalizeMeters: true, applySdkFlip: true);
-            }
-
-            if (createdNativeDoor is { } createdDoor)
-            {
-                AuthenticMeshDoorCount++;
-                nativeDoorRig = createdDoor;
-
-                int attachedCount = 0;
-                Aabb combinedLeafAabb = new();
-                bool hasLeafAabb = false;
-                var mountedLeafNodes = new List<(string Socket, Node3D Holder)>();
-
-                // Load-room attachments are collision proxies for the skinned door and lever.
-                foreach (var att in isLoadRoomDoor ? Array.Empty<ActorAttachment>() : d.Attachments)
-                {
-                    ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                        ? sm
-                        : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var sk) ? sk : null);
-                    if (attMesh is null) continue;
-
-                    var holder = createdDoor.AttachMeshToSocket(
-                        att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"DoorLeaf_{att.SocketName}");
-                    if (holder is not null)
-                    {
-                        attachedCount++;
-                        DoorAttachmentCount++;
-                        mountedLeafNodes.Add((att.SocketName, holder));
-                        var la = attMesh.GetAabb();
-                        combinedLeafAabb = hasLeafAabb ? combinedLeafAabb.Merge(la) : la;
-                        hasLeafAabb = true;
-                    }
-                }
-
-                // Hide skeleton-only dummy bars (e.g. Med_DoorAnim 2cm rod) when real door leaves are mounted
-                if (attachedCount > 0 && createdDoor.Mesh?.Mesh is { } doorRigMesh)
-                {
-                    var sz = doorRigMesh.GetAabb().Size;
-                    int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                    if (tinyAxes >= 2) createdDoor.Mesh.Visible = false;
-                }
-
-                panel.AddChild(createdDoor.Root);
-
-                var (nativeOpen, nativeClose) = NativeAnimationResolver.ResolveDoorClips(
-                    createdDoor.Rig.Clips, d.OpenAnimationName, d.CloseAnimationName);
-                if (nativeOpen is not null)
-                {
-                    AnimatedDoorCount++;
-                    openClipName = nativeOpen.Name;
-                    closeClipName = nativeClose?.Name;
-                    createdDoor.Park(openClipName, 0.0, allowPartial: false);
-                }
-                else if (mountedLeafNodes.Count >= 2)
-                {
-                    foreach (var (socket, holder) in mountedLeafNodes)
-                    {
-                        float sign = socket.Contains("Right", StringComparison.OrdinalIgnoreCase) ? -1f : 1f;
-                        splitLeaves.Add((holder, holder.Position, new Vector3(0f, 0f, sign * 0.95f)));
-                    }
-                }
-
-                float bxW = d.BoundsSizeMeters is { } b ? Math.Clamp(b.X, 0.24f, 6.5f) : 0.28f;
-                float bxH = d.BoundsSizeMeters is { } b2 ? Math.Clamp(b2.Y, 1.8f, 5.0f) : d.HeightMeters;
-                float bxZ = d.BoundsSizeMeters is { } b3 ? Math.Clamp(b3.Z, 0.24f, 6.5f) : d.WidthMeters;
-                if (hasLeafAabb)
-                {
-                    bxH = MathF.Max(bxH, Math.Clamp(combinedLeafAabb.Size.Y, 1.8f, 5.0f));
-                    bxZ = MathF.Max(bxZ, Math.Clamp(combinedLeafAabb.Size.Z * (mountedLeafNodes.Count >= 2 ? 1.85f : 1f), 1.4f, 6.0f));
-                }
-                boxSize = new Vector3(bxW, bxH, bxZ);
-                boxCenter = new Vector3(0f, (createdDoor.MinY + createdDoor.MaxY) * 0.5f, 0f);
-                if (MathF.Abs(boxCenter.Y) < 0.05f && hasLeafAabb)
-                    boxCenter = new Vector3(0f, combinedLeafAabb.GetCenter().Y, 0f);
-
-                bool verticalGate = d.ClassName.Contains("Bulkhead", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Elevator", StringComparison.OrdinalIgnoreCase);
-                slideOffset = verticalGate
-                    ? new Vector3(0f, Math.Clamp(boxSize.Y * 0.92f, 2.0f, 3.8f), 0f)
-                    : new Vector3(0f, 0f, Math.Clamp(MathF.Max(boxSize.X, boxSize.Z) * 0.90f, 1.4f, 4.0f));
-            }
-            else if (doorRig is not null)
-            {
-                AuthenticMeshDoorCount++;
-                var preExistingMeshes = new List<MeshInstance3D>();
-                CollectMeshes(doorRig.Root, preExistingMeshes);
-
-                int attachedCount = 0;
-                Aabb combinedLeafAabb = new();
-                bool hasLeafAabb = false;
-                var mountedLeafNodes = new List<(string Socket, Node3D Holder)>();
-
-                foreach (var att in d.Attachments)
-                {
-                    ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                        ? sm
-                        : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var sk) ? sk : null);
-                    if (attMesh is null) continue;
-
-                    var holder = GltfRigLoader.AttachMeshToSocket(
-                        doorRig, att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"DoorLeaf_{att.SocketName}");
-                    if (holder is not null)
-                    {
-                        attachedCount++;
-                        DoorAttachmentCount++;
-                        mountedLeafNodes.Add((att.SocketName, holder));
-                        var la = attMesh.GetAabb();
-                        combinedLeafAabb = hasLeafAabb ? combinedLeafAabb.Merge(la) : la;
-                        hasLeafAabb = true;
-                    }
-                }
-
-                // Hide skeleton-only dummy bars (e.g. Med_DoorAnim 2cm rod) when real door leaves are mounted
-                if (attachedCount > 0)
-                {
-                    foreach (var mi in preExistingMeshes)
-                    {
-                        if (mi.Mesh is null) continue;
-                        var sz = mi.Mesh.GetAabb().Size * doorRig.AppliedScale;
-                        int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                        if (tinyAxes >= 2) mi.Visible = false;
-                    }
-                }
-
-                panel.AddChild(doorRig.Root);
-
-                if (doorRig.Player is not null && openClip is not null &&
-                    GltfRigLoader.ResolveAnimName(doorRig.Player, openClip.Name) is { } resolvedOpen)
-                {
-                    AnimatedDoorCount++;
-                    doorAnimPlayer = doorRig.Player;
-                    openClipName = resolvedOpen;
-                    if (closeClip is not null && GltfRigLoader.ResolveAnimName(doorRig.Player, closeClip.Name) is { } resolvedClose)
-                        closeClipName = resolvedClose;
-
-                    // Park the door cleanly in frame 0 (closed) of its authentic open animation
-                    var anim = doorAnimPlayer.GetAnimation(resolvedOpen);
-                    if (anim is not null) anim.LoopMode = Animation.LoopModeEnum.None;
-                    doorAnimPlayer.Play(resolvedOpen, customBlend: 0f);
-                    doorAnimPlayer.Seek(0.0, update: true);
-                    doorAnimPlayer.Pause();
-                }
-                else if (mountedLeafNodes.Count >= 2)
-                {
-                    // Multi-leaf socket-only door (e.g. SlidingStoreDoors): slide left & right leaves apart smoothly!
-                    float invScale = doorRig.AppliedScale > 1e-4f ? 1f / doorRig.AppliedScale : 1f;
-                    foreach (var (socket, holder) in mountedLeafNodes)
-                    {
-                        float sign = socket.Contains("Right", StringComparison.OrdinalIgnoreCase) ? -1f : 1f;
-                        splitLeaves.Add((holder, holder.Position, new Vector3(0f, 0f, sign * 0.95f * invScale)));
-                    }
-                }
-
-                float bxW = d.BoundsSizeMeters is { } b ? Math.Clamp(b.X, 0.24f, 6.5f) : 0.28f;
-                float bxH = d.BoundsSizeMeters is { } b2 ? Math.Clamp(b2.Y, 1.8f, 5.0f) : d.HeightMeters;
-                float bxZ = d.BoundsSizeMeters is { } b3 ? Math.Clamp(b3.Z, 0.24f, 6.5f) : d.WidthMeters;
-                if (hasLeafAabb)
-                {
-                    bxH = MathF.Max(bxH, Math.Clamp(combinedLeafAabb.Size.Y, 1.8f, 5.0f));
-                    bxZ = MathF.Max(bxZ, Math.Clamp(combinedLeafAabb.Size.Z * (mountedLeafNodes.Count >= 2 ? 1.85f : 1f), 1.4f, 6.0f));
-                }
-                boxSize = new Vector3(bxW, bxH, bxZ);
-                boxCenter = new Vector3(0f, (doorRig.MinY + doorRig.MaxY) * 0.5f, 0f);
-                if (MathF.Abs(boxCenter.Y) < 0.05f && hasLeafAabb)
-                    boxCenter = new Vector3(0f, combinedLeafAabb.GetCenter().Y, 0f);
-
-                bool verticalGate = d.ClassName.Contains("Bulkhead", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Elevator", StringComparison.OrdinalIgnoreCase);
-                slideOffset = verticalGate
-                    ? new Vector3(0f, Math.Clamp(boxSize.Y * 0.92f, 2.0f, 3.8f), 0f)
-                    : new Vector3(0f, 0f, Math.Clamp(MathF.Max(boxSize.X, boxSize.Z) * 0.90f, 1.4f, 4.0f));
-            }
-            else if (authenticMesh is not null && !isLoadRoomDoor)
-            {
-                AuthenticMeshDoorCount++;
-                var doorMi = new MeshInstance3D { Name = "DoorMesh", Mesh = authenticMesh };
-                panel.AddChild(doorMi);
-                var combinedAabb = authenticMesh.GetAabb();
-
-                foreach (var att in d.Attachments)
-                {
-                    ArrayMesh? attMesh = att.StaticMeshRef > 0 && _sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                        ? sm
-                        : (att.SkeletalMeshRef > 0 && _sharedSkeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var sk) ? sk : null);
-                    if (attMesh is null) continue;
-                    var (_, abx, aby, abz) = UnrealCoords.ComputeActorTransform(
-                        System.Numerics.Vector3.Zero, att.RotationOffset, 1f, System.Numerics.Vector3.One, System.Numerics.Vector3.Zero);
-                    var ab = new Basis(ToGodot(abx), ToGodot(aby), ToGodot(abz));
-                    if (MathF.Abs(ab.Determinant()) < 1e-6f) ab = Basis.Identity;
-                    panel.AddChild(new MeshInstance3D
-                    {
-                        Name = $"DoorLeaf_{att.SocketName}",
-                        Mesh = attMesh,
-                        Transform = new Transform3D(ab, ToGodot(att.LocationOffsetMeters))
-                    });
-                    combinedAabb = combinedAabb.Merge(attMesh.GetAabb());
-                    DoorAttachmentCount++;
-                }
-
-                boxSize = new Vector3(
-                    Math.Clamp(combinedAabb.Size.X, 0.22f, 6.5f),
-                    Math.Clamp(combinedAabb.Size.Y, 1.5f, 5.5f),
-                    Math.Clamp(combinedAabb.Size.Z, 0.22f, 6.5f));
-                boxCenter = combinedAabb.GetCenter();
-
-                bool verticalGate = d.ClassName.Contains("Bulkhead", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
-                                    d.ClassName.Contains("Elevator", StringComparison.OrdinalIgnoreCase);
-                slideOffset = verticalGate
-                    ? new Vector3(0f, Math.Clamp(boxSize.Y * 0.92f, 2.0f, 3.8f), 0f)
-                    : (boxSize.X >= boxSize.Z
-                        ? new Vector3(boxSize.X * 0.90f, 0f, 0f)
-                        : new Vector3(0f, 0f, boxSize.Z * 0.90f));
-            }
-            else
-            {
-                float w = d.BoundsSizeMeters is { } b ? Math.Clamp(MathF.Max(b.X, b.Z), 1.4f, 4.2f) : d.WidthMeters;
-                float h = d.BoundsSizeMeters is { } b2 ? Math.Clamp(b2.Y, 2.0f, 4.2f) : d.HeightMeters;
-                boxSize = new Vector3(w * 0.92f, h * 0.96f, 0.16f);
-                boxCenter = new Vector3(0f, h * 0.48f, 0f);
-                slideOffset = new Vector3(w * 0.92f, 0f, 0f);
-
-                panel.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = boxSize },
-                    MaterialOverride = panelMat,
-                    Position = boxCenter
-                });
-                panel.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = new Vector3(w * 0.94f, 0.14f, 0.20f) },
-                    MaterialOverride = frameMat,
-                    Position = boxCenter
-                });
-            }
-
-            // Status indicator lamp only on synthetic fallback doors (authentic doors use real BioShock frames + crosshair prompt)
-            Color initColor = d.InitiallyLocked
-                ? (d.IsShockable ? new Color(0.25f, 0.80f, 1.0f) : new Color(1f, 0.22f, 0.16f))
-                : new Color(0.22f, 0.95f, 0.52f);
-            var statusMat = new StandardMaterial3D
-            {
-                AlbedoColor = initColor,
-                EmissionEnabled = true,
-                Emission = initColor,
-                EmissionEnergyMultiplier = 2.4f
-            };
-            if (nativeDoorRig is null && doorRig is null && (authenticMesh is null || isLoadRoomDoor))
-            {
-                root.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = new Vector3(0.26f, 0.06f, 0.18f) },
-                    MaterialOverride = statusMat,
-                    Position = boxCenter + new Vector3(0f, boxSize.Y * 0.42f, 0f)
-                });
-            }
-
-            var body = new StaticBody3D();
-            var col = new CollisionShape3D
-            {
-                Shape = new BoxShape3D { Size = boxSize },
-                Position = boxCenter
-            };
-            body.AddChild(col);
-            panel.AddChild(body);
-
-            root.AddChild(panel);
-            _runtimeRoot.AddChild(root);
-
-            var st = new DoorState(d, root, panel, col, statusMat, boxCenter, slideOffset,
-                doorAnimPlayer, openClipName, closeClipName, splitLeaves, nativeDoorRig,
-                isLoadRoomDoor && nativeDoorRig is not null ? new ScriptedDoorPlayback(nativeDoorRig) : null);
-            _doors.Add(st);
+            var door = builder.Build(d, _runtimeRoot);
+            if (door.HasAuthenticMesh) AuthenticMeshDoorCount++;
+            if (door.IsAnimated) AnimatedDoorCount++;
+            DoorAttachmentCount += door.AttachmentCount;
+            _doors.Add(door.State);
             _level.SkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var diagnosticMesh);
             int doorMaterialRef = diagnosticMesh?.Sections.FirstOrDefault()?.MaterialRef ?? 0;
-            _dynamicColliderMetadata.Add(body.GetInstanceId(),
+            _dynamicColliderMetadata.Add(door.Body.GetInstanceId(),
                 new(d.Label, d.ClassName, d.ActorExportRef, diagnosticMesh?.Name, doorMaterialRef, d.StaticMeshRef));
-            _doorsByRef[d.ActorExportRef] = st;
-            _doorsByLabel[d.Label] = st;
-            _doorsByLabel[d.ActorName] = st;
-        }
-    }
-
-    private string? FindDoorGlbPath(string? meshHint, string className)
-    {
-        string doorsDir = Path.Combine(_rigLoader.CacheRoot, "Doors");
-        if (!Directory.Exists(doorsDir)) return null;
-
-        static string Norm(string s) => string.Concat(s.Where(char.IsLetterOrDigit)).ToLowerInvariant();
-        string hintNorm = Norm(meshHint ?? "");
-        string clsNorm = Norm(className);
-
-        foreach (string file in Directory.EnumerateFiles(doorsDir, "*.glb"))
-        {
-            string stem = Norm(Path.GetFileNameWithoutExtension(file));
-            if (stem.Length < 4) continue;
-            if ((!string.IsNullOrEmpty(hintNorm) && (hintNorm.Contains(stem) || stem.Contains(hintNorm))) ||
-                (!string.IsNullOrEmpty(clsNorm) && (clsNorm.Contains(stem) || stem.Contains(clsNorm.Replace("doors", "door")))))
-                return file;
-        }
-        return null;
-    }
-
-    private static void CollectMeshes(Node node, List<MeshInstance3D> output)
-    {
-        if (node is MeshInstance3D mi) output.Add(mi);
-        foreach (Node child in node.GetChildren())
-            CollectMeshes(child, output);
-    }
-
-    private void BuildInteractables()
-    {
-        var placementByRef = _level.PlacementMetadata.ToDictionary(m => m.Actor.Index);
-
-        foreach (var item in _level.Interactables)
-        {
-            var origNodes = _actorNodes.GetValueOrDefault(item.ActorExportRef);
-            var originalMesh = origNodes?.OfType<MeshInstance3D>().FirstOrDefault(node =>
-                node.Mesh is { } mesh && mesh.GetAabb().Size.LengthSquared() > 1e-6f);
-            bool hasOriginalMesh = origNodes is not null;
-            bool hasMeta = placementByRef.TryGetValue(item.ActorExportRef, out var meta);
-            bool isShockable = hasMeta && meta!.IsShockable;
-            bool initiallyHidden = hasMeta && !meta!.Visible;
-
-            Vector3 anchorPos = ToGodot(item.Position) + (hasOriginalMesh ? Vector3.Zero : new Vector3(0f, 0.15f, 0f));
-            if (origNodes is not null)
-            {
-                foreach (var body in origNodes.OfType<StaticBody3D>())
-                    _dynamicColliderMetadata.TryAdd(body.GetInstanceId(),
-                        new(item.Label, item.ClassName, item.ActorExportRef, null, 0));
-
-                if (originalMesh is not null)
-                    anchorPos = originalMesh.GlobalTransform * originalMesh.Mesh.GetAabb().GetCenter();
-            }
-
-            var root = new Node3D
-            {
-                Name = $"Inter_{item.Label}",
-                Position = anchorPos,
-                Rotation = new Vector3(0f, item.YawRadians, 0f),
-                Visible = !initiallyHidden
-            };
-
-            if (hasOriginalMesh)
-            {
-                // Original BioShock 3D mesh (e.g. Gen_Decor.switchbox, LightSwitch, MedHypo) is already rendered!
-                // Add only a subtle electric spark / warm beacon light so shockable controls, diaries, weapons & plasmids stand out cleanly.
-                if (isShockable || item.Kind is InteractableKind.AudioDiary or InteractableKind.Weapon or InteractableKind.Plasmid)
-                {
-                    Color glowCol = isShockable || item.Kind == InteractableKind.Plasmid
-                        ? new Color(0.32f, 0.86f, 1.0f)
-                        : new Color(1.0f, 0.80f, 0.28f);
-                    root.AddChild(new OmniLight3D
-                    {
-                        Position = new Vector3(0f, 0.18f, 0f),
-                        LightColor = glowCol,
-                        LightEnergy = isShockable || item.Kind == InteractableKind.Plasmid ? 1.4f : 0.85f,
-                        OmniRange = 2.6f
-                    });
-                }
-            }
-            else
-            {
-                (Color col, Vector3 size) = item.Kind switch
-                {
-                    InteractableKind.AudioDiary => (new Color(1.0f, 0.78f, 0.22f), new Vector3(0.28f, 0.16f, 0.22f)),
-                    InteractableKind.MedKit => (new Color(0.95f, 0.22f, 0.22f), new Vector3(0.24f, 0.14f, 0.16f)),
-                    InteractableKind.EveHypo => (new Color(0.22f, 0.72f, 1.0f), new Vector3(0.12f, 0.24f, 0.12f)),
-                    InteractableKind.Adam => (new Color(1.0f, 0.15f, 0.42f), new Vector3(0.14f, 0.24f, 0.14f)),
-                    InteractableKind.Weapon => (new Color(0.95f, 0.72f, 0.26f), new Vector3(0.32f, 0.14f, 0.16f)),
-                    InteractableKind.Plasmid => (new Color(0.26f, 0.85f, 1.0f), new Vector3(0.18f, 0.28f, 0.18f)),
-                    InteractableKind.KeyOrQuestItem => (new Color(1.0f, 0.86f, 0.36f), new Vector3(0.22f, 0.14f, 0.16f)),
-                    InteractableKind.Switch => (isShockable ? new Color(0.32f, 0.86f, 1.0f) : new Color(0.88f, 0.72f, 0.28f), new Vector3(0.22f, 0.30f, 0.12f)),
-                    InteractableKind.VendingOrStation => (new Color(0.25f, 0.92f, 0.62f), new Vector3(0.65f, 1.35f, 0.45f)),
-                    _ => (new Color(0.82f, 0.66f, 0.36f), new Vector3(0.18f, 0.16f, 0.18f))
-                };
-
-                var mat = new StandardMaterial3D
-                {
-                    AlbedoColor = col,
-                    Metallic = 0.35f,
-                    Roughness = 0.32f,
-                    EmissionEnabled = true,
-                    Emission = col,
-                    EmissionEnergyMultiplier = item.Kind == InteractableKind.AudioDiary || isShockable ? 1.85f : 0.85f
-                };
-                root.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = size },
-                    MaterialOverride = mat
-                });
-            }
-
-            _runtimeRoot.AddChild(root);
-            var hiddenPickupMesh = initiallyHidden && meta?.StaticMesh is not null && PickupAim.IsCollectible(item.Kind)
-                ? originalMesh : null;
-            _interactables.Add(new PickupState(item, root, hasOriginalMesh, isShockable)
-            {
-                InitiallyHiddenPickupMesh = hiddenPickupMesh,
-                Aim = PickupAim.ForStaticMesh(item.Kind, hiddenPickupMesh)
-            });
+            _doorsByRef[d.ActorExportRef] = door.State;
+            _doorsByLabel[d.Label] = door.State;
+            _doorsByLabel[d.ActorName] = door.State;
         }
     }
 
@@ -2123,27 +450,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _lastPlayerPos = playerPos;
         _playerOnFloor = playerOnFloor;
         _bobTime += dt;
-        if (_pendingStoryRestore is { } storySnapshot)
-        {
-            _pendingStoryRestore = null;
-            StoryDirector.RestoreSnapshot(storySnapshot);
-        }
+        _radioLogs.ApplyPendingRestore();
         ScriptRuntime.Advance(dt);
         CutsceneDirector.Update(dt);
         LatestCameraFeedback = EffectsDirector.Update(dt, _isWaitingForAction);
         EffectsRenderer.Update(dt);
 
-        // The log clock starts with the selected stream, or with its metadata in a silent run.
-        if (_activeRadioLogRemaining > 0f)
-        {
-            _activeRadioLogRemaining -= dt;
-            if (_activeRadioLogRemaining <= 0f)
-            {
-                ActiveRadioLogSummary = null;
-                _activeRadioLogDuration = null;
-                StoryDirector.CompleteActiveRadioLog();
-            }
-        }
+        _radioLogs.Advance(dt);
 
         // Evaluate placed InPlayerViewTriggers against the live camera frustum.
         StoryDirector.UpdateViewTriggers(
@@ -2151,147 +464,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             new System.Numerics.Vector3(camPos.X, camPos.Y, camPos.Z),
             new System.Numerics.Vector3(camForward.X, camForward.Y, camForward.Z));
 
-        // Update animated flicker/pulse lights controlled by ActionSetLightProperties.
-        foreach (var (lt, st) in _animatedLights)
-        {
-            if (!GodotObject.IsInstanceValid(lt)) continue;
-            if (st.LightType == 4) // LT_Flicker
-            {
-                float wave = 0.5f + 0.5f * MathF.Sin(_bobTime * (14f + st.Period * 0.12f) + st.Seed) *
-                             MathF.Cos(_bobTime * 27.3f + st.Seed * 1.7f);
-                lt.LightEnergy = st.BaseEnergy * (wave > 0.28f ? 1.0f : 0.12f);
-            }
-            else if (st.LightType == 9) // LT_Pulse
-            {
-                float freq = st.Period > 0 ? 64f / st.Period : 2.2f;
-                float phase = st.Phase * (MathF.Tau / 256f);
-                float pulse = 0.55f + 0.45f * MathF.Sin(_bobTime * freq + phase);
-                lt.LightEnergy = st.BaseEnergy * pulse;
-            }
-        }
+        _animatedLights.Update(_bobTime);
 
-        // Distance-cull ambient setpieces and advance scripted sequence steps, Havok Root Motion, & one-shot animations.
-        foreach (var sp in _setpieces)
-        {
-            if (sp.ActiveRootMotion is { } rm)
-            {
-                var (worldPos, worldYaw, _, completed) = rm.Advance(dt);
-                sp.Root.Position = ToGodot(worldPos);
-                float deltaYaw = worldYaw - rm.OriginYawRadians;
-                sp.Root.Basis = new Basis(Vector3.Up, deltaYaw) * sp.BaseBasis;
-                if (completed && !rm.IsPoseActive)
-                    sp.ActiveRootMotion = null;
-            }
+        _setpiecePlayback.Advance(dt, playerPos);
 
-            if (sp.ActiveSequence is { } activeSeq)
-            {
-                if (sp.NativeRig is { } seqNative)
-                {
-                    seqNative.Active = true;
-                    seqNative.Advance(dt);
-                }
+        _movers.Advance(dt, playerPos, playerFloorRid, carryPlayer);
 
-                if (sp.ScriptedStepIndex >= 0 && sp.ScriptedStepIndex < sp.ScriptedSteps.Count)
-                {
-                    var step = sp.ScriptedSteps[sp.ScriptedStepIndex];
-                    if (sp.ScriptedWaitRemaining > 0f)
-                        sp.ScriptedWaitRemaining = MathF.Max(0f, sp.ScriptedWaitRemaining - dt);
-                    bool animFinished = !sp.HasPlayer || string.IsNullOrWhiteSpace(step.AnimationName) || step.Loop || !sp.IsAnimPlaying;
-                    if (animFinished && sp.ScriptedWaitRemaining <= 0f && !step.Loop)
-                    {
-                        sp.ScriptedStepIndex++;
-                        StartSetpieceScriptedStep(sp);
-                    }
-                }
-                else if (!activeSeq.Loop &&
-                         (!sp.HasPlayer || !sp.IsAnimPlaying) &&
-                         (sp.ActiveRootMotion is null || sp.ActiveRootMotion.IsFinished))
-                {
-                    if (sp.HeldPose is { } pose)
-                    {
-                        if (sp.NativeRig is { } nr && nr.Rig.TryReadClip(pose.ClipName, out var nativeClip))
-                            sp.HeldPose = pose with { PositionSeconds = activeSeq.AnimationRate < 0f ? 0 : nativeClip.DurationSeconds };
-                        else if (sp.Player?.GetAnimation(pose.ClipName) is { } animation)
-                            sp.HeldPose = pose with { PositionSeconds = activeSeq.AnimationRate < 0f ? 0 : animation.Length };
-                    }
-                    sp.ActiveSequence = null;
-                    if (!activeSeq.HoldFinalPose)
-                    {
-                        if (sp.NativeRig is not null) sp.NativeRig.Active = false;
-                        if (sp.Player is not null) sp.Player.Active = false;
-                        sp.ActiveRootMotion = null;
-                    }
-                    CutsceneDirector.CompleteSequence(activeSeq);
-                }
-            }
-            else if (sp.NativeRig is { } ambientNative && sp.IsAmbientLoop)
-            {
-                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < 34f;
-                ambientNative.Active = shouldRun;
-                if (shouldRun)
-                {
-                    if (!ambientNative.IsPlaying && ambientNative.CurrentClipName is { } ambClip)
-                        ambientNative.Play(ambClip, loop: true, blendSeconds: 0f, allowPartial: false);
-                    ambientNative.Advance(dt);
-                }
-            }
-            else if (sp.Player is not null && sp.IsAmbientLoop)
-            {
-                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < 34f;
-                if (sp.Player.Active != shouldRun) sp.Player.Active = shouldRun;
-            }
-        }
-
-        var movedMovers = MoverController.Advance(dt);
-        foreach (var ms in movedMovers)
-        {
-            if (!_moversByRef.TryGetValue(ms.ActorExportRef, out var mv)) continue;
-            ApplyMoverPose(mv, ms);
-
-            if (carryPlayer is not null && ms.FrameDeltaMeters != System.Numerics.Vector3.Zero)
-            {
-                bool standingOn = playerFloorRid is Rid fr && mv.BodyRids.Contains(fr);
-                if (!standingOn)
-                {
-                    var mPos = ToGodot(ms.Position);
-                    float horizDist = new Vector2(playerPos.X - mPos.X, playerPos.Z - mPos.Z).Length();
-                    float dy = playerPos.Y - mPos.Y;
-                    standingOn = horizDist < 3.2f && dy >= -1.2f && dy <= 3.0f;
-                }
-                if (standingOn)
-                    carryPlayer(ToGodot(ms.FrameDeltaMeters));
-            }
-        }
-
-        foreach (var d in _doors)
-        {
-            d.NativeRig?.Advance(dt);
-            if (d.ScriptedPlayback is { } playback)
-            {
-                bool canPass = playback.CanPass(d.Open);
-                d.Collider.Disabled = canPass;
-                d.OpenFraction = canPass ? 1f : 0f;
-                if (playback.CompletedSequence is { } sequence)
-                    CutsceneDirector.CompleteSequence(sequence);
-                continue;
-            }
-
-            float target = d.Open ? 1f : 0f;
-            if (MathF.Abs(d.OpenFraction - target) > 0.001f)
-            {
-                d.OpenFraction = Mathf.MoveToward(d.OpenFraction, target, dt * 1.15f);
-                if (d.UsesSplitLeaves)
-                {
-                    foreach (var (node, closedPos, slideDelta) in d.SplitLeaves)
-                        node.Position = closedPos + slideDelta * d.OpenFraction;
-                }
-                else if (!d.UsesSkeletalAnim)
-                {
-                    d.Panel.Position = d.SlideOffset * d.OpenFraction;
-                }
-            }
-            d.Collider.Disabled = d.OpenFraction > 0.55f;
-        }
+        foreach (var door in _doors)
+            if (door.Advance(dt) is { } sequence)
+                CutsceneDirector.CompleteSequence(sequence);
 
         foreach (var item in _interactables)
         {
@@ -2316,53 +497,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
 
-        UpdateTriggerZones(playerPos, playerCollisionCenter);
-        UpdateSoundZones(playerPos);
+        _triggerVolumes.Update(ToNumerics(playerPos),
+            playerCollisionCenter is Vector3 center ? ToNumerics(center) : null);
+        _soundZones.Update(playerPos);
         UpdateCrosshairPrompt(camPos, camForward);
     }
 
-    private void UpdateTriggerZones(Vector3 playerPos, Vector3? playerCollisionCenter)
-    {
-        foreach (var tz in _level.TriggerZones)
-        {
-            if (tz.TriggerOnlyOnce && _triggeredOnce.Contains(tz.Label)) continue;
-
-            bool inside = IsPlayerInsideTrigger(tz, playerPos, playerCollisionCenter);
-            if (inside && _insideTriggers.Add(tz.ActorExportRef))
-            {
-                if (tz.TriggerOnlyOnce) _triggeredOnce.Add(tz.Label);
-                ScriptRuntime.PublishMessage("MessageTriggerVolumeEnter", tz.Label, tz.ActorExportRef);
-                ScriptRuntime.PublishMessage("MessageTriggerRadiusEnter", tz.Label, tz.ActorExportRef);
-                ScriptRuntime.PublishMessage("MessageTriggerEnter", tz.Label, tz.ActorExportRef);
-            }
-            else if (!inside && _insideTriggers.Remove(tz.ActorExportRef))
-            {
-                ScriptRuntime.PublishMessage("MessageTriggerVolumeExit", tz.Label, tz.ActorExportRef);
-            }
-        }
-    }
-
-    private static bool IsPlayerInsideTrigger(LevelTriggerZone trigger, Vector3 feet, Vector3? collisionCenter) =>
-        IsInsideTrigger(trigger, feet) ||
-        (trigger.SphereRadius <= 0f && collisionCenter is { } center && IsInsideTrigger(trigger, center));
-
-    private static bool IsInsideTrigger(LevelTriggerZone trigger, Vector3 position)
-    {
-        var center = ToGodot(trigger.Center);
-        if (trigger.SphereRadius > 0f)
-            return position.DistanceSquaredTo(center) <= trigger.SphereRadius * trigger.SphereRadius;
-
-        var half = ToGodot(trigger.HalfExtents);
-        return MathF.Abs(position.X - center.X) <= half.X &&
-               MathF.Abs(position.Y - center.Y) <= half.Y &&
-               MathF.Abs(position.Z - center.Z) <= half.Z;
-    }
-
-    public IReadOnlyList<string> GetInsideTriggerLabels(Vector3 playerPos, Vector3? playerCollisionCenter)
-    {
-        return _level.TriggerZones.Where(trigger => IsPlayerInsideTrigger(trigger, playerPos, playerCollisionCenter))
-            .Select(trigger => trigger.Label).ToArray();
-    }
+    public IReadOnlyList<string> GetInsideTriggerLabels(Vector3 playerPos, Vector3? playerCollisionCenter) =>
+        _triggerVolumes.GetInsideLabels(ToNumerics(playerPos),
+            playerCollisionCenter is Vector3 center ? ToNumerics(center) : null);
 
     public IReadOnlyList<NearbyDoorInfo> CaptureNearbyDoors(Vector3 origin, float radiusMeters = 12f, int maxCount = 5) =>
         _doors.Select(door => new NearbyDoorInfo(door.Data.Label, door.Data.ClassName, door.Data.ActorExportRef,
@@ -2375,8 +518,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             pickup.Data.ClassName, pickup.Data.ActorExportRef, pickup.Data.Kind.ToString(),
             origin.DistanceTo(pickup.Root.GlobalPosition), pickup.Collected, false, pickup.IsShockable));
         var shockableRefs = _level.PlacementMetadata.Where(actor => actor.IsShockable).Select(actor => actor.Actor.Index).ToHashSet();
-        var destructibles = _destructibles.Select(prop => new NearbyInteractableInfo(prop.Data.Label,
-            prop.Data.ClassName, prop.Data.ActorExportRef, "Destructible", origin.DistanceTo(ResolveDestructiblePosition(prop)),
+        var destructibles = _destructibles.States.Select(prop => new NearbyInteractableInfo(prop.Data.Label,
+            prop.Data.ClassName, prop.Data.ActorExportRef, "Destructible", origin.DistanceTo(ResolveDestructiblePosition(prop.Data)),
             false, prop.Destroyed, shockableRefs.Contains(prop.Data.ActorExportRef)));
         return pickups.Concat(destructibles).Where(item => item.DistanceMeters <= radiusMeters)
             .OrderBy(item => item.DistanceMeters).Take(maxCount).ToArray();
@@ -2385,33 +528,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public RaycastColliderMetadata? TryResolveDynamicCollider(ulong colliderId) =>
         _dynamicColliderMetadata.GetValueOrDefault(colliderId);
 
-    private void UpdateSoundZones(Vector3 playerPos)
-    {
-        LevelSoundZone? best = null;
-        float bestDistSq = float.PositiveInfinity;
-        foreach (var sz in _level.SoundZones)
-        {
-            var p = ToGodot(sz.Position);
-            float d2 = playerPos.DistanceSquaredTo(p);
-            if (d2 <= sz.RadiusMeters * sz.RadiusMeters && d2 < bestDistSq)
-            {
-                bestDistSq = d2;
-                best = sz;
-            }
-        }
-        if (best is not null && !string.Equals(_activeSoundZone, best.Label, StringComparison.OrdinalIgnoreCase))
-        {
-            _activeSoundZone = best.Label;
-            _audio.EnterSoundZone(best.Schema1, best.Schema2);
-        }
-    }
-
     private Vector3 GetDoorWorldCenter(DoorState d) => d.Root.ToGlobal(d.LocalCenter);
 
     private (DoorState? Door, PickupState? Pickup) FindLookTarget(Vector3 camPos, Vector3 camForward)
     {
         DoorState? bestDoor = null;
-        PickupState? bestPickup = null;
         float bestScore = float.PositiveInfinity;
 
         foreach (var d in _doors)
@@ -2422,17 +543,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             float dot = camForward.Dot((center - camPos).Normalized());
             if (dot < 0.72f) continue;
             float score = dist * (1.25f - dot);
-            if (score < bestScore) { bestScore = score; bestDoor = d; bestPickup = null; }
+            if (score < bestScore) { bestScore = score; bestDoor = d; }
         }
 
-        foreach (var p in _interactables)
-        {
-            if (p.Collected || !p.Root.Visible) continue;
-            if (!PickupAim.TryGetScore(p.Aim, p.Root.GlobalPosition, camPos, camForward, out float score)) continue;
-            if (score < bestScore) { bestScore = score; bestPickup = p; bestDoor = null; }
-        }
-
-        return (bestDoor, bestPickup);
+        var pickup = _pickupInteraction.FindLookTarget(camPos, camForward, bestScore);
+        return pickup is null ? (bestDoor, null) : (null, pickup);
     }
 
     private void UpdateCrosshairPrompt(Vector3 camPos, Vector3 camForward)
@@ -2455,22 +570,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
         else if (pickup is not null)
         {
-            string niceName = !string.IsNullOrWhiteSpace(pickup.Data.FriendlyName) &&
-                              !pickup.Data.FriendlyName.Equals("Unknown", StringComparison.OrdinalIgnoreCase) &&
-                              !pickup.Data.FriendlyName.Equals("Unknown Item", StringComparison.OrdinalIgnoreCase)
-                ? pickup.Data.FriendlyName
-                : Localization.ResolveDisplayName(pickup.Data.Label);
-            string verb = !string.IsNullOrWhiteSpace(pickup.Data.UseVerbText) ? pickup.Data.UseVerbText : "Take";
-            CurrentPrompt = pickup.Data.Kind switch
-            {
-                InteractableKind.AudioDiary => $"[E] Play Audio Diary ({niceName})",
-                InteractableKind.Switch => pickup.IsShockable
-                    ? $"[SHOCKABLE] {niceName} — Zap with Electro Bolt (or [E])"
-                    : $"[E] Activate {niceName}",
-                InteractableKind.VendingOrStation => $"[E] {verb} {niceName}",
-                InteractableKind.Weapon or InteractableKind.Plasmid or InteractableKind.KeyOrQuestItem => $"[E] {verb} {niceName}",
-                _ => $"[E] Take {Localization.ResolveDisplayName(pickup.Data.ClassName.Replace("Pickup", ""))}"
-            };
+            CurrentPrompt = _pickupInteraction.GetPrompt(pickup);
         }
         else
         {
@@ -2498,60 +598,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             return;
         }
 
-        if (pickup is not null)
-        {
-            if (pickup.Data.Kind == InteractableKind.Switch)
-            {
-                ActivateSwitch(pickup, viaShock: false);
-            }
-            else if (pickup.Data.Kind == InteractableKind.VendingOrStation)
-            {
-                string stationName = !string.IsNullOrWhiteSpace(pickup.Data.FriendlyName)
-                    ? pickup.Data.FriendlyName
-                    : Localization.ResolveDisplayName(pickup.Data.ClassName);
-                if (pickup.Data.IsHealingStation)
-                {
-                    _audio.PlaySfx("pickup");
-                    _playerState.CollectPickup("MedHypoPickup");
-                    ShowToast($"Restored at {stationName}");
-                }
-                else
-                {
-                    _audio.PlaySfx("switch");
-                    ShowToast($"Used {stationName}");
-                }
-                PublishObjectUsed(pickup.Data.Label, pickup.Data.ClassName, pickup.Data.ActorExportRef, "Used");
-                ScriptRuntime.Advance(0);
-            }
-            else
-            {
-                pickup.Collected = true;
-                pickup.Root.Visible = false;
-                if (_actorNodes.TryGetValue(pickup.Data.ActorExportRef, out var nodes))
-                    foreach (var n in nodes) n.Visible = false;
-
-                int? itemRef = pickup.Data.ItemClassRef != 0 ? pickup.Data.ItemClassRef : null;
-                string msg = InventoryDirector.CollectPickup(
-                    pickup.Data.ItemClassName, pickup.Data.ClassName, pickup.Data.StackSize, itemRef);
-                if (pickup.Data.Kind == InteractableKind.AudioDiary)
-                {
-                    msg = _audio.PlayNextAudioDiary();
-                    string? itemLeaf = pickup.Data.ItemClassName is { } ic ? ic[(ic.LastIndexOf('.') + 1)..] : null;
-                    string? diaryText = (itemLeaf is not null ? Localization.TryGetDiaryText(itemLeaf) : null)
-                        ?? Localization.TryGetDiaryText(pickup.Data.Label);
-                    if (diaryText is not null)
-                        CutsceneDirector.HandleWorldAction(new WorldActionRequest(ScriptRuntime.TimeSeconds, 0, 0, "ActionAISpeech",
-                            new Dictionary<string, object?> { ["Subtitle"] = diaryText, ["Duration"] = 8f }, Array.Empty<int>()));
-                }
-                else
-                {
-                    _audio.PlaySfx("pickup");
-                }
-                if (!string.IsNullOrWhiteSpace(msg)) ShowToast(msg);
-                PublishObjectUsed(pickup.Data.Label, pickup.Data.ClassName, pickup.Data.ActorExportRef, "PickedUp");
-                ScriptRuntime.Advance(0);
-            }
-        }
+        if (pickup is null) return;
+        if (pickup.Data.Kind == InteractableKind.Switch)
+            ActivateSwitch(pickup, viaShock: false);
+        else
+            _pickupInteraction.Use(pickup);
     }
 
     private void OnInventoryReceived(InventoryReceivedNotification note)
@@ -2585,15 +636,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ScriptRuntime.Advance(0);
     }
 
-    private void PublishObjectUsed(string label, string className, int actorRef, string reason)
-    {
-        var fields = new Dictionary<string, object?> { ["Reason"] = reason, ["Instigator"] = "Player" };
-        ScriptRuntime.PublishMessage("MessageRAReacted", label, actorRef, fields);
-        ScriptRuntime.PublishMessage("MessagePlayerUsedObject", label, actorRef, fields);
-        if (!string.IsNullOrWhiteSpace(className) && !className.Equals(label, StringComparison.OrdinalIgnoreCase))
-            ScriptRuntime.PublishMessage("MessagePlayerUsedObject", className, actorRef, fields);
-    }
-
     public void OnCombatImpact(Vector3 hitPos, bool isShock, bool isMelee, float damage, bool showImpactSpark = true)
     {
         if (showImpactSpark)
@@ -2605,13 +647,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (isShock)
         {
             // Priority 1: Shocking a DoorSwitch (e.g. LoungeDoorControl!) unlocks its linked door immediately
-            foreach (var p in _interactables)
+            if (_pickupInteraction.FindNearbySwitch(hitPos, 3.8f) is { } shockedSwitch)
             {
-                if (p.Data.Kind == InteractableKind.Switch && p.Root.GlobalPosition.DistanceTo(hitPos) < 3.8f)
-                {
-                    ActivateSwitch(p, viaShock: true);
-                    return;
-                }
+                ActivateSwitch(shockedSwitch, viaShock: true);
+                return;
             }
             // Priority 2: Direct Electro Bolt on a locked/shockable door
             foreach (var d in _doors)
@@ -2619,7 +658,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 var center = GetDoorWorldCenter(d);
                 if (d.Locked && center.DistanceTo(hitPos) < 3.8f)
                 {
-                    SetDoorLocked(d, false);
+                    d.SetLocked(false);
                     SetDoorOpen(d, true);
                     ShowToast($"Short-circuited & unlocked {d.Data.Label}!");
                     ScriptRuntime.PublishMessage("MessageRAReacted", d.Data.Label, d.Data.ActorExportRef,
@@ -2629,92 +668,43 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
 
-        foreach (var p in _interactables)
-        {
-            if (p.Data.Kind == InteractableKind.Switch && p.Root.GlobalPosition.DistanceTo(hitPos) < 2.5f)
-            {
-                ActivateSwitch(p, viaShock: false);
-                return;
-            }
-        }
+        if (_pickupInteraction.FindNearbySwitch(hitPos, 2.5f) is { } hitSwitch)
+            ActivateSwitch(hitSwitch, viaShock: false);
     }
 
     private bool TryDamageDestructible(Vector3 hitPos, bool isShock, bool isMelee)
     {
-        float maxDist = isMelee ? 2.8f : (isShock ? 2.2f : 1.8f);
-        DestructibleState? best = null;
-        float bestDist = maxDist;
-        foreach (var d in _destructibles)
-        {
-            if (d.Destroyed) continue;
-            var pos = ResolveDestructiblePosition(d);
-            float dist = pos.DistanceTo(hitPos);
-            if (dist < bestDist)
-            {
-                bestDist = dist;
-                best = d;
-            }
-        }
-        if (best is null) return false;
+        var prop = _destructibles.TryDamage(
+            data => ResolveDestructiblePosition(data).DistanceTo(hitPos),
+            isShock, isMelee, HideDestroyedProp, EffectsDirector, ScriptRuntime);
+        if (prop is null) return false;
 
-        if (best.Data.DestroysOnDamage)
-        {
-            best.Destroyed = true;
-            if (_actorNodes.TryGetValue(best.Data.ActorExportRef, out var nodes))
-            {
-                foreach (var n in nodes)
-                {
-                    if (!GodotObject.IsInstanceValid(n)) continue;
-                    n.Visible = false;
-                    SetCollisionShapesDisabledRecursive(n, true);
-                }
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(best.Data.EffectTag))
-        {
-            EffectsDirector.HandleWorldAction(new WorldActionRequest(
-                ScriptRuntime.TimeSeconds, 0, 0, "ActionPlayEffect",
-                new Dictionary<string, object?> { ["EffectTag"] = best.Data.EffectTag, ["ActorLabel"] = best.Data.Label },
-                new[] { best.Data.ActorExportRef }));
-        }
-
-        if (best.Data.NotifiesScriptingOnDamage && !best.Notified)
-        {
-            best.Notified = true;
-            string reason = !string.IsNullOrWhiteSpace(best.Data.NotifyReason)
-                ? best.Data.NotifyReason
-                : (isShock ? "Shocked" : "Damaged");
-            var fields = new Dictionary<string, object?>
-            {
-                ["RA"] = best.Data.Label,
-                ["Reason"] = reason,
-                ["Instigator"] = "Player"
-            };
-            ScriptRuntime.PublishMessage("MessageRAReacted", best.Data.Label, best.Data.ActorExportRef, fields);
-            ScriptRuntime.Advance(0);
-        }
-
-        ShowToast(best.Data.DestroysOnDamage ? $"Smashed {best.Data.Label}!" : $"Damaged {best.Data.Label}");
+        ShowToast(prop.DestroysOnDamage ? $"Smashed {prop.Label}!" : $"Damaged {prop.Label}");
         return true;
     }
 
-    private Vector3 ResolveDestructiblePosition(DestructibleState d)
+    private void HideDestroyedProp(int actorRef)
     {
-        if (_actorNodes.TryGetValue(d.Data.ActorExportRef, out var nodes) &&
-            nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
-            return n.GlobalPosition;
-        return ToGodot(d.Data.Position);
+        if (!_actorNodes.TryGetValue(actorRef, out var nodes)) return;
+        foreach (var node in nodes)
+        {
+            if (!GodotObject.IsInstanceValid(node)) continue;
+            node.Visible = false;
+            SetCollisionShapesDisabledRecursive(node, true);
+        }
+    }
+
+    private Vector3 ResolveDestructiblePosition(LevelDestructible prop)
+    {
+        if (_actorNodes.TryGetValue(prop.ActorExportRef, out var nodes) &&
+            nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } node)
+            return node.GlobalPosition;
+        return ToGodot(prop.Position);
     }
 
     private void ActivateSwitch(PickupState sw, bool viaShock)
     {
-        sw.Activated = true;
-        _audio.PlaySfx(viaShock ? "electro_bolt" : "switch");
-        PublishObjectUsed(sw.Data.Label, sw.Data.ClassName, sw.Data.ActorExportRef, viaShock ? "Shocked" : "Used");
-        if (viaShock)
-            ScriptRuntime.PublishMessage("MessageReactiveActorAcquiredState", sw.Data.Label, sw.Data.ActorExportRef,
-                new Dictionary<string, object?> { ["State"] = "STIMULUS_Shocked" });
+        _pickupInteraction.ActivateSwitch(sw, viaShock);
 
         // First unlock any door explicitly linked to this switch via ClassDefaults / ScriptGraph metadata!
         var linkedDoors = _doors.Where(d =>
@@ -2726,7 +716,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             foreach (var ld in linkedDoors)
             {
-                SetDoorLocked(ld, false);
+                ld.SetLocked(false);
                 SetDoorOpen(ld, true);
             }
             string verb = viaShock ? "Short-circuited" : "Activated";
@@ -2740,7 +730,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             .FirstOrDefault();
         if (nearestLocked is not null && GetDoorWorldCenter(nearestLocked).DistanceTo(sw.Root.GlobalPosition) < 18f)
         {
-            SetDoorLocked(nearestLocked, false);
+            nearestLocked.SetLocked(false);
             SetDoorOpen(nearestLocked, true);
             ShowToast($"Activated {sw.Data.Label} -> Unlocked {nearestLocked.Data.Label}");
         }
@@ -2750,49 +740,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private void SetDoorLocked(DoorState d, bool locked)
-    {
-        d.Locked = locked;
-        var c = locked
-            ? (d.Data.IsShockable ? new Color(0.25f, 0.80f, 1.0f) : new Color(1f, 0.20f, 0.14f))
-            : new Color(0.20f, 0.95f, 0.50f);
-        d.StatusMat.AlbedoColor = c;
-        d.StatusMat.Emission = c;
-    }
-
     private void SetDoorOpen(DoorState d, bool open)
     {
-        if (d.Open == open) return;
-        if (d.ScriptedPlayback?.Active is { } sequence)
-        {
-            if (!sequence.Loop) return;
-            CutsceneDirector.CompleteSequence(sequence);
-        }
-        d.Open = open;
-        if (d.UsesSkeletalAnim && d.NativeRig is { } nativeDoor)
-        {
-            if (open)
-                nativeDoor.Play(d.OpenClipName, loop: false, blendSeconds: 0.08f, forceRestart: true, allowPartial: false);
-            else if (!string.IsNullOrEmpty(d.CloseClipName))
-                nativeDoor.Play(d.CloseClipName, loop: false, blendSeconds: 0.08f, forceRestart: true, allowPartial: false);
-            else if (!string.IsNullOrEmpty(d.OpenClipName))
-                nativeDoor.PlayBackwards(d.OpenClipName, blendSeconds: 0.08f, allowPartial: false);
-        }
-        else if (d.UsesSkeletalAnim && d.AnimPlayer is not null)
-        {
-            if (open)
-            {
-                GltfRigLoader.PlayClip(d.AnimPlayer, d.OpenClipName, loop: false, blendSeconds: 0.08f, forceRestart: true);
-            }
-            else if (!string.IsNullOrEmpty(d.CloseClipName))
-            {
-                GltfRigLoader.PlayClip(d.AnimPlayer, d.CloseClipName, loop: false, blendSeconds: 0.08f, forceRestart: true);
-            }
-            else if (!string.IsNullOrEmpty(d.OpenClipName))
-            {
-                d.AnimPlayer.PlayBackwards(d.OpenClipName);
-            }
-        }
+        if (!d.TrySetOpen(open, CutsceneDirector)) return;
         _audio.PlaySfx("door_slide");
         ShowToast($"{(open ? "Opened" : "Closed")} {d.Data.Label}");
     }
@@ -2812,35 +762,19 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     // --- IScriptWorldHost implementation (VengeanceScript + CutsceneDirector + SceneChoreographyDirector!) ---
 
-    public void AdvanceActiveAnimations(float dt)
-    {
-        foreach (var sp in _setpieces)
-            if (sp.Player is not null && sp.Player.Active && sp.Player.IsPlaying())
-                sp.Player.Advance(dt);
-    }
+    public void AdvanceActiveAnimations(float dt) => _setpiecePlayback.AdvanceAnimationPlayers(dt);
 
     public void NotifyMovementGoalReached(string enemyLabel, string? goalName)
     {
-        if (!string.IsNullOrWhiteSpace(goalName))
-            _completedGoals.Add(goalName);
+        _actionWaits.RecordMovementGoalReached(enemyLabel, goalName);
         if (!string.IsNullOrWhiteSpace(enemyLabel))
         {
-            _completedGoals.Add(enemyLabel);
             ScriptRuntime.PublishMessage("MessageGoalComplete", enemyLabel, null,
                 new Dictionary<string, object?> { ["GoalName"] = goalName ?? "", ["AILabel"] = enemyLabel });
         }
     }
 
-    public IReadOnlyList<int> ResolveActorsByLabel(string label)
-    {
-        if (string.IsNullOrWhiteSpace(label)) return Array.Empty<int>();
-        bool hasStatic = _level.ActorsByLabel.TryGetValue(label, out var list);
-        bool hasDyn = _dynamicRefsByLabel.TryGetValue(label, out var dlist);
-        if (!hasStatic && !hasDyn) return Array.Empty<int>();
-        if (hasStatic && !hasDyn) return list!;
-        if (!hasStatic && hasDyn) return dlist!;
-        return list!.Concat(dlist!).Distinct().ToArray();
-    }
+    public IReadOnlyList<int> ResolveActorsByLabel(string label) => _actors.ResolveActorsByLabel(label);
 
     public void OnWorldAction(WorldActionRequest req)
     {
@@ -2852,20 +786,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         WorldActionDispatched?.Invoke(req);
 
         // Route cutscene, choreography, world effects, and movers cleanly!
-        _startedSequenceIdsThisAction.Clear();
-        bool cutsceneHandled = CutsceneDirector.HandleWorldAction(req);
-        if (_startedSequenceIdsThisAction.Count > 0 &&
-            ((req.ActionClass == "ActionPlayAnimation" &&
-                req.Args.TryGetValue("bWaitForCompletion", out var wc) && bool.TryParse(wc?.ToString(), out bool wcb) && wcb) ||
-             (req.ActionClass == "ActionPlayScriptedHandAnimation" &&
-                req.Args.TryGetValue("WaitForAnimationToFinish", out var wh) && bool.TryParse(wh?.ToString(), out bool whb) && whb)))
-        {
-            _sequenceWaits[(req.ScriptRef, req.ActionRef)] = (req, _startedSequenceIdsThisAction.ToArray());
-        }
-
+        bool cutsceneHandled = _actionWaits.DispatchCutsceneAction(req);
         bool choreographyHandled = ChoreographyDirector.HandleWorldAction(req);
         if (req.ActionClass == "ActionForcePlayerMove" && choreographyHandled)
-            _completedForceMoveRefs.Add(req.ActionRef);
+            _actionWaits.RecordForcedMoveCompleted(req.ActionRef);
         bool actorStateHandled = ActorStateDirector.HandleWorldAction(req);
         _propDynamics.HandleWorldAction(req);
         bool storyHandled = StoryDirector.HandleWorldAction(req);
@@ -2876,9 +800,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             : false;
         bool effectsHandled = EffectsDirector.HandleWorldAction(req);
 
-        bool moverHandled = MoverController.HandleWorldAction(req);
-        if (moverHandled)
-            ObserveMoverCommands();
+        bool moverHandled = _movers.HandleWorldAction(req);
         _ = choreographyHandled || actorStateHandled;
 
         switch (req.ActionClass)
@@ -2894,9 +816,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         _doorsByRef.TryGetValue(req.TargetActorRefs[0], out target);
                     if (target is not null)
                     {
-                        if (req.ActionClass == "ActionUnlockDoor") SetDoorLocked(target, false);
-                        else if (req.ActionClass == "ActionLockDoor") SetDoorLocked(target, true);
-                        else if (req.ActionClass == "ActionOpenDoor") { SetDoorLocked(target, false); SetDoorOpen(target, true); }
+                        if (req.ActionClass == "ActionUnlockDoor") target.SetLocked(false);
+                        else if (req.ActionClass == "ActionLockDoor") target.SetLocked(true);
+                        else if (req.ActionClass == "ActionOpenDoor") { target.SetLocked(false); SetDoorOpen(target, true); }
                         else if (req.ActionClass == "ActionCloseDoor") SetDoorOpen(target, false);
                     }
                     break;
@@ -2948,33 +870,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
     }
 
-    private IEnumerable<Node3D> ResolveTargetNodes(ActorStateTarget target)
-    {
-        var seen = new HashSet<Node3D>();
-        if (target.ActorRef is int actorRef && _actorNodes.TryGetValue(actorRef, out var directNodes))
-        {
-            foreach (var n in directNodes)
-                if (GodotObject.IsInstanceValid(n) && seen.Add(n))
-                    yield return n;
-        }
-        if (!string.IsNullOrWhiteSpace(target.Label))
-        {
-            if (_dynamicNodesByLabel.TryGetValue(target.Label, out var dnodes))
-                foreach (var n in dnodes)
-                    if (GodotObject.IsInstanceValid(n) && seen.Add(n))
-                        yield return n;
-            if (_setpiecesByLabel.TryGetValue(target.Label, out var sps))
-                foreach (var sp in sps)
-                    if (GodotObject.IsInstanceValid(sp.Root) && seen.Add(sp.Root))
-                        yield return sp.Root;
-            if (_level.ActorsByLabel.TryGetValue(target.Label, out var refs))
-                foreach (int r in refs)
-                    if (_actorNodes.TryGetValue(r, out var nodes))
-                        foreach (var n in nodes)
-                            if (GodotObject.IsInstanceValid(n) && seen.Add(n))
-                                yield return n;
-        }
-    }
+    private IEnumerable<Node3D> ResolveTargetNodes(ActorStateTarget target) =>
+        _actors.ResolveTargetNodes(target, FindSetpieceRoots);
+
+    private IEnumerable<Node3D> FindSetpieceRoots(string label) =>
+        _setpiecesByLabel.TryGetValue(label, out var setpieces)
+            ? setpieces.Select(setpiece => setpiece.Root)
+            : Array.Empty<Node3D>();
 
     private void OnActorStateVisibilityChanged(ActorVisibilityChange ch)
     {
@@ -2998,13 +900,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     p.SetScriptVisibility(visible, ch.IsDestroyed);
                 }
             }
-            if (ch.IsDestroyed)
-            {
-                foreach (var d in _destructibles)
-                    if (d.Data.Label.Equals(lbl, StringComparison.OrdinalIgnoreCase) ||
-                        d.Data.ActorName.Equals(lbl, StringComparison.OrdinalIgnoreCase))
-                        d.Destroyed = true;
-            }
         }
         else if (ch.Target.ActorRef is int aref)
         {
@@ -3015,54 +910,17 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     p.SetScriptVisibility(visible, ch.IsDestroyed);
                 }
             }
-            if (ch.IsDestroyed)
-            {
-                foreach (var d in _destructibles)
-                    if (d.Data.ActorExportRef == aref)
-                        d.Destroyed = true;
-            }
         }
+
+        if (ch.IsDestroyed)
+            _destructibles.MarkDestroyed(ch.Target);
 
         IReadOnlyList<int> refList = ch.Target.ActorRef is int r ? new[] { r } : Array.Empty<int>();
         ActorVisibilityChanged?.Invoke(refList, ch.Target.Label, visible);
     }
 
-    private void OnActorStateLightChanged(ActorLightChange ch)
-    {
-        foreach (var n in ResolveTargetNodes(ch.Target))
-        {
-            if (n is not Light3D lt) continue;
-            if (!_animatedLights.TryGetValue(lt, out var st))
-            {
-                st = new AnimatedLightState
-                {
-                    BaseEnergy = lt.LightEnergy,
-                    LightType = 1,
-                    Period = 32,
-                    Phase = 0,
-                    Seed = (float)(lt.GetInstanceId() % 997) * 0.13f
-                };
-                _animatedLights[lt] = st;
-            }
-            if (ch.Properties.LightColor is { } col)
-                lt.LightColor = new Color(col.R / 255f, col.G / 255f, col.B / 255f);
-            if (ch.Properties.CastsShadowMapShadows is bool cast)
-                lt.ShadowEnabled = cast;
-            if (ch.Properties.LightBrightness is float br)
-                st.BaseEnergy = br <= 0.001f ? 0f : Math.Clamp(br * 1.45f, 0f, 5.2f);
-            if (ch.Properties.LightPeriod is byte per)
-                st.Period = per;
-            if (ch.Properties.LightPhase is byte ph)
-                st.Phase = ph;
-            if (ch.Properties.LightType is byte ltType)
-                st.LightType = ltType;
-
-            if (st.LightType == 0)
-                lt.LightEnergy = 0f;
-            else if (st.LightType == 1)
-                lt.LightEnergy = st.BaseEnergy;
-        }
-    }
+    private void OnActorStateLightChanged(ActorLightChange change) =>
+        _animatedLights.Apply(ResolveTargetNodes(change.Target), change.Properties);
 
     private void OnCameraSpotlightChanged(ActorCameraSpotlightChange ch)
     {
@@ -3121,34 +979,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             SetCollisionShapesDisabledRecursive(child, disabled);
     }
 
-    private void OnRadioLogStarted(RadioLogPlaybackRequest req)
-    {
-        _activeRadioLogDuration = null;
-        _activeRadioLogRemaining = 5.5;
-        _dispatchingRadioLog = req;
-        try
-        {
-            EffectsDirector.HandleWorldAction(new WorldActionRequest(
-                ScriptRuntime.TimeSeconds, 0, 0, "ActionPlayEffect",
-                new Dictionary<string, object?> { ["EffectTag"] = req.EffectTag, ["ActorLabel"] = "Player" },
-                Array.Empty<int>()));
-        }
-        finally
-        {
-            _dispatchingRadioLog = null;
-        }
-
-        string? body = Localization.TryGetDiaryText(req.ClassName);
-        string title = !string.IsNullOrWhiteSpace(req.FriendlyTitle) ? req.FriendlyTitle : Localization.ResolveDisplayName(req.ClassName);
-        string speaker = !string.IsNullOrWhiteSpace(req.SpeakerName) ? req.SpeakerName : "Radio";
-        ActiveRadioLogSummary = $"{speaker}: {title}";
-        string subtitle = !string.IsNullOrWhiteSpace(body) ? $"{speaker}: \"{body}\"" : $"{speaker}: {title}";
-        CutsceneDirector.HandleWorldAction(new WorldActionRequest(
-            ScriptRuntime.TimeSeconds, 0, 0, "ActionAISpeech",
-            new Dictionary<string, object?> { ["Subtitle"] = subtitle, ["Duration"] = _activeRadioLogDuration ?? 6.0 },
-            Array.Empty<int>()));
-    }
-
     private void OnViewTriggerFired(LevelViewTrigger trigger)
     {
         ScriptRuntime.PublishMessage("MessageTrigger", trigger.Label, trigger.ActorExportRef);
@@ -3176,24 +1006,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     return true;
                 }
             }
-            DestructibleState? anyDestructible = null;
-            foreach (var d in _destructibles)
+            if (_destructibles.FindPlaytestTarget(label) is { } prop)
             {
-                if (!d.Data.Label.Equals(label, StringComparison.OrdinalIgnoreCase) &&
-                    !d.Data.ActorName.Equals(label, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                anyDestructible ??= d;
-                if (!d.Destroyed)
-                {
-                    position = ResolveDestructiblePosition(d);
-                    isActive = true;
-                    return true;
-                }
-            }
-            if (anyDestructible is not null)
-            {
-                position = ResolveDestructiblePosition(anyDestructible);
-                isActive = false;
+                position = ResolveDestructiblePosition(prop.Data);
+                isActive = !prop.Destroyed;
                 return true;
             }
             if (_doorsByLabel.TryGetValue(label, out var door))
@@ -3202,28 +1018,17 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 isActive = true;
                 return true;
             }
-            if (_liveMarkerPositions.TryGetValue(label, out var mpos))
+            if (_locations.TryGetMarker(label, out var marker))
             {
-                position = mpos;
+                position = marker.Position;
                 isActive = true;
                 return true;
             }
-            if (_dynamicNodesByLabel.TryGetValue(label, out var dnodes) &&
-                dnodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } dn)
+            if ((_actors.FindDynamicNode(label) ?? _actors.FindPlacedNode(label)) is { } node)
             {
-                position = dn.GlobalPosition;
-                isActive = dn.Visible;
+                position = node.GlobalPosition;
+                isActive = node.Visible;
                 return true;
-            }
-            if (_level.ActorsByLabel.TryGetValue(label, out var refs))
-            {
-                foreach (int r in refs)
-                    if (_actorNodes.TryGetValue(r, out var nodes) && nodes.FirstOrDefault(GodotObject.IsInstanceValid) is { } n)
-                    {
-                        position = n.GlobalPosition;
-                        isActive = n.Visible;
-                        return true;
-                    }
             }
         }
         position = Vector3.Zero;
@@ -3231,64 +1036,18 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         return false;
     }
 
-    public double? GetExpectedWorldActionDuration(WorldActionRequest request)
-    {
-        if (request.ActionClass == "ActionWaitForQuestLogToFinish" && !StoryDirector.IsWorldActionComplete(request))
-            return _activeRadioLogDuration;
+    public double? GetExpectedWorldActionDuration(WorldActionRequest request) =>
+        _actionWaits.GetExpectedDuration(request, _radioLogs.Duration, GetExpectedDoorSequenceDuration);
 
-        if (request.ActionClass == "ActionPlayAnimation" &&
-            _sequenceWaits.TryGetValue((request.ScriptRef, request.ActionRef), out var wait) &&
-            ReferenceEquals(wait.Request, request))
-        {
-            var duration = _doors.Select(door => door.ScriptedPlayback)
-                .Where(playback => playback?.Active is { } sequence && wait.SequenceIds.Contains(sequence.SequenceId))
-                .Select(playback => playback!.ExpectedDuration)
-                .DefaultIfEmpty(0)
-                .Max();
-            if (duration > 0) return duration;
-        }
+    private double GetExpectedDoorSequenceDuration(IReadOnlyList<long> sequenceIds) =>
+        _doors.Select(door => door.ScriptedPlayback)
+            .Where(playback => playback?.Active is { } sequence && sequenceIds.Contains(sequence.SequenceId))
+            .Select(playback => playback!.ExpectedDuration)
+            .DefaultIfEmpty(0)
+            .Max();
 
-        return CutsceneDirector.GetExpectedHandActionDuration(request);
-    }
-
-    public bool IsWorldActionComplete(WorldActionRequest request)
-    {
-        if (StoryDirector.IsWorldActionComplete(request))
-            return true;
-
-        if (CutsceneDirector.IsWorldActionComplete(request))
-            return true;
-
-        if (request.ActionClass.Equals("ActionForcePlayerMove", StringComparison.OrdinalIgnoreCase))
-            return _completedForceMoveRefs.Contains(request.ActionRef);
-
-        if (request.ActionClass.Equals("ActionWaitUntilActorHasLanded", StringComparison.OrdinalIgnoreCase))
-            return _playerOnFloor;
-
-        if (request.ActionClass.Equals("ActionPlayEffectAndWaitForStart", StringComparison.OrdinalIgnoreCase))
-            return EffectsDirector.HasEffectStarted(request);
-
-        if (request.ActionClass.Equals("ActionStopScriptedHandAnimationSequence", StringComparison.OrdinalIgnoreCase))
-            return !CutsceneDirector.ActiveSequenceActors.Any(a => a.IsFirstPersonHands);
-
-        if (request.ActionClass.Equals("ActionWaitForGoal", StringComparison.OrdinalIgnoreCase))
-        {
-            string? goal = request.Args.TryGetValue("GoalName", out var gn) ? gn?.ToString() : null;
-            string? target = request.Args.TryGetValue("Target", out var tg) ? tg?.ToString()
-                           : (request.Args.TryGetValue("AILabel", out var ai) ? ai?.ToString() : null);
-            return (!string.IsNullOrWhiteSpace(goal) && _completedGoals.Contains(goal)) ||
-                   (!string.IsNullOrWhiteSpace(target) && _completedGoals.Contains(target));
-        }
-
-        if (request.ActionClass is "ActionPlayAnimation" or "ActionPlayScriptedHandAnimation")
-        {
-            return !_sequenceWaits.TryGetValue((request.ScriptRef, request.ActionRef), out var wait) ||
-                   !ReferenceEquals(wait.Request, request) ||
-                   !CutsceneDirector.ActiveSequenceActors.Any(a => wait.SequenceIds.Contains(a.SequenceId));
-        }
-
-        return false;
-    }
+    public bool IsWorldActionComplete(WorldActionRequest request) =>
+        _actionWaits.IsComplete(request, _playerOnFloor);
 
     public void OnUnimplementedAction(int scriptRef, int actionRef, string actionClass) =>
         DiagnosticsBuffer.RecordUnimplementedAction(ScriptRuntime.TimeSeconds, scriptRef, actionRef, actionClass);
@@ -3305,10 +1064,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _doors.Where(d => !d.Locked).Select(d => d.Data.Label).Distinct().ToList(),
         _doors.Where(d => d.Open).Select(d => d.Data.Label).Distinct().ToList(),
         _interactables.Where(i => i.Collected).Select(i => i.Data.Label).Distinct().ToList(),
-        _triggeredOnce.ToList(),
+        _triggerVolumes.CaptureTriggeredOnceZones(),
         defeatedEnemies,
         ScriptRuntime.CaptureSnapshot(),
-        MoverController.CaptureSnapshot(),
+        _movers.CaptureSnapshot(),
         EffectsDirector.CaptureSnapshot(),
         ChoreographyDirector.CaptureSnapshot(),
         ActorStateDirector.CaptureSnapshot(),
@@ -3316,73 +1075,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         InventoryDirector.CaptureSnapshot(),
         CutsceneDirector.CaptureHandSnapshot(),
         _propDynamics.CaptureSnapshot(),
-        CaptureSetpiecePoses());
-
-    private List<SetpiecePoseSnapshot> CaptureSetpiecePoses()
-    {
-        var poses = new List<SetpiecePoseSnapshot>();
-        foreach (var setpiece in _setpieces)
-        {
-            if (setpiece.HeldPose is not { } pose) continue;
-            if (setpiece.NativeRig is { IsPlaying: true } nr)
-                pose = pose with { PositionSeconds = nr.CurrentTimeSeconds };
-            else if (setpiece.Player is { } player && player.IsPlaying())
-                pose = pose with { PositionSeconds = player.CurrentAnimationPosition };
-            poses.Add(pose);
-        }
-        return poses;
-    }
-
-    private void RestoreSetpiecePoses(IReadOnlyList<SetpiecePoseSnapshot>? poses)
-    {
-        foreach (var setpiece in _setpieces)
-        {
-            if ((setpiece.NativeClipSource is null && !setpiece.IsChildAttachment) ||
-                setpiece.StartingPoseAnimation is not { } startingPose) continue;
-
-            var pose = poses?.FirstOrDefault(candidate => candidate.ActorRef == setpiece.ActorExportRef &&
-                !string.IsNullOrWhiteSpace(candidate.ClipName) && double.IsFinite(candidate.PositionSeconds));
-            string requested = pose?.ClipName ?? startingPose;
-            if (setpiece.NativeRig is { } nr)
-            {
-                setpiece.HeldPose = null;
-                setpiece.ActiveSequence = null;
-                setpiece.ActiveRootMotion = null;
-                if (nr.ResolveClipName(requested, allowPartial: false) is not { } nativeClip)
-                    continue;
-                nr.Park(nativeClip, pose?.PositionSeconds ?? 0, allowPartial: false);
-                setpiece.HeldPose = pose;
-                if (setpiece.IsChildAttachment)
-                    foreach (var collider in setpiece.Colliders)
-                        if (GodotObject.IsInstanceValid(collider))
-                            collider.Disabled = pose is not null && IsOpeningClip(nativeClip);
-                continue;
-            }
-            if (setpiece.Player is null || GltfRigLoader.ResolveAnimName(setpiece.Player, requested, allowPartial: false) is null)
-                TryEnableNativeSetpieceClip(setpiece, requested);
-
-            setpiece.HeldPose = null;
-            setpiece.ActiveSequence = null;
-            setpiece.ActiveRootMotion = null;
-            if (setpiece.Player is not { } player ||
-                GltfRigLoader.ResolveAnimName(player, requested, allowPartial: false) is not { } clip)
-                continue;
-
-            ParkSetpiecePose(player, clip, pose?.PositionSeconds ?? 0);
-            setpiece.HeldPose = pose;
-            if (setpiece.IsChildAttachment)
-                foreach (var collider in setpiece.Colliders)
-                    if (GodotObject.IsInstanceValid(collider))
-                        collider.Disabled = pose is not null && IsOpeningClip(clip);
-        }
-    }
+        _setpieces.Select(setpiece => setpiece.CapturePose()).OfType<SetpiecePoseSnapshot>().ToList());
 
     public void RestoreSave(PlayerSaveState save)
     {
         DiagnosticsBuffer.Clear();
         SecurityCameras.Reset();
         CutsceneDirector.ResetPlayerRestrictions();
-        RestoreSetpiecePoses(save.SetpiecePoses);
+        foreach (var setpiece in _setpieces)
+            setpiece.RestorePose(save.SetpiecePoses, _setpieceBuilder.TryEnableNativeClip);
         _playerState.RestoreFromSave(save);
         if (save.InventorySnapshot is not null)
             InventoryDirector.RestoreSnapshot(save.InventorySnapshot);
@@ -3392,32 +1093,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var opened = new HashSet<string>(save.OpenedDoors, StringComparer.OrdinalIgnoreCase);
         foreach (var d in _doors)
         {
-            SetDoorLocked(d, !unlocked.Contains(d.Data.Label));
-            d.ScriptedPlayback?.Reset();
-            d.Open = opened.Contains(d.Data.Label);
-            d.OpenFraction = d.Open ? 1f : 0f;
-            if (d.UsesSkeletalAnim && d.NativeRig is { } nativeDoor && !string.IsNullOrEmpty(d.OpenClipName))
-            {
-                double targetTime = d.Open && nativeDoor.Rig.TryReadClip(d.OpenClipName, out var clip) ? clip.DurationSeconds : 0.0;
-                nativeDoor.Park(d.OpenClipName, targetTime, allowPartial: false);
-            }
-            else if (d.UsesSkeletalAnim && d.AnimPlayer is not null && !string.IsNullOrEmpty(d.OpenClipName))
-            {
-                var anim = d.AnimPlayer.GetAnimation(d.OpenClipName);
-                d.AnimPlayer.Play(d.OpenClipName, customBlend: 0f);
-                d.AnimPlayer.Seek(d.Open && anim is not null ? anim.Length : 0.0, update: true);
-                d.AnimPlayer.Pause();
-            }
-            else if (d.UsesSplitLeaves)
-            {
-                foreach (var (node, closedPos, slideDelta) in d.SplitLeaves)
-                    node.Position = closedPos + slideDelta * d.OpenFraction;
-            }
-            else
-            {
-                d.Panel.Position = d.SlideOffset * d.OpenFraction;
-            }
-            d.Collider.Disabled = d.Open;
+            d.SetLocked(!unlocked.Contains(d.Data.Label));
+            d.RestoreOpenState(opened.Contains(d.Data.Label));
         }
         var collected = new HashSet<string>(save.CollectedPickups, StringComparer.OrdinalIgnoreCase);
         foreach (var p in _interactables)
@@ -3433,17 +1110,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         SetCollisionShapesDisabledRecursive(body, false);
                 }
         }
-        _triggeredOnce.Clear();
-        foreach (var t in save.TriggeredOnceZones) _triggeredOnce.Add(t);
+        _triggerVolumes.RestoreTriggeredOnceZones(save.TriggeredOnceZones);
         if (save.ScriptSnapshot is not null)
             ScriptRuntime.RestoreSnapshot(save.ScriptSnapshot);
         if (save.MoverSnapshot is not null)
-        {
-            MoverController.RestoreSnapshot(save.MoverSnapshot);
-            foreach (var (actorRef, mv) in _moversByRef)
-                if (MoverController.TryGetState(actorRef, out var ms))
-                    ApplyMoverPose(mv, ms);
-        }
+            _movers.RestoreSnapshot(save.MoverSnapshot);
         _propDynamics.RestoreSnapshot(save.ScriptedProps);
         if (save.ChoreographySnapshot is not null)
             ChoreographyDirector.RestoreSnapshot(save.ChoreographySnapshot);
@@ -3472,12 +1143,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
         if (save.StorySnapshot is not null)
-        {
-            ActiveRadioLogSummary = null;
-            // The app binds the map's sound sources after restoring the other world state.
-            _pendingStoryRestore = save.StorySnapshot;
-        }
+            _radioLogs.QueueRestore(save.StorySnapshot);
     }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+
+    private static System.Numerics.Vector3 ToNumerics(Vector3 v) => new(v.X, v.Y, v.Z);
 }
