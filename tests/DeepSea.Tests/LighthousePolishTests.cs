@@ -21,6 +21,7 @@ internal static class LighthousePolishTests
         CheckDescentGlassSpecMaskAndSkylightContracts(check);
         CheckBlockALightingColorCycleReverbAndBurstContracts(check);
         CheckBlockBDxtMipDownsamplingContracts(check);
+        CheckBlockCDirectionalLightEmissiveAndBspZoneContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -34,6 +35,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsEmitterScaleUniformSizeAndMaterials(originalRoot, check);
         CheckThreeMapsBlockARegressionStop(originalRoot, check);
         CheckThreeMapsBlockBFunctionAudioProjectorAndPortholes(originalRoot, check);
+        CheckThreeMapsBlockCOceanUnderwaterFireAndMoonlight(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -1363,6 +1365,132 @@ internal static class LighthousePolishTests
                 check("polish_r2_blockB_0_lighthouse_underwater_audio_and_setpiece_notifies",
                     uwAudioOk && engineNotifiesOk,
                     $"uwAudio={uwAudioOk}, engineNotifies={engineNotifiesOk}");
+            }
+        }
+    }
+
+    private static void CheckBlockCDirectionalLightEmissiveAndBspZoneContracts(Action<string, bool, string?> check)
+    {
+        float dormantDir = Ue2PbrMaterialRules.ComputeDirectionalEnergy(0.005f);
+        float moonDir = Ue2PbrMaterialRules.ComputeDirectionalEnergy(0.75f);
+        float clampedDir = Ue2PbrMaterialRules.ComputeDirectionalEnergy(10.0f);
+        float nanDir = Ue2PbrMaterialRules.ComputeDirectionalEnergy(float.NaN);
+        check("polish_r2_blockC_directional_energy_rules",
+            dormantDir == 0f && nanDir == 0f && moonDir > 0.95f && moonDir < 1.3f && MathF.Abs(clampedDir - 2.8f) < 0.01f,
+            $"dormant={dormantDir}, moon={moonDir:F2}, clamped={clampedDir:F2}, nan={nanDir}");
+
+        var lanternEm = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(248, 197, 139, 255), 8.16f, hasEmissiveMask: false, isMaskedColorEmission: false);
+        var lowEm = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(255, 255, 255, 255), 4.0f, hasEmissiveMask: false, isMaskedColorEmission: false);
+        check("polish_r2_blockC_high_brightness_lamp_emissive_scaling",
+            lanternEm.Energy > 3.2f && lanternEm.Energy <= 4.5f && MathF.Abs(lowEm.Energy - 1.8f) < 0.01f,
+            $"lanternEnergy={lanternEm.Energy:F2}, lowEnergy={lowEm.Energy:F2}");
+
+        // Synthetic 1-node BSP split plane along UE Z (Godot Y) = 0 -> FrontZone=3 (back side), BackZone=7 (front side).
+        var bsp = new BspModel(
+            ExportRef: 1,
+            Vectors: [],
+            Points: [],
+            Nodes: [new BspNode(new Vector4(0f, 0f, 1f, 0f), 0, 0, Back: -1, Front: -1, FrontZone: 3, BackZone: 7, VertexCount: 0, Flags: 0, LightMap: -1)],
+            Surfaces: [],
+            VertPointIndices: []);
+        int aboveZone = BspModelReader.FindZoneNumberAt(bsp, new Vector3(0f, 5f, 0f));
+        int belowZone = BspModelReader.FindZoneNumberAt(bsp, new Vector3(0f, -5f, 0f));
+        int nullZone = BspModelReader.FindZoneNumberAt(null, Vector3.Zero);
+        check("polish_r2_blockC_bsp_zone_lookup_contract",
+            aboveZone == 7 && belowZone == 3 && nullZone == -1,
+            $"above={aboveZone}, below={belowZone}, null={nullZone}");
+    }
+
+    private static void CheckThreeMapsBlockCOceanUnderwaterFireAndMoonlight(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+            string key = mapName.Replace(".bsm", "", StringComparison.OrdinalIgnoreCase).Replace('-', '_').ToLowerInvariant();
+
+            var dirLights = level.Lights.Where(l => l.Kind == LevelLightKind.Directional).ToList();
+            if (mapName == "0-Lighthouse.bsm")
+            {
+                var worldMoonlights = dirLights.Where(l => l.SpecialLitChannel == 0).ToList();
+                bool moonOk = worldMoonlights.Count == 1 &&
+                              worldMoonlights[0].ZoneNumber > 0 &&
+                              level.Zones.Any(z => z.ZoneNumber == worldMoonlights[0].ZoneNumber && string.IsNullOrWhiteSpace(z.ReverbName));
+                check("polish_r2_blockC_0_lighthouse_directional_moonlight_and_zone",
+                    moonOk,
+                    $"dirTotal={dirLights.Count}, worldMoon={worldMoonlights.Count}, zone={worldMoonlights.FirstOrDefault()?.ZoneNumber ?? -1}");
+
+                var shoeEmitter = level.PlacedEmitters.FirstOrDefault(e =>
+                    string.Equals(e.Label, "PlaneJunkShoe", StringComparison.OrdinalIgnoreCase));
+                var shoeMeshSub = shoeEmitter?.SubEmitters.FirstOrDefault(s =>
+                    s.ClassName.Equals("MeshEmitter", StringComparison.OrdinalIgnoreCase));
+                var junkMeshSubs = level.PlacedEmitters
+                    .Where(e => string.Equals(e.Label, "PlaneJunkEmitter", StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(e => e.SubEmitters)
+                    .Where(s => s.ClassName.Equals("MeshEmitter", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                bool meshScaleOk = shoeMeshSub is not null && shoeMeshSub.SizeMax.X >= 3.5f &&
+                                   junkMeshSubs.Count >= 2 && junkMeshSubs.All(s => s.SizeMax.X >= 1.5f);
+                check("polish_r2_blockC_0_lighthouse_mesh_emitter_unitless_scale",
+                    meshScaleOk,
+                    $"shoeScale={shoeMeshSub?.SizeMax.X ?? 0f:F2}, junkCount={junkMeshSubs.Count}, junkMinMax={junkMeshSubs.Select(s => s.SizeMax.X).DefaultIfEmpty(0f).Min():F2}");
+
+                bool hasDarkOcean = level.Materials.Values.Any(m =>
+                    m.ShaderKind == MaterialShaderKind.Fluid &&
+                    m.AlbedoTextureRef == 0 && m.OpacityTextureRef == 0 &&
+                    m.NormalTextureRef > 0 && m.DiffuseColor.R < 32);
+                bool hasUnderside = level.Materials.Values.Any(m =>
+                    m.ShaderKind == MaterialShaderKind.Fluid &&
+                    m.AlbedoTextureRef == 0 && m.OpacityTextureRef == 0 &&
+                    m.SpecularTextureRef > 0 && m.DiffuseColor.R >= 64);
+                bool hasTexturedFoam = level.Materials.Values.Any(m =>
+                    m.ShaderKind == MaterialShaderKind.Fluid &&
+                    m.AlbedoTextureRef > 0 && m.OpacityTextureRef > 0 &&
+                    m.DiffuseUvAnimator is not null);
+                bool hasDenseUwZone = level.Zones.Any(z =>
+                    z.DistanceFogEnabled && z.FogEndMeters > 0f && z.FogEndMeters <= 25f &&
+                    z.MaxFogContribution >= 0.85f && string.IsNullOrWhiteSpace(z.ReverbName));
+                check("polish_r2_blockC_0_lighthouse_fluid_and_underwater_zone_contracts",
+                    hasDarkOcean && hasUnderside && hasTexturedFoam && hasDenseUwZone,
+                    $"ocean={hasDarkOcean}, underside={hasUnderside}, foam={hasTexturedFoam}, uwZone={hasDenseUwZone}");
+            }
+            else
+            {
+                // On 1-Welcome and 1-Medical, LE_NonIncidence (effect=3) lights must remain Omni (0 Directional lights).
+                check($"polish_r2_blockC_{key}_no_spurious_directional_lights",
+                    dirLights.Count == 0,
+                    $"dirLights={dirLights.Count}");
+
+                // Non-zero MeshEmitter StartSizeRange values must be decoded as unitless scale multipliers (>= 0.08, with >= 1.0 meshes present).
+                var nonZeroMeshSubs = level.PlacedEmitters
+                    .SelectMany(e => e.SubEmitters)
+                    .Concat(level.EffectEmitters.Values.SelectMany(t => t.SubEmitters))
+                    .Where(s => s.ClassName.Equals("MeshEmitter", StringComparison.OrdinalIgnoreCase) && s.SizeMax.X > 1e-4f)
+                    .ToList();
+                bool meshScalesUnshrunk = nonZeroMeshSubs.Count > 0 &&
+                                          nonZeroMeshSubs.All(s => s.SizeMax.X >= 0.08f) &&
+                                          nonZeroMeshSubs.Any(s => s.SizeMax.X >= 1.0f);
+                check($"polish_r2_blockC_{key}_mesh_emitter_scales_unshrunk",
+                    meshScalesUnshrunk,
+                    $"count={nonZeroMeshSubs.Count}, minMaxX={nonZeroMeshSubs.Select(s => s.SizeMax.X).DefaultIfEmpty(0f).Min():F3}, maxMaxX={nonZeroMeshSubs.Select(s => s.SizeMax.X).DefaultIfEmpty(0f).Max():F2}");
+
+                if (mapName == "1-Welcome.bsm")
+                {
+                    bool interiorFogSafe = level.Zones
+                        .Where(z => !string.IsNullOrWhiteSpace(z.ReverbName))
+                        .All(z => !z.DistanceFogEnabled || z.MaxFogContribution < 0.15f);
+                    check("polish_r2_blockC_1_welcome_interiors_fog_free",
+                        interiorFogSafe,
+                        $"reverbZones={level.Zones.Count(z => !string.IsNullOrWhiteSpace(z.ReverbName))}");
+                }
             }
         }
     }

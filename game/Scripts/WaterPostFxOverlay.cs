@@ -11,6 +11,9 @@ internal sealed partial class WaterPostFxOverlay : CanvasLayer
     private const int OverlayLayer = 8;
     private const float DefaultWetnessDecaySeconds = 10.0f;
 
+    private ColorRect? _underwaterRect;
+    private ShaderMaterial? _underwaterMaterial;
+    private BackBufferCopy? _underwaterBackBuffer;
     private ColorRect? _waveRect;
     private ShaderMaterial? _waveMaterial;
     private BackBufferCopy? _backBufferCopy;
@@ -22,10 +25,12 @@ internal sealed partial class WaterPostFxOverlay : CanvasLayer
     private float _waveDipElapsed;
     private float _waveIntensity;
     private float _wetness;
+    private float _submersion;
     private float _shaderTime;
 
     public float WaveIntensity => _waveIntensity;
     public float Wetness => _wetness;
+    public float Submersion => _submersion;
 
     public override void _Ready()
     {
@@ -53,6 +58,22 @@ internal sealed partial class WaterPostFxOverlay : CanvasLayer
     {
         EnsureVisuals();
         _wetness = float.IsFinite(wetness) ? Math.Clamp(wetness, 0f, 1f) : 0f;
+        SyncVisualState();
+    }
+
+    public void SetUnderwaterImmersion(float target, float delta = 0f)
+    {
+        EnsureVisuals();
+        float clampedTarget = float.IsFinite(target) ? Math.Clamp(target, 0f, 1f) : 0f;
+        if (delta > 0f && float.IsFinite(delta))
+        {
+            float rate = clampedTarget > _submersion ? 7.0f : 9.0f;
+            _submersion = Mathf.MoveToward(_submersion, clampedTarget, delta * rate);
+        }
+        else
+        {
+            _submersion = clampedTarget;
+        }
         SyncVisualState();
     }
 
@@ -103,6 +124,7 @@ internal sealed partial class WaterPostFxOverlay : CanvasLayer
         _waveDipElapsed = 0f;
         _waveIntensity = 0f;
         _wetness = 0f;
+        _submersion = 0f;
         _shaderTime = 0f;
         SyncVisualState();
     }
@@ -110,6 +132,39 @@ internal sealed partial class WaterPostFxOverlay : CanvasLayer
     private void EnsureVisuals()
     {
         Layer = OverlayLayer;
+
+        if (_underwaterRect is null || !GodotObject.IsInstanceValid(_underwaterRect))
+        {
+            var uwShader = GD.Load<Shader>("res://shaders/UnderwaterPostFx.gdshader");
+            _underwaterMaterial = new ShaderMaterial { Shader = uwShader };
+            _underwaterMaterial.SetShaderParameter("submersion", 0f);
+            _underwaterMaterial.SetShaderParameter("time_sec", 0f);
+
+            _underwaterRect = new ColorRect
+            {
+                Name = "UnderwaterPostFxRect",
+                Color = Colors.White,
+                AnchorLeft = 0f,
+                AnchorTop = 0f,
+                AnchorRight = 1f,
+                AnchorBottom = 1f,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                Material = _underwaterMaterial,
+                Visible = false
+            };
+            AddChild(_underwaterRect);
+        }
+
+        if (_underwaterBackBuffer is null || !GodotObject.IsInstanceValid(_underwaterBackBuffer))
+        {
+            _underwaterBackBuffer = new BackBufferCopy
+            {
+                Name = "UnderwaterPostFxBackBuffer",
+                CopyMode = BackBufferCopy.CopyModeEnum.Viewport,
+                Visible = false
+            };
+            AddChild(_underwaterBackBuffer);
+        }
 
         if (_waveRect is null || !GodotObject.IsInstanceValid(_waveRect))
         {
@@ -170,8 +225,19 @@ internal sealed partial class WaterPostFxOverlay : CanvasLayer
 
     private void SyncVisualState()
     {
+        bool showUnderwater = _submersion > 0.001f;
         bool showWave = _waveIntensity > 0.001f;
         bool showDroplets = _wetness > 0.001f;
+
+        if (_underwaterMaterial is not null && GodotObject.IsInstanceValid(_underwaterMaterial))
+        {
+            _underwaterMaterial.SetShaderParameter("submersion", _submersion);
+            _underwaterMaterial.SetShaderParameter("time_sec", _shaderTime);
+        }
+        if (_underwaterRect is not null && GodotObject.IsInstanceValid(_underwaterRect))
+            _underwaterRect.Visible = showUnderwater;
+        if (_underwaterBackBuffer is not null && GodotObject.IsInstanceValid(_underwaterBackBuffer))
+            _underwaterBackBuffer.Visible = showUnderwater && (showWave || showDroplets);
 
         if (_waveMaterial is not null && GodotObject.IsInstanceValid(_waveMaterial))
         {
@@ -192,6 +258,6 @@ internal sealed partial class WaterPostFxOverlay : CanvasLayer
         if (_dropletsRect is not null && GodotObject.IsInstanceValid(_dropletsRect))
             _dropletsRect.Visible = showDroplets;
 
-        Visible = showWave || showDroplets;
+        Visible = showUnderwater || showWave || showDroplets;
     }
 }

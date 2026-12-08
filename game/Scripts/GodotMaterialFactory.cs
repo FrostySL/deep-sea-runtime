@@ -24,6 +24,7 @@ public sealed class GodotMaterialFactory
     private readonly Shader _pbrAdditive;
     private readonly Shader _modulate;
     private readonly Shader _waterShader;
+    private readonly Shader _oceanSurfaceShader;
     private readonly Shader _beamShader;
     private readonly Shader _refractionShader;
     private readonly Shader _highlightOutlineShader;
@@ -46,6 +47,7 @@ public sealed class GodotMaterialFactory
         _pbrAdditive = GD.Load<Shader>("res://shaders/PbrAdditive.gdshader");
         _modulate = GD.Load<Shader>("res://shaders/Modulate.gdshader");
         _waterShader = GD.Load<Shader>("res://shaders/Water.gdshader");
+        _oceanSurfaceShader = GD.Load<Shader>("res://shaders/OceanSurface.gdshader");
         _beamShader = GD.Load<Shader>("res://shaders/LightBeam.gdshader");
         _refractionShader = GD.Load<Shader>("res://shaders/Refraction.gdshader");
         _highlightOutlineShader = GD.Load<Shader>("res://shaders/HighlightOutline.gdshader");
@@ -280,11 +282,70 @@ public sealed class GodotMaterialFactory
 
     private Material BuildWaterMaterial(ResolvedMaterial m, BsmLevelData level)
     {
-        var mat = new ShaderMaterial { Shader = _waterShader };
         var norm = GetTexture(m.NormalTextureRef, level);
+        var pan = m.DiffuseUvAnimator is { } anim
+            ? new Vector2(anim.UPan, anim.VPan)
+            : Vector2.Zero;
+
+        // 1) Opaque dark reflective ocean surface (e.g. OilyOcean_Shader / Ocean_Cube):
+        //    no albedo or opacity mask, dark authored DiffuseColor, animated wave normals ->
+        //    opaque depth draw conceals sunken submerged props and enables real Forward+ SSR reflections.
+        bool isOpaqueDarkOcean =
+            m.AlbedoTextureRef == 0 &&
+            m.OpacityTextureRef == 0 &&
+            m.NormalTextureRef > 0 &&
+            m.DiffuseColor.R < 32 &&
+            m.DiffuseColor.G < 32 &&
+            m.DiffuseColor.B < 32;
+        if (isOpaqueDarkOcean)
+        {
+            var oceanMat = new ShaderMaterial { Shader = _oceanSurfaceShader };
+            oceanMat.SetShaderParameter("has_normal", norm is not null);
+            if (norm is not null) oceanMat.SetShaderParameter("normal_tex", norm);
+            var spec = GetTexture(m.SpecularTextureRef, level);
+            oceanMat.SetShaderParameter("has_spec", spec is not null);
+            if (spec is not null) oceanMat.SetShaderParameter("spec_tex", spec);
+            if (pan.LengthSquared() > 1e-6f)
+                oceanMat.SetShaderParameter("uv_pan_speed", pan);
+            return oceanMat;
+        }
+
+        var mat = new ShaderMaterial { Shader = _waterShader };
         mat.SetShaderParameter("has_normal", norm is not null);
         if (norm is not null) mat.SetShaderParameter("normal_tex", norm);
-        mat.SetShaderParameter("water_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, Math.Clamp(m.Opacity, 0.55f, 0.9f)));
+        if (pan.LengthSquared() > 1e-6f)
+            mat.SetShaderParameter("uv_pan_speed", pan);
+
+        // 2) Underwater surface underside (e.g. OceanUnderwater_Shader):
+        //    no albedo/opacity mask, specular map present, mid-gray DiffuseColor ->
+        //    Snell's window wavy refractive ocean ceiling from beneath the water.
+        bool isUnderwaterUnderside =
+            m.AlbedoTextureRef == 0 &&
+            m.OpacityTextureRef == 0 &&
+            m.SpecularTextureRef > 0 &&
+            m.DiffuseColor.R >= 64;
+        if (isUnderwaterUnderside)
+        {
+            mat.SetShaderParameter("is_underwater_underside", true);
+            mat.SetShaderParameter("water_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, Math.Clamp(m.Opacity, 0.65f, 0.96f)));
+            return mat;
+        }
+
+        // 3) Textured swirling foam / bubble / cascade fluids (e.g. BubblesIntro_Shader, WindowSpew, StairPour)
+        //    and opacity-masked floor puddles/sheets (e.g. RoundPuddleCalm, FloorFlowA).
+        var alb = GetTexture(m.AlbedoTextureRef, level);
+        var op = GetTexture(m.OpacityTextureRef, level);
+        mat.SetShaderParameter("has_albedo", alb is not null);
+        if (alb is not null) mat.SetShaderParameter("albedo_tex", alb);
+        mat.SetShaderParameter("has_opacity", op is not null);
+        if (op is not null)
+        {
+            mat.SetShaderParameter("opacity_tex", op);
+            mat.SetShaderParameter("opacity_ch", m.OpacityChannel);
+        }
+        bool isTexturedFoam = alb is not null && op is not null;
+        mat.SetShaderParameter("is_textured_foam", isTexturedFoam);
+        mat.SetShaderParameter("water_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, Math.Clamp(m.Opacity, 0.55f, 0.92f)));
         return mat;
     }
 

@@ -1,9 +1,18 @@
 shader_type spatial;
-render_mode cull_back, blend_mix, depth_draw_never, diffuse_burley, specular_schlick_ggx;
+render_mode cull_disabled, blend_mix, depth_draw_never, diffuse_burley, specular_schlick_ggx;
 
+uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_linear_mipmap;
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D opacity_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform bool has_albedo = false;
+uniform bool has_opacity = false;
+uniform int opacity_ch = 0;
 uniform bool has_normal = false;
 uniform bool is_ocean_surface = false;
+uniform bool is_textured_foam = false;
+uniform bool is_underwater_underside = false;
+uniform vec2 uv_pan_speed = vec2(0.0, 0.0);
 uniform vec4 water_color : source_color = vec4(0.006, 0.014, 0.018, 0.86);
 uniform vec4 deep_color : source_color = vec4(0.002, 0.006, 0.009, 0.96);
 uniform float roughness_value : hint_range(0.02, 0.6) = 0.065;
@@ -13,51 +22,156 @@ uniform float normal_strength : hint_range(0.0, 2.0) = 0.85;
 uniform float wave_speed : hint_range(0.0, 2.0) = 0.055;
 uniform float uv_scale : hint_range(0.1, 8.0) = 1.8;
 
+float sample_channel(vec4 s, int ch) {
+    if (ch == 1) return s.r;
+    if (ch == 2) return s.g;
+    if (ch == 3) return s.b;
+    if (ch == 4) return max(s.r, max(s.g, s.b));
+    return s.a;
+}
+
 void fragment() {
-    vec2 uv1 = UV * uv_scale + vec2(TIME * wave_speed, TIME * wave_speed * 0.62);
-    vec2 uv2 = UV * (uv_scale * 1.47) + vec2(-TIME * wave_speed * 0.78, TIME * wave_speed * 0.43);
-    vec2 uv3 = UV * (uv_scale * 2.83) + vec2(TIME * wave_speed * 1.18, -TIME * wave_speed * 0.91);
+    vec2 pan = length(uv_pan_speed) > 0.0005 ? uv_pan_speed : vec2(wave_speed, wave_speed * 0.62);
 
-    vec3 n_blend = vec3(0.5, 0.5, 1.0);
-    if (has_normal) {
-        vec3 n1 = texture(normal_tex, uv1).rgb;
-        vec3 n2 = texture(normal_tex, uv2).rgb;
-        vec3 n3 = texture(normal_tex, uv3).rgb;
-        n1.g = 1.0 - n1.g;
-        n2.g = 1.0 - n2.g;
-        n3.g = 1.0 - n3.g;
-        vec2 d1 = n1.xy * 2.0 - 1.0;
-        vec2 d2 = n2.xy * 2.0 - 1.0;
-        vec2 d3 = n3.xy * 2.0 - 1.0;
-        vec3 combined = normalize(vec3(d1 * 0.55 + d2 * 0.38 + d3 * 0.25, 1.0));
-        n_blend = combined * 0.5 + 0.5;
+    if (is_textured_foam) {
+        vec2 uv_a = UV + TIME * pan;
+        vec2 uv_b = UV * 1.37 + TIME * (pan * 0.72) + vec2(0.31, 0.19);
+        vec3 alb_a = has_albedo ? texture(albedo_tex, uv_a).rgb : vec3(1.0);
+        vec3 alb_b = has_albedo ? texture(albedo_tex, uv_b).rgb : vec3(1.0);
+        float op_a = has_opacity
+            ? sample_channel(texture(opacity_tex, uv_a), opacity_ch)
+            : (has_albedo ? max(alb_a.r, max(alb_a.g, alb_a.b)) : 0.75);
+        float op_b = has_opacity
+            ? sample_channel(texture(opacity_tex, uv_b), opacity_ch)
+            : (has_albedo ? max(alb_b.r, max(alb_b.g, alb_b.b)) : 0.75);
+
+        float combined_op = clamp(op_a * 0.78 + op_b * 0.56, 0.0, 1.0);
+        float soft_op = smoothstep(0.04, 0.78, combined_op);
+        vec3 tint = max(water_color.rgb, vec3(0.18, 0.32, 0.30));
+        vec3 foam = mix(alb_a, alb_b, 0.42) * tint;
+
+        ALBEDO = foam;
+        EMISSION = foam * vec3(0.46, 0.62, 0.58) * (0.34 + soft_op * 0.48);
+        if (has_normal) {
+            vec3 n_f = texture(normal_tex, uv_a).rgb;
+            n_f.g = 1.0 - n_f.g;
+            NORMAL_MAP = n_f;
+            NORMAL_MAP_DEPTH = normal_strength * 0.55;
+        }
+        ROUGHNESS = 0.45;
+        METALLIC = 0.0;
+        SPECULAR = 0.35;
+        ALPHA = clamp(soft_op * max(water_color.a, 0.72), 0.0, 0.92);
+    } else if (is_underwater_underside) {
+        // Use three rotated, incommensurate wave octaves to prevent periodic tiling grids
+        // when viewed from immediately beneath the ocean surface.
+        vec2 r1 = UV * 0.38 + TIME * pan * 0.65;
+        vec2 u2 = vec2(UV.x * 0.766 - UV.y * 0.643, UV.x * 0.643 + UV.y * 0.766);
+        vec2 r2 = u2 * 0.67 + TIME * vec2(-pan.y * 0.55, pan.x * 0.60) + vec2(0.37, 0.21);
+        vec2 u3 = vec2(UV.x * -0.423 - UV.y * 0.906, UV.x * 0.906 - UV.y * 0.423);
+        vec2 r3 = u3 * 1.19 + TIME * vec2(pan.x * 0.92, -pan.y * 0.84) + vec2(0.13, 0.59);
+
+        vec2 wave_d = vec2(0.0);
+        vec3 n_blend = vec3(0.5, 0.5, 1.0);
+        if (has_normal) {
+            vec3 n1 = texture(normal_tex, r1).rgb;
+            vec3 n2 = texture(normal_tex, r2).rgb;
+            vec3 n3 = texture(normal_tex, r3).rgb;
+            n1.g = 1.0 - n1.g;
+            n2.g = 1.0 - n2.g;
+            n3.g = 1.0 - n3.g;
+            wave_d = (n1.xy * 2.0 - 1.0) * 0.48 + (n2.xy * 2.0 - 1.0) * 0.34 + (n3.xy * 2.0 - 1.0) * 0.18;
+            n_blend = normalize(vec3(wave_d, 1.0)) * 0.5 + 0.5;
+        } else {
+            float t = TIME * 1.3;
+            wave_d = vec2(
+                cos(r1.x * 8.0 + t) * 0.14 + sin(r2.y * 13.0 - t * 1.2) * 0.10,
+                sin(r1.y * 9.0 - t * 1.1) * 0.14 + cos(r3.x * 15.0 + t * 1.5) * 0.08
+            );
+            n_blend = normalize(vec3(wave_d, 1.0)) * 0.5 + 0.5;
+        }
+
+        // Snell's window looking upward from beneath the ocean surface: oblique angles reflect
+        // dark murky deep water (total internal reflection); overhead zenith refracts & blurs
+        // surface fire and moonlight through organic rolling ocean swells.
+        float ndotv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+        float snell = smoothstep(0.36, 0.85, ndotv);
+
+        vec2 refr_uv = clamp(SCREEN_UV + wave_d * 0.048, vec2(0.005), vec2(0.995));
+        float blur = 0.012;
+        vec3 s0 = texture(screen_tex, refr_uv).rgb;
+        vec3 s1 = texture(screen_tex, clamp(refr_uv + vec2( blur,  blur * 0.8), vec2(0.005), vec2(0.995))).rgb;
+        vec3 s2 = texture(screen_tex, clamp(refr_uv + vec2(-blur,  blur * 0.8), vec2(0.005), vec2(0.995))).rgb;
+        vec3 s3 = texture(screen_tex, clamp(refr_uv + vec2( blur, -blur * 0.8), vec2(0.005), vec2(0.995))).rgb;
+        vec3 s4 = texture(screen_tex, clamp(refr_uv + vec2(-blur, -blur * 0.8), vec2(0.005), vec2(0.995))).rgb;
+        vec3 refracted_sky = (s0 * 0.36 + (s1 + s2 + s3 + s4) * 0.16) * vec3(0.42, 0.68, 0.62);
+
+        vec3 tir_deep = vec3(0.014, 0.044, 0.036);
+        float crest = smoothstep(0.18, 0.72, length(wave_d));
+        vec3 surface_col = mix(tir_deep, refracted_sky + vec3(0.025, 0.072, 0.062), snell);
+        surface_col += vec3(0.028, 0.072, 0.062) * crest * (0.28 + snell * 0.55);
+
+        float breach_fade = smoothstep(0.12, 0.75, length(VERTEX));
+        ALBEDO = tir_deep;
+        EMISSION = surface_col;
+        NORMAL_MAP = n_blend;
+        NORMAL_MAP_DEPTH = normal_strength * 0.85;
+        ROUGHNESS = 0.18;
+        METALLIC = 0.04;
+        SPECULAR = 0.72;
+        ALPHA = mix(0.96, 0.88, snell) * breach_fade;
     } else {
-        float t = TIME * (0.85 + wave_speed * 6.0);
-        float p1 = uv1.x * 13.0 + uv1.y * 5.0 + t * 1.35;
-        float p2 = uv2.x * 17.0 - uv2.y * 11.0 - t * 1.75;
-        float p3 = uv3.x * 29.0 + uv3.y * 23.0 + t * 2.40;
-        float p4 = uv3.x * -37.0 + uv3.y * 31.0 - t * 2.95;
+        vec2 uv1 = UV * uv_scale + vec2(TIME * wave_speed, TIME * wave_speed * 0.62);
+        vec2 uv2 = UV * (uv_scale * 1.47) + vec2(-TIME * wave_speed * 0.78, TIME * wave_speed * 0.43);
+        vec2 uv3 = UV * (uv_scale * 2.83) + vec2(TIME * wave_speed * 1.18, -TIME * wave_speed * 0.91);
 
-        float dx = cos(p1) * 0.095 + cos(p2) * 0.070 + cos(p3) * 0.042 - cos(p4) * 0.028;
-        float dz = sin(p1) * 0.085 - sin(p2) * 0.068 + sin(p3) * 0.038 + sin(p4) * 0.026;
-        n_blend = normalize(vec3(dx, dz, 1.0)) * 0.5 + 0.5;
+        vec3 n_blend = vec3(0.5, 0.5, 1.0);
+        if (has_normal) {
+            vec3 n1 = texture(normal_tex, uv1).rgb;
+            vec3 n2 = texture(normal_tex, uv2).rgb;
+            vec3 n3 = texture(normal_tex, uv3).rgb;
+            n1.g = 1.0 - n1.g;
+            n2.g = 1.0 - n2.g;
+            n3.g = 1.0 - n3.g;
+            vec2 d1 = n1.xy * 2.0 - 1.0;
+            vec2 d2 = n2.xy * 2.0 - 1.0;
+            vec2 d3 = n3.xy * 2.0 - 1.0;
+            vec3 combined = normalize(vec3(d1 * 0.55 + d2 * 0.38 + d3 * 0.25, 1.0));
+            n_blend = combined * 0.5 + 0.5;
+        } else {
+            float t = TIME * (0.85 + wave_speed * 6.0);
+            float p1 = uv1.x * 13.0 + uv1.y * 5.0 + t * 1.35;
+            float p2 = uv2.x * 17.0 - uv2.y * 11.0 - t * 1.75;
+            float p3 = uv3.x * 29.0 + uv3.y * 23.0 + t * 2.40;
+            float p4 = uv3.x * -37.0 + uv3.y * 31.0 - t * 2.95;
+
+            float dx = cos(p1) * 0.095 + cos(p2) * 0.070 + cos(p3) * 0.042 - cos(p4) * 0.028;
+            float dz = sin(p1) * 0.085 - sin(p2) * 0.068 + sin(p3) * 0.038 + sin(p4) * 0.026;
+            n_blend = normalize(vec3(dx, dz, 1.0)) * 0.5 + 0.5;
+        }
+
+        float op_mask = 1.0;
+        if (has_opacity) {
+            vec2 op_uv = UV + TIME * uv_pan_speed;
+            op_mask = sample_channel(texture(opacity_tex, op_uv), opacity_ch);
+        }
+
+        // Smoothly fade flat unmasked basin sheets right next to the camera so enclosed vehicles
+        // rising through water never slice a flat water sheet through the cabin.
+        float cam_dist = length(VERTEX);
+        float near_fade = has_opacity ? 1.0 : smoothstep(1.6, 3.8, cam_dist);
+
+        float fresnel = pow(1.0 - clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 5.0);
+        vec3 shallow_cap = is_ocean_surface ? vec3(0.006, 0.014, 0.018) : vec3(0.018, 0.046, 0.054);
+        vec3 base_tint = clamp(water_color.rgb * 0.24, deep_color.rgb, shallow_cap);
+        vec3 col = mix(deep_color.rgb, base_tint, clamp(fresnel * 0.85 + 0.10, 0.0, 1.0));
+
+        ALBEDO = col;
+        NORMAL_MAP = n_blend;
+        NORMAL_MAP_DEPTH = is_ocean_surface ? normal_strength * 1.15 : normal_strength;
+        ROUGHNESS = is_ocean_surface ? min(roughness_value, 0.055) : roughness_value;
+        METALLIC = metallic_value;
+        SPECULAR = specular_value;
+        ALPHA = clamp(mix(max(water_color.a, 0.78), 0.96, fresnel), 0.45, 0.96) * op_mask * near_fade;
     }
-
-    // Smoothly fade flat ocean/basin sheets right next to the camera so enclosed vehicles
-    // rising out of water (e.g. Bathysphere shaft) never slice a flat water sheet through the cabin.
-    float cam_dist = length(VERTEX);
-    float near_fade = smoothstep(1.6, 3.8, cam_dist);
-
-    float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 5.0);
-    vec3 shallow_cap = is_ocean_surface ? vec3(0.006, 0.014, 0.018) : vec3(0.018, 0.046, 0.054);
-    vec3 base_tint = clamp(water_color.rgb * 0.24, deep_color.rgb, shallow_cap);
-    vec3 col = mix(deep_color.rgb, base_tint, clamp(fresnel * 0.85 + 0.10, 0.0, 1.0));
-
-    ALBEDO = col;
-    NORMAL_MAP = n_blend;
-    NORMAL_MAP_DEPTH = is_ocean_surface ? normal_strength * 1.15 : normal_strength;
-    ROUGHNESS = is_ocean_surface ? min(roughness_value, 0.055) : roughness_value;
-    METALLIC = metallic_value;
-    SPECULAR = specular_value;
-    ALPHA = clamp(mix(max(water_color.a, 0.78), 0.96, fresnel), 0.45, 0.96) * near_fade;
 }

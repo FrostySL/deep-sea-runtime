@@ -70,7 +70,7 @@ public sealed class PackageEmitterPlayer
     private readonly Shader? _alphaLitShader;
     private readonly Shader? _addShader;
     private readonly Shader? _distortionShader;
-    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UnlitAddLift, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
+    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UnlitAddLift, bool RadialSoftMask, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
     private readonly List<PlacedEmitterEntry> _placed = new();
     private readonly Dictionary<int, PlacedEmitterEntry> _placedByActorRef = new();
     private readonly Dictionary<string, List<PlacedEmitterEntry>> _placedByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -239,7 +239,8 @@ public sealed class PackageEmitterPlayer
         float maxDuration = 0f;
         foreach (var sub in template.SubEmitters)
         {
-            if (!sub.IsOneShot)
+            bool isRibbon = sub.ClassName.Equals("RibbonEmitter", StringComparison.OrdinalIgnoreCase);
+            if (!sub.IsOneShot || isRibbon)
             {
                 allFinite = false;
                 break;
@@ -446,20 +447,23 @@ public sealed class PackageEmitterPlayer
         float avgLife = (lifeMin + lifeMax) * 0.5f;
         float lifeRandomness = lifeMax > 1e-4f ? Math.Clamp((lifeMax - lifeMin) / lifeMax, 0f, 1f) : 0f;
 
-        bool oneShot = sub.IsOneShot || (sub.ParticlesPerSecond <= 0.01f && !sub.RespawnDeadParticles);
+        bool isRibbon = sub.ClassName.Equals("RibbonEmitter", StringComparison.OrdinalIgnoreCase);
+        bool oneShot = !isRibbon && (sub.IsOneShot || (sub.ParticlesPerSecond <= 0.01f && !sub.RespawnDeadParticles));
         int maxCount = Math.Clamp(sub.MaxParticles, 1, 512);
         // CpuParticles3D emits at Amount / Lifetime; for continuous streams where sustained
         // ParticlesPerSecond * Lifetime > MaxParticles, shorten Godot Lifetime to
         // MaxParticles / ParticlesPerSecond so emission rate is preserved. Never shrink one-shot bursts.
-        float simLife = (!oneShot && !sub.RespawnDeadParticles && sub.ParticlesPerSecond > 0.01f &&
+        float simLife = (!oneShot && !isRibbon && !sub.RespawnDeadParticles && sub.ParticlesPerSecond > 0.01f &&
                          sub.ParticlesPerSecond * avgLife > maxCount)
             ? MathF.Max(0.25f, maxCount / sub.ParticlesPerSecond)
-            : avgLife;
-        int amount = oneShot
-            ? maxCount
-            : (sub.ParticlesPerSecond > 0.01f
-                ? Math.Clamp((int)MathF.Ceiling(sub.ParticlesPerSecond * simLife), 1, maxCount)
-                : maxCount);
+            : (isRibbon ? Math.Clamp(avgLife, 1.2f, 4.5f) : avgLife);
+        int amount = isRibbon
+            ? Math.Clamp((int)MathF.Ceiling(simLife * 32f), 32, 160)
+            : (oneShot
+                ? maxCount
+                : (sub.ParticlesPerSecond > 0.01f
+                    ? Math.Clamp((int)MathF.Ceiling(sub.ParticlesPerSecond * simLife), 1, maxCount)
+                    : maxCount));
 
         Mesh? mesh = null;
         float scaleMin = 1f;
@@ -478,8 +482,15 @@ public sealed class PackageEmitterPlayer
         }
         else
         {
-            var mat = GetOrCreateParticleMaterial(sub, !oneShot);
+            var mat = GetOrCreateParticleMaterial(sub, !oneShot, isEffectSpawn || isRibbon, radialSoftMask: isRibbon);
             var (width, height, sMin, sMax) = ComputeSpriteQuadSizeAndScale(sub);
+            if (isRibbon && width < 0.42f)
+            {
+                width = 0.65f;
+                height = 0.65f;
+                sMin = 0.55f;
+                sMax = 1.15f;
+            }
             mesh = new QuadMesh { Size = new Vector2(width, height), Material = mat };
             scaleMin = sMin;
             scaleMax = sMax;
@@ -751,11 +762,11 @@ public sealed class PackageEmitterPlayer
         return (width, height, scaleMin, 1f);
     }
 
-    private Material GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook)
+    private Material GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook, bool isDynamicEffect = false, bool radialSoftMask = false)
     {
         bool effectiveLoop = loopFlipbook && !sub.UseRandomSubdivision;
         bool wantsLit = sub.EnablePerPixelLighting || (!sub.ActorUnlit && sub.EnableVertexLighting);
-        bool unlitAddLift = sub.BlendMode == EmitterBlendMode.Additive && sub.ActorUnlit;
+        bool unlitAddLift = sub.BlendMode == EmitterBlendMode.Additive && (sub.ActorUnlit || isDynamicEffect);
         bool useProjectionNormal = sub.DirectionUsage is ParticleDirectionUsage.Normal
             or ParticleDirectionUsage.UpAndNormal
             or ParticleDirectionUsage.RightAndNormal;
@@ -763,7 +774,7 @@ public sealed class PackageEmitterPlayer
         int nx = useProjectionNormal ? (int)MathF.Round(pn.X * 100f) : 0;
         int ny = useProjectionNormal ? (int)MathF.Round(pn.Y * 100f) : 100;
         int nz = useProjectionNormal ? (int)MathF.Round(pn.Z * 100f) : 0;
-        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, unlitAddLift, useProjectionNormal, nx, ny, nz);
+        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, unlitAddLift, radialSoftMask, useProjectionNormal, nx, ny, nz);
         if (_materialCache.TryGetValue(key, out var cached))
             return cached;
 
@@ -944,7 +955,10 @@ public sealed class PackageEmitterPlayer
             shMat.SetShaderParameter("use_projection_normal", useProjectionNormal);
             shMat.SetShaderParameter("projection_normal", ToGodot(pn));
             if (effectiveBlend == EmitterBlendMode.Additive)
+            {
                 shMat.SetShaderParameter("albedo_gamma_lift", unlitAddLift ? 0.55f : 1.0f);
+                shMat.SetShaderParameter("radial_soft_mask", radialSoftMask);
+            }
             return _materialCache[key] = shMat;
         }
 

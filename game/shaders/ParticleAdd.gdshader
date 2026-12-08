@@ -13,6 +13,7 @@ uniform bool particles_anim_loop = false;
 uniform bool use_projection_normal = false;
 uniform vec3 projection_normal = vec3(0.0, 1.0, 0.0);
 uniform float albedo_gamma_lift = 1.0;
+uniform bool radial_soft_mask = false;
 varying vec2 tile_local_uv;
 
 void vertex() {
@@ -75,20 +76,25 @@ void fragment() {
         : (has_albedo_tex ? sample_channel(alb, opacity_channel) : 1.0);
     float edge_mask = 1.0;
     if (particles_anim_h_frames * particles_anim_v_frames > 1) {
-        edge_mask = smoothstep(0.0, 0.05, tile_local_uv.x)
-            * smoothstep(0.0, 0.05, 1.0 - tile_local_uv.x)
-            * smoothstep(0.0, 0.05, tile_local_uv.y)
-            * smoothstep(0.0, 0.05, 1.0 - tile_local_uv.y);
+        edge_mask = smoothstep(0.0, 0.06, tile_local_uv.x)
+            * smoothstep(0.0, 0.06, 1.0 - tile_local_uv.x)
+            * smoothstep(0.0, 0.06, tile_local_uv.y)
+            * smoothstep(0.0, 0.06, 1.0 - tile_local_uv.y);
     }
+    float rad_dist = length(tile_local_uv - vec2(0.5)) * 2.0;
+    edge_mask *= smoothstep(1.0, radial_soft_mask ? 0.45 : 0.72, rad_dist);
     float eff_op = (has_albedo_tex && has_opacity_tex) ? sqrt(max(op, 0.0)) : op;
-    // UE2 DX9 unlit additive sprites blend in gamma space; recover Forward+ sRGB-to-linear midtone
-    // attenuation above a small black noise floor for unlit emitters (albedo_gamma_lift < 1.0)
-    // while keeping lit atmospheric additive mist unboosted and black DXT backgrounds strictly zero.
-    vec3 alb_clean = max(alb.rgb - vec3(0.002), vec3(0.0));
-    vec3 lift_alb = has_albedo_tex
-        ? (albedo_gamma_lift < 0.99 ? pow(alb_clean, vec3(albedo_gamma_lift)) : alb.rgb)
-        : vec3(1.0);
-    vec3 lift_col = pow(max(COLOR.rgb, vec3(0.0)), vec3(0.55));
-    ALBEDO = lift_alb * material_tint.rgb * lift_col;
+    // UE2 DX9 unlit additive sprites blend in gamma space; recover Forward+ sRGB-to-linear
+    // brightness using a hue-preserving scalar magnitude lift (never per-channel pow, which
+    // desaturates orange fire into washed-out pale cream) and clean HDR gain for warm bloom.
+    vec3 alb_clean = has_albedo_tex ? max(alb.rgb - vec3(0.002), vec3(0.0)) : vec3(1.0);
+    vec3 base_col = alb_clean * material_tint.rgb * max(COLOR.rgb, vec3(0.0));
+    float peak = max(base_col.r, max(base_col.g, base_col.b));
+    if (albedo_gamma_lift < 0.99 && peak > 0.001) {
+        float mag_lift = min(pow(peak, albedo_gamma_lift - 1.0), 2.6);
+        ALBEDO = base_col * (mag_lift * 1.45);
+    } else {
+        ALBEDO = base_col;
+    }
     ALPHA = clamp(eff_op * edge_mask * material_tint.a * COLOR.a, 0.0, 1.0);
 }

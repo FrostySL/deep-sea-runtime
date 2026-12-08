@@ -269,6 +269,43 @@ public static class BspModelReader
     }
 
     /// <summary>Builds Godot-ready render surfaces and solid collision triangles from BSP.</summary>
+    public static int FindZoneNumberAt(BspModel? bsp, Vector3 godotPos)
+    {
+        if (bsp is not { Nodes.Length: > 0 })
+            return -1;
+
+        const float metersToUe = 1f / UnrealCoords.UnitToMeters;
+        var uePos = new Vector3(
+            godotPos.X * metersToUe,
+            godotPos.Z * metersToUe,
+            godotPos.Y * metersToUe);
+
+        int idx = 0;
+        byte leafZone = 0;
+        int steps = 0;
+        int maxSteps = bsp.Nodes.Length;
+        while ((uint)idx < (uint)bsp.Nodes.Length && steps++ < maxSteps)
+        {
+            var node = bsp.Nodes[idx];
+            float dist = node.Plane.X * uePos.X +
+                         node.Plane.Y * uePos.Y +
+                         node.Plane.Z * uePos.Z -
+                         node.Plane.W;
+            if (dist >= 0f)
+            {
+                leafZone = node.BackZone;
+                idx = node.Front;
+            }
+            else
+            {
+                leafZone = node.FrontZone;
+                idx = node.Back;
+            }
+        }
+
+        return leafZone > 0 ? leafZone : -1;
+    }
+
     public static (List<BspRenderSurface> RenderSurfaces, Vector3[] SolidCollisionTriangles) BuildGeometry(
         BspModel model, Func<int, (int Width, int Height)> getMaterialDimensions) =>
         BuildGeometryCore(model, getMaterialDimensions, fakeBackdropOnly: false);

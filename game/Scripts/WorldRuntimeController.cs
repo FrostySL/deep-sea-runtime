@@ -115,6 +115,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public LevelLight Data { get; }
         public List<Light3D> Nodes { get; } = new();
         public bool IsSpot { get; }
+        public bool IsDirectional { get; }
         public bool IsTriggerLight { get; }
         public float EnergyScale { get; }
         public float DimMultiplier { get; set; } = 1f;
@@ -134,6 +135,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             Data = data;
             IsSpot = isSpot;
+            IsDirectional = data.Kind == LevelLightKind.Directional;
             IsTriggerLight = isTriggerLight;
             EnergyScale = energyScale;
             BaseEnergy = baseEnergy;
@@ -510,8 +512,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 RegisterLightKey(props.GetString("Group"), l.ActorExportRef);
             }
 
-            bool isSpot = l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0;
-            float baseEnergy = isSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness);
+            bool isDirectional = l.Kind == LevelLightKind.Directional;
+            bool isSpot = !isDirectional && (l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0);
+            float baseEnergy = isDirectional
+                ? GodotLevelBuilder.DirectionalEnergy(l.Brightness)
+                : (isSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness));
             bool initialEnabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             float seed = 0f;
@@ -564,14 +569,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             st.LightColor = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             st.Period = l.LightPeriod;
             st.Phase = l.LightPhase;
-            st.BaseEnergy = (st.IsSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness)) * st.EnergyScale;
+            st.BaseEnergy = (st.IsDirectional
+                ? GodotLevelBuilder.DirectionalEnergy(l.Brightness)
+                : (st.IsSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness))) * st.EnergyScale;
             bool enabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
 
             foreach (var lt in st.Nodes)
             {
                 if (!GodotObject.IsInstanceValid(lt)) continue;
                 lt.LightColor = st.LightColor;
-                lt.ShadowEnabled = l.CastShadows;
+                lt.ShadowEnabled = st.IsDirectional || l.CastShadows;
                 lt.Visible = enabled;
                 lt.LightEnergy = enabled ? st.BaseEnergy : 0f;
             }
@@ -3263,6 +3270,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public float QueryDamagePerSecondAt(Vector3 playerPos) =>
         VolumeDirector.QueryDamagePerSecondAt(ToCore(playerPos));
 
+    public bool IsCameraInDenseUnderwaterZone =>
+        AtmosphereDirector.DistanceFogEnabled &&
+        float.IsFinite(AtmosphereDirector.FogEndMeters) &&
+        AtmosphereDirector.FogEndMeters > 0f &&
+        AtmosphereDirector.FogEndMeters <= 30f &&
+        AtmosphereDirector.MaxFogContribution >= 0.85f &&
+        string.IsNullOrWhiteSpace(AtmosphereDirector.ActiveReverbName);
+
     public void ApplyCurrentAtmosphere()
     {
         if (_builtLevel is null || AtmosphereDirector.ActiveZone is null)
@@ -3278,13 +3293,31 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.Y * 255f), 0f, 255f),
             (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.Z * 255f), 0f, 255f),
             255);
-        float fogEnd = AtmosphereDirector.DistanceFogEnabled && float.IsFinite(AtmosphereDirector.FogEndMeters) && AtmosphereDirector.FogEndMeters > 0f
-            ? Math.Clamp(AtmosphereDirector.FogEndMeters, 18f, 60f)
-            : 38f;
-        float density = AtmosphereDirector.DistanceFogEnabled
-            ? Math.Clamp(0.0085f + Math.Clamp(AtmosphereDirector.MaxFogContribution, 0f, 1f) * 0.006f, 0.004f, 0.022f)
-            : 0.0085f;
-        _builtLevel.ApplyAtmosphere(amb, fog, density, fogEnd, AtmosphereDirector.AmbientEnergyScale);
+        bool isOutdoorZone = string.IsNullOrWhiteSpace(AtmosphereDirector.ActiveReverbName);
+        _builtLevel.ApplyAtmosphere(
+            amb,
+            fog,
+            AtmosphereDirector.DistanceFogEnabled,
+            AtmosphereDirector.FogStartMeters,
+            AtmosphereDirector.FogEndMeters,
+            AtmosphereDirector.MaxFogContribution,
+            isOutdoorZone,
+            AtmosphereDirector.AmbientEnergyScale);
+
+        int activeZone = AtmosphereDirector.ActiveZoneNumber;
+        foreach (var (_, st) in _lightStatesByRef)
+        {
+            if (!st.IsDirectional || st.Nodes.Count == 0)
+                continue;
+            bool inLightZone = st.Data.ZoneNumber < 0 || activeZone < 0 || activeZone == st.Data.ZoneNumber;
+            bool active = inLightZone && st.LightType != 0 && st.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
+            foreach (var lt in st.Nodes)
+            {
+                if (!GodotObject.IsInstanceValid(lt)) continue;
+                lt.Visible = active;
+                lt.LightEnergy = active ? st.BaseEnergy * st.DimMultiplier : 0f;
+            }
+        }
     }
 
     public void OnPlayerFootstep(
@@ -4208,9 +4241,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (turnOn && st.Brightness <= 0.01f)
                 st.Brightness = st.OnBrightness > 0.01f ? st.OnBrightness : 1f;
 
-            st.BaseEnergy = (st.IsSpot
-                ? GodotLevelBuilder.SpotEnergy(st.Brightness)
-                : GodotLevelBuilder.OmniEnergy(st.Brightness)) * st.EnergyScale;
+            st.BaseEnergy = (st.IsDirectional
+                ? GodotLevelBuilder.DirectionalEnergy(st.Brightness)
+                : (st.IsSpot ? GodotLevelBuilder.SpotEnergy(st.Brightness) : GodotLevelBuilder.OmniEnergy(st.Brightness))) * st.EnergyScale;
 
             foreach (var lt in st.Nodes)
             {
@@ -4273,9 +4306,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 }
             }
 
-            st.BaseEnergy = (st.IsSpot
-                ? GodotLevelBuilder.SpotEnergy(st.Brightness)
-                : GodotLevelBuilder.OmniEnergy(st.Brightness)) * st.EnergyScale;
+            st.BaseEnergy = (st.IsDirectional
+                ? GodotLevelBuilder.DirectionalEnergy(st.Brightness)
+                : (st.IsSpot ? GodotLevelBuilder.SpotEnergy(st.Brightness) : GodotLevelBuilder.OmniEnergy(st.Brightness))) * st.EnergyScale;
 
             foreach (var lt in st.Nodes)
             {

@@ -620,7 +620,11 @@ public partial class DeepSeaApp : Node3D
                     bool simEyeSubmerged = !_player.Noclip &&
                         _worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float simEyeWaterY) &&
                         _player.Camera.GlobalPosition.Y < simEyeWaterY;
-                    _worldRuntime.UpdateAcoustics(dtStep, space, _player.Camera.GlobalPosition, simEyeSubmerged);
+                    bool simCamUnderwater = _worldRuntime.IsCameraInDenseUnderwaterZone ||
+                        (_worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float simCamWaterY) &&
+                         _player.Camera.GlobalPosition.Y < simCamWaterY - 0.08f);
+                    _waterPostFx?.SetUnderwaterImmersion(simCamUnderwater ? 1f : 0f, dtStep);
+                    _worldRuntime.UpdateAcoustics(dtStep, space, _player.Camera.GlobalPosition, simEyeSubmerged || simCamUnderwater);
                     _waterPostFx?.Advance(dtStep);
                     _player.AdvanceCameraEffects(dtStep);
                     FlushDueInjectedEvents();
@@ -1491,7 +1495,11 @@ public partial class DeepSeaApp : Node3D
             bool isEyeSubmerged = !_player.Noclip &&
                 _worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float eyeWaterY) &&
                 _player.Camera.GlobalPosition.Y < eyeWaterY;
-            _worldRuntime.UpdateAcoustics(dt, spaceState, _player.Camera.GlobalPosition, isEyeSubmerged);
+            bool isCamUnderwater = _worldRuntime.IsCameraInDenseUnderwaterZone ||
+                (_worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float camWaterY) &&
+                 _player.Camera.GlobalPosition.Y < camWaterY - 0.08f);
+            _waterPostFx?.SetUnderwaterImmersion(isCamUnderwater ? 1f : 0f, dt);
+            _worldRuntime.UpdateAcoustics(dt, spaceState, _player.Camera.GlobalPosition, isEyeSubmerged || isCamUnderwater);
             _waterPostFx?.Advance(dt);
 
             if (_pendingLevelChange is { } pendingMap && !_worldRuntime.CutsceneDirector.IsFadeActive)

@@ -343,7 +343,10 @@ public sealed class EmitterReader
         lifeMin = MathF.Max(0.01f, lifeMin);
         lifeMax = MathF.Max(lifeMin, lifeMax);
 
-        var (sizeMin, sizeMax) = ReadVectorRange(subPkg, props, "StartSizeRange", new Vector3(0.25f), new Vector3(0.25f));
+        bool isMeshEmitter = cls.Equals("MeshEmitter", StringComparison.OrdinalIgnoreCase);
+        var (sizeMin, sizeMax) = isMeshEmitter
+            ? ReadRawVectorRange(subPkg, props, "StartSizeRange", Vector3.One, Vector3.One)
+            : ReadVectorRange(subPkg, props, "StartSizeRange", new Vector3(0.25f), new Vector3(0.25f));
         if (props.GetBool("UniformSize", false) &&
             (MathF.Abs(sizeMin.X) > 1e-6f || MathF.Abs(sizeMax.X) > 1e-6f))
         {
@@ -543,6 +546,19 @@ public sealed class EmitterReader
         var minG = cameraSpace ? ToGodotCameraVector(rawMin) : UnrealCoords.ToGodotPoint(rawMin);
         var maxG = cameraSpace ? ToGodotCameraVector(rawMax) : UnrealCoords.ToGodotPoint(rawMax);
         return (Vector3.Min(minG, maxG), Vector3.Max(minG, maxG));
+    }
+
+    private static (Vector3 Min, Vector3 Max) ReadRawVectorRange(
+        UnrealPackage owner, PropertyBag props, string name, Vector3 defaultMin, Vector3 defaultMax)
+    {
+        if (ReadStruct(owner, props, name) is not { } range)
+            return (defaultMin, defaultMax);
+        var (xMin, xMax) = ReadRange(owner, range, "X", 0f, 0f);
+        var (yMin, yMax) = ReadRange(owner, range, "Y", 0f, 0f);
+        var (zMin, zMax) = ReadRange(owner, range, "Z", 0f, 0f);
+        var rawMin = new Vector3(xMin, zMin, yMin);
+        var rawMax = new Vector3(xMax, zMax, yMax);
+        return (Vector3.Min(rawMin, rawMax), Vector3.Max(rawMin, rawMax));
     }
 
     private static Vector3 ToGodotCameraVector(Vector3 ueCam) =>

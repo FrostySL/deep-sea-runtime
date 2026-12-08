@@ -96,6 +96,8 @@ public sealed record LevelLight(
     public string? AttachTag { get; init; }
     public Vector3? RotationRateDegreesPerSec { get; init; }
     public bool IsHeroBeacon { get; init; }
+    public int ZoneNumber { get; init; } = -1;
+    public int SpecialLitChannel { get; init; }
 }
 
 public sealed record LevelAtmosphere(
@@ -918,7 +920,10 @@ public static class BsmLevelLoader
                 }
                 if (light is not null)
                 {
-                    if (light.RangeMeters > 0.01f)
+                    if (light.Kind == LevelLightKind.Directional)
+                        light = light with { ZoneNumber = BspModelReader.FindZoneNumberAt(bspModel, light.Position) };
+
+                    if (light.RangeMeters > 0.01f || light.Kind == LevelLightKind.Directional)
                         lights.Add(light);
                     else
                         zeroRadiusLightCandidates[light.ActorExportRef] = light;
@@ -2238,12 +2243,13 @@ public static class BsmLevelLoader
                            props.GetBool("bCastDynamicShadows", false) ||
                            props.GetBool("bCastStaticShadow", false);
 
-        // In UE2/BioShock, LightCone is ignored unless LightEffect == LE_Spotlight (2) or a projection mask is assigned.
-        bool isSpot = effect == 2 || (effect is not (1 or 3) && projMaskRef != 0);
+        // In UE2/BioShock, LE_Sunlight (1) is a global directional light, LE_Spotlight (2) or a projection mask
+        // creates a spotlight, and LE_NonIncidence (3) is a local non-incidence omni light.
+        bool isSpot = effect == 2 || (effect != 1 && projMaskRef != 0);
         var kind = effect switch
         {
+            1 => LevelLightKind.Directional,
             2 => LevelLightKind.Spot,
-            1 or 3 => LevelLightKind.Directional,
             _ => isSpot ? LevelLightKind.Spot : LevelLightKind.Omni
         };
 
@@ -2276,7 +2282,8 @@ public static class BsmLevelLoader
             LightPhase = phase,
             AttachTag = attachTag,
             RotationRateDegreesPerSec = rotationRateDeg,
-            IsHeroBeacon = isHeroBeacon
+            IsHeroBeacon = isHeroBeacon,
+            SpecialLitChannel = props.GetInt("SpecialLitChannel", 0)
         };
     }
 

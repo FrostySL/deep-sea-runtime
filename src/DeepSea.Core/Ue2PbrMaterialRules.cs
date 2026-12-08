@@ -45,6 +45,14 @@ public static class Ue2PbrMaterialRules
             : Math.Clamp(brightness * 1.40f, 0f, 6.2f) * 1.25f;
 
     /// <summary>
+    /// Converts UE2 LE_Sunlight LightBrightness to Godot DirectionalLight3D energy.
+    /// </summary>
+    public static float ComputeDirectionalEnergy(float brightness) =>
+        !float.IsFinite(brightness) || brightness <= DormantLightBrightnessThreshold
+            ? 0f
+            : Math.Clamp(brightness * 1.45f, 0f, 2.8f);
+
+    /// <summary>
     /// Computes Godot OmniAttenuation from UE2 LightRadius. Short-range room lights use steep
     /// falloff (1.65) to preserve chiaroscuro and avoid washing out dense interiors, while
     /// large architectural and beacon lights soften gradually so they reach across tall spaces.
@@ -169,9 +177,10 @@ public static class Ue2PbrMaterialRules
             return new EmissiveMaterialParameters(r, g, b, br);
 
         float rawBaseEnergy = hasEmissiveMask ? br * 0.95f : br * 0.45f;
+        float maxNonMaskedEnergy = br > 6.66f ? 4.5f : 3.0f;
         float baseEnergy = hasEmissiveMask
             ? Math.Clamp(rawBaseEnergy, 0.35f, 4.0f)
-            : Math.Clamp(rawBaseEnergy, 0.22f, 3.0f);
+            : Math.Clamp(rawBaseEnergy, 0.22f, maxNonMaskedEnergy);
 
         float emPeak = MathF.Max(r, MathF.Max(g, b));
         if (br > 1.0f && emPeak > 0.01f && emPeak < 1.0f)
@@ -185,7 +194,7 @@ public static class Ue2PbrMaterialRules
             float linearPeak = MathF.Pow(emPeak, 2.2f) * baseEnergy * gammaLift;
             float clampedEnergy = hasEmissiveMask
                 ? Math.Clamp(linearPeak, 0.22f, 4.0f)
-                : Math.Clamp(linearPeak, 0.22f, 3.0f);
+                : Math.Clamp(linearPeak, 0.22f, maxNonMaskedEnergy);
             return new EmissiveMaterialParameters(r / emPeak, g / emPeak, b / emPeak, clampedEnergy);
         }
 
