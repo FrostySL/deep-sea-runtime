@@ -20,6 +20,7 @@ internal static class LighthousePolishTests
         CheckLightPaletteSpecularAndEmitterDirectionDefaults(check);
         CheckDescentGlassSpecMaskAndSkylightContracts(check);
         CheckBlockALightingColorCycleReverbAndBurstContracts(check);
+        CheckBlockBDxtMipDownsamplingContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -32,6 +33,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsSwitchInitialUsability(originalRoot, check);
         CheckThreeMapsEmitterScaleUniformSizeAndMaterials(originalRoot, check);
         CheckThreeMapsBlockARegressionStop(originalRoot, check);
+        CheckThreeMapsBlockBFunctionAudioProjectorAndPortholes(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -1193,6 +1195,174 @@ internal static class LighthousePolishTests
                 check($"polish_r2_blockA_{key}_emitter_burst_classification",
                     totalEmitters > 0 && finiteBursts > 0,
                     $"emitters={totalEmitters}, finiteBursts={finiteBursts}");
+            }
+        }
+    }
+
+    private static void CheckBlockBDxtMipDownsamplingContracts(Action<string, bool, string?> check)
+    {
+        // Build a 16x16 DXT1/DXT3/DXT5 texture (4x4 blocks) with black outer ring and bright yellow 2x2 center blocks.
+        // Truncate after mip 0 so BuildCompleteDxtMipChain must synthesize mip 1 (8x8 = 2x2 blocks) down to 1x1.
+        ushort black565 = 0x0000;
+        ushort yellow565 = 0xFFE0; // R=31, G=63, B=0
+
+        foreach (var fmt in new[] { PackagePixelFormat.Dxt1, PackagePixelFormat.Dxt3, PackagePixelFormat.Dxt5 })
+        {
+            int blockBytes = fmt == PackagePixelFormat.Dxt1 ? 8 : 16;
+            int colorOff = fmt == PackagePixelFormat.Dxt1 ? 0 : 8;
+            var mip0 = new byte[4 * 4 * blockBytes];
+            for (int by = 0; by < 4; by++)
+            {
+                for (int bx = 0; bx < 4; bx++)
+                {
+                    bool center = bx is 1 or 2 && by is 1 or 2;
+                    int off = (by * 4 + bx) * blockBytes;
+                    if (fmt == PackagePixelFormat.Dxt3)
+                    {
+                        byte aFill = center ? (byte)0xFF : (byte)0x11;
+                        for (int i = 0; i < 8; i++) mip0[off + i] = aFill;
+                    }
+                    else if (fmt == PackagePixelFormat.Dxt5)
+                    {
+                        mip0[off + 0] = center ? (byte)255 : (byte)20;
+                        mip0[off + 1] = center ? (byte)255 : (byte)20;
+                    }
+                    ushort c = center ? yellow565 : black565;
+                    mip0[off + colorOff + 0] = (byte)(c & 0xFF);
+                    mip0[off + colorOff + 1] = (byte)(c >> 8);
+                    mip0[off + colorOff + 2] = (byte)(c & 0xFF);
+                    mip0[off + colorOff + 3] = (byte)(c >> 8);
+                }
+            }
+
+            byte[] chain = TextureReader.BuildCompleteDxtMipChain(fmt, 16, 16, mip0);
+            int expectedSize = TextureReader.CalculateFullMipChainSize(fmt, 16, 16);
+            int mip1Start = TextureReader.CalculateMipByteSize(fmt, 16, 16);
+            // Each of the 4 blocks in mip 1 (8x8) averages 1 bright yellow + 3 black sub-quadrants -> non-zero color!
+            bool mip1HasBrightEndpoints = true;
+            for (int b = 0; b < 4; b++)
+            {
+                int bOff = mip1Start + b * blockBytes + colorOff;
+                ushort c0 = BitConverter.ToUInt16(chain, bOff);
+                int r = (c0 >> 11) & 31;
+                int g = (c0 >> 5) & 63;
+                if (r < 12 || g < 24)
+                    mip1HasBrightEndpoints = false;
+            }
+
+            // Also verify spatial variance on a 32x32 texture (8x8 blocks -> mip1 16x16 = 4x4 blocks: corner dark, center bright).
+            var mip0Large = new byte[8 * 8 * blockBytes];
+            for (int by = 0; by < 8; by++)
+            {
+                for (int bx = 0; bx < 8; bx++)
+                {
+                    bool center = bx is >= 2 and <= 5 && by is >= 2 and <= 5;
+                    int off = (by * 8 + bx) * blockBytes;
+                    if (fmt == PackagePixelFormat.Dxt3)
+                    {
+                        byte aFill = center ? (byte)0xFF : (byte)0x00;
+                        for (int i = 0; i < 8; i++) mip0Large[off + i] = aFill;
+                    }
+                    else if (fmt == PackagePixelFormat.Dxt5)
+                    {
+                        mip0Large[off + 0] = center ? (byte)255 : (byte)0;
+                        mip0Large[off + 1] = center ? (byte)255 : (byte)0;
+                    }
+                    ushort c = center ? yellow565 : black565;
+                    mip0Large[off + colorOff + 0] = (byte)(c & 0xFF);
+                    mip0Large[off + colorOff + 1] = (byte)(c >> 8);
+                    mip0Large[off + colorOff + 2] = (byte)(c & 0xFF);
+                    mip0Large[off + colorOff + 3] = (byte)(c >> 8);
+                }
+            }
+            byte[] chainLarge = TextureReader.BuildCompleteDxtMipChain(fmt, 32, 32, mip0Large);
+            int mip1LargeStart = TextureReader.CalculateMipByteSize(fmt, 32, 32);
+            ushort cornerC0 = BitConverter.ToUInt16(chainLarge, mip1LargeStart + colorOff);
+            ushort centerC0 = BitConverter.ToUInt16(chainLarge, mip1LargeStart + (1 * 4 + 1) * blockBytes + colorOff);
+            bool spatialContrast = cornerC0 == 0 && ((centerC0 >> 11) & 31) >= 24;
+            bool alphaPreserved = fmt switch
+            {
+                PackagePixelFormat.Dxt3 => chainLarge[mip1LargeStart] == 0x00 && chainLarge[mip1LargeStart + (1 * 4 + 1) * blockBytes] == 0xFF,
+                PackagePixelFormat.Dxt5 => chainLarge[mip1LargeStart] == 0 && chainLarge[mip1LargeStart + (1 * 4 + 1) * blockBytes] >= 240,
+                _ => true
+            };
+
+            check($"polish_r2_blockB_dxt_spatial_mip_downsample_{fmt.ToString().ToLowerInvariant()}",
+                chain.Length == expectedSize && mip1HasBrightEndpoints && spatialContrast && alphaPreserved,
+                $"len={chain.Length}/{expectedSize}, bright={mip1HasBrightEndpoints}, corner=0x{cornerC0:X4}, center=0x{centerC0:X4}, alpha={alphaPreserved}");
+        }
+    }
+
+    private static void CheckThreeMapsBlockBFunctionAudioProjectorAndPortholes(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        var defaults = BsmLevelLoader.CreateClassDefaultsReader(originalRoot);
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+            string key = mapName.Replace(".bsm", "", StringComparison.OrdinalIgnoreCase).Replace('-', '_').ToLowerInvariant();
+
+            var boundLightRefs = new HashSet<int>();
+            foreach (var inst in level.Instances)
+            {
+                if (inst.MaterialLightBindings is not { Count: > 0 } bindings) continue;
+                foreach (var b in bindings)
+                    boundLightRefs.Add(b.LightExportRef);
+            }
+
+            var zeroRadiusLights = level.Lights.Where(l => l.RangeMeters <= 0.01f).ToList();
+            bool allZeroRadiusBound = zeroRadiusLights.All(l => boundLightRefs.Contains(l.ActorExportRef));
+            int expectedMin = mapName switch
+            {
+                "0-Lighthouse.bsm" => 1,
+                "1-Welcome.bsm" => 1,
+                _ => 25
+            };
+            check($"polish_r2_blockB_{key}_zero_radius_material_driver_lights",
+                zeroRadiusLights.Count >= expectedMin && allZeroRadiusBound,
+                $"zeroRadius={zeroRadiusLights.Count} (min={expectedMin}), allBound={allZeroRadiusBound}");
+
+            if (mapName == "0-Lighthouse.bsm")
+            {
+                var frontDoor = level.Doors.FirstOrDefault(d =>
+                    d.Label.Equals("Int_FrontDoor0", StringComparison.OrdinalIgnoreCase));
+                bool doorStepsOk = frontDoor is not null &&
+                                   !frontDoor.BlocksPlayers &&
+                                   !frontDoor.CanBeUsed &&
+                                   frontDoor.ScriptedSequenceSteps.Any(s => string.Equals(s.AnimationName, "FrontDoor_Open", StringComparison.OrdinalIgnoreCase)) &&
+                                   frontDoor.ScriptedSequenceSteps.Any(s => string.Equals(s.AnimationName, "FrontDoor_Close", StringComparison.OrdinalIgnoreCase));
+                bool doorBlockVolOk = level.Volumes.Any(v =>
+                    v.Kind == LevelVolumeKind.Blocking &&
+                    string.Equals(v.Label, "DoorBlock", StringComparison.OrdinalIgnoreCase));
+                check("polish_r2_blockB_0_lighthouse_front_door_sequence_and_block",
+                    doorStepsOk && doorBlockVolOk,
+                    $"doorStepsOk={doorStepsOk}, steps={frontDoor?.ScriptedSequenceSteps.Count ?? 0}, doorBlock={doorBlockVolOk}");
+
+                int rtaPortholeDriverCount = level.Instances.Count(inst =>
+                    inst.MaterialLightBindings is { Count: > 0 } bindings &&
+                    bindings.Any(b => zeroRadiusLights.Any(zl => zl.ActorExportRef == b.LightExportRef && zl.Brightness >= 2.5f)));
+                check("polish_r2_blockB_0_lighthouse_rta_porthole_driver_bindings",
+                    rtaPortholeDriverCount >= 11,
+                    $"boundPortholes={rtaPortholeDriverCount}");
+
+                var catalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, defaults);
+                var uwSounds = catalog.TryGetSounds("UnderWaterAudio");
+                bool uwAudioOk = uwSounds.Any(s => s.IsLocal && s.SoundNames.Any(n =>
+                    n.Contains("scripted_0_underwater", StringComparison.OrdinalIgnoreCase)));
+                var engineNotifies = AnimationEffectNotifyReader.Read(level.Package, "EngineSink", defaults);
+                bool engineNotifiesOk = engineNotifies.TryGetValue("EngineFall_Sink", out var sinkEvents) &&
+                                        sinkEvents.Any(e => e.EventName.Equals("PlaneImpact", StringComparison.OrdinalIgnoreCase)) &&
+                                        sinkEvents.Any(e => e.EventName.Equals("TailSparkingSound", StringComparison.OrdinalIgnoreCase)) &&
+                                        sinkEvents.Any(e => e.EventName.Equals("TailSparking", StringComparison.OrdinalIgnoreCase));
+                check("polish_r2_blockB_0_lighthouse_underwater_audio_and_setpiece_notifies",
+                    uwAudioOk && engineNotifiesOk,
+                    $"uwAudio={uwAudioOk}, engineNotifies={engineNotifiesOk}");
             }
         }
     }

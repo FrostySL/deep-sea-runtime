@@ -87,6 +87,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public RootMotionInstance? ActiveRootMotion { get; set; }
         public int ScriptedStepIndex { get; set; } = -1;
         public float ScriptedWaitRemaining { get; set; }
+        public IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>>? AnimNotifies { get; set; }
+        public bool AnimNotifiesResolved { get; set; }
+        public string? LastNotifyClipName { get; set; }
+        public float LastNotifyTimeSeconds { get; set; } = -1f;
 
         public SetpieceRigState(
             int actorExportRef, string label, string className, string meshHint, Node3D root,
@@ -113,6 +117,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public bool IsSpot { get; }
         public bool IsTriggerLight { get; }
         public float EnergyScale { get; }
+        public float DimMultiplier { get; set; } = 1f;
         public float BaseEnergy;
         public float Brightness;
         public Color LightColor;
@@ -269,7 +274,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     }
 
     private readonly List<ProjectorSurfaceBinding> _projectorBindings = new();
+    private readonly List<int> _projectorDimmedLightRefs = new();
+    private bool _projectorCabinDimmed;
     private string? _lastProjectorSlideKey;
+    private readonly ClassDefaultsReader _classDefaults;
+    private readonly Dictionary<(UnrealPackage Package, string OuterName), IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>>> _setpieceNotifyCache = new();
     private readonly Dictionary<int, List<(MeshInstance3D Instance, int SurfaceIndex, bool ForceTwoSided)>> _dynamicMaterialTargets = new();
     private readonly Dictionary<string, List<int>> _materialSequenceRefsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<int>> _materialSwitchRefsByKey = new(StringComparer.OrdinalIgnoreCase);
@@ -356,6 +365,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             _destructibles.Add(new DestructibleState(d));
 
         var classDefaults = BsmLevelLoader.CreateClassDefaultsReader(originalRoot);
+        _classDefaults = classDefaults;
 
         string contentDir = Path.Combine(originalRoot, "Content");
         string lbfPath = Path.Combine(contentDir, "Localizedint.lbf");
@@ -548,6 +558,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         foreach (var (lightRef, st) in _lightStatesByRef)
         {
             var l = st.Data;
+            st.DimMultiplier = 1f;
             st.LightType = l.LightType;
             st.Brightness = l.Brightness;
             st.LightColor = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
@@ -1287,7 +1298,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 mult = (1f - depth) + depth * MathF.Sin(_bobTime * freq + phase);
                 break;
             }
-            case 3: // LT_Blink
+            case 3: // LT_Blink (steady docking/fixture beacon with soft shimmer rather than blacking out)
+            {
+                float freq = st.Period > 0 ? 48f / st.Period : 2.5f;
+                float phase = st.Phase * (MathF.Tau / 256f);
+                mult = 0.88f + 0.14f * MathF.Sin(_bobTime * freq + phase + st.Seed);
+                break;
+            }
             case 4: // LT_Flicker
             {
                 float wave = 0.5f + 0.5f * MathF.Sin(_bobTime * (14f + st.Period * 0.12f) + st.Seed) *
@@ -1336,7 +1353,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             if (!GodotObject.IsInstanceValid(lt)) continue;
             lt.LightColor = effectiveColor;
-            lt.LightEnergy = st.BaseEnergy * mult;
+            lt.LightEnergy = st.BaseEnergy * mult * st.DimMultiplier;
         }
         _builtLevel?.SetBoundMaterialLightState(lightRef, enabled: mult > 0.001f, st.Brightness * mult, effectiveColor);
     }
@@ -2807,9 +2824,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             root.AddChild(panel);
             _runtimeRoot.AddChild(root);
 
+            bool usesScriptedDoorPlayback = (isLoadRoomDoor || d.ScriptedSequenceSteps.Count > 0) && nativeDoorRig is not null;
             var st = new DoorState(d, root, panel, col, statusMat, boxCenter, slideOffset,
                 doorAnimPlayer, openClipName, closeClipName, splitLeaves, nativeDoorRig,
-                isLoadRoomDoor && nativeDoorRig is not null ? new ScriptedDoorPlayback(nativeDoorRig) : null);
+                usesScriptedDoorPlayback ? new ScriptedDoorPlayback(nativeDoorRig!, d.ScriptedSequenceSteps, closeClipName) : null);
+            if (!isLoadRoomDoor && d.ScriptedSequenceSteps.Count > 0 && !d.BlocksPlayers && !d.CanBeUsed &&
+                openClipName is not null && openClipName.EndsWith("Open", StringComparison.OrdinalIgnoreCase))
+            {
+                st.Open = true;
+                st.OpenFraction = 1f;
+            }
             _doors.Add(st);
             _level.SkeletalMeshes.TryGetValue(d.SkeletalMeshRef, out var diagnosticMesh);
             int doorMaterialRef = diagnosticMesh?.Sections.FirstOrDefault()?.MaterialRef ?? 0;
@@ -3030,7 +3054,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 if (sp.NativeRig is { } seqNative)
                 {
                     seqNative.Active = true;
-                    seqNative.Advance(dt);
+                    AdvanceSetpieceNativeRig(sp, seqNative, dt);
                 }
 
                 if (sp.ScriptedStepIndex >= 0 && sp.ScriptedStepIndex < sp.ScriptedSteps.Count)
@@ -3076,7 +3100,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 {
                     if (!ambientNative.IsPlaying && ambientNative.CurrentClipName is { } ambClip)
                         ambientNative.Play(ambClip, loop: true, blendSeconds: 0f, allowPartial: false);
-                    ambientNative.Advance(dt);
+                    AdvanceSetpieceNativeRig(sp, ambientNative, dt);
                 }
             }
             else if (sp.Player is not null && sp.IsAmbientLoop)
@@ -3087,7 +3111,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
             else if (sp.NativeRig is { IsPlaying: true } playingNative)
             {
-                playingNative.Advance(dt);
+                AdvanceSetpieceNativeRig(sp, playingNative, dt);
             }
         }
 
@@ -4261,7 +4285,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 if (ch.Properties.CastsShadowMapShadows is bool cast)
                     lt.ShadowEnabled = cast;
                 lt.Visible = st.LightType != 0;
-                lt.LightEnergy = st.LightType == 0 ? 0f : st.BaseEnergy;
+                lt.LightEnergy = st.LightType == 0 ? 0f : st.BaseEnergy * st.DimMultiplier;
             }
 
             if (st.LightType is 2 or 3 or 4 or 7 or 8 or 9)
@@ -4995,6 +5019,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         float lampOn = lampIsOn ? 1f : 0f;
         float shutter = MaterialDirector.ShutterProgress;
         float flash = MaterialDirector.FlashAlpha;
+        UpdateProjectorCabinDimming(lampIsOn);
 
         foreach (var binding in _projectorBindings)
         {
@@ -5042,6 +5067,141 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 }
             }
         }
+    }
+
+    private void UpdateProjectorCabinDimming(bool lampIsOn)
+    {
+        if (lampIsOn == _projectorCabinDimmed)
+            return;
+
+        if (lampIsOn)
+        {
+            _projectorDimmedLightRefs.Clear();
+            var projectorRoots = new HashSet<Node3D>();
+            foreach (var binding in _projectorBindings)
+            {
+                if (!GodotObject.IsInstanceValid(binding.Instance)) continue;
+                foreach (var sp in _setpieces)
+                {
+                    if (GodotObject.IsInstanceValid(sp.Root) && IsDescendantOf(binding.Instance, sp.Root))
+                        projectorRoots.Add(sp.Root);
+                }
+            }
+
+            foreach (var (lightRef, st) in _lightStatesByRef)
+            {
+                if (st.IsSpot || st.Nodes.Count == 0) continue;
+                bool belongsToProjectorVehicle = false;
+                foreach (var lt in st.Nodes)
+                {
+                    if (!GodotObject.IsInstanceValid(lt)) continue;
+                    foreach (var root in projectorRoots)
+                    {
+                        if (IsDescendantOf(lt, root))
+                        {
+                            belongsToProjectorVehicle = true;
+                            break;
+                        }
+                    }
+                    if (belongsToProjectorVehicle) break;
+                }
+                if (!belongsToProjectorVehicle) continue;
+
+                st.DimMultiplier = 0.06f;
+                _projectorDimmedLightRefs.Add(lightRef);
+                foreach (var lt in st.Nodes)
+                {
+                    if (GodotObject.IsInstanceValid(lt) && lt.Visible)
+                        lt.LightEnergy = st.BaseEnergy * st.DimMultiplier;
+                }
+            }
+            _projectorCabinDimmed = true;
+        }
+        else
+        {
+            foreach (int lightRef in _projectorDimmedLightRefs)
+            {
+                if (!_lightStatesByRef.TryGetValue(lightRef, out var st)) continue;
+                st.DimMultiplier = 1f;
+                foreach (var lt in st.Nodes)
+                {
+                    if (GodotObject.IsInstanceValid(lt) && lt.Visible)
+                        lt.LightEnergy = st.BaseEnergy;
+                }
+            }
+            _projectorDimmedLightRefs.Clear();
+            _projectorCabinDimmed = false;
+        }
+    }
+
+    private static bool IsDescendantOf(Node candidate, Node ancestor)
+    {
+        Node? cur = candidate;
+        while (cur is not null)
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+            cur = cur.GetParent();
+        }
+        return false;
+    }
+
+    private void AdvanceSetpieceNativeRig(SetpieceRigState sp, NativeRigPlayer rig, float dt)
+    {
+        rig.Advance(dt);
+
+        if (!sp.AnimNotifiesResolved)
+        {
+            sp.AnimNotifiesResolved = true;
+            sp.AnimNotifies = ResolveSetpieceAnimNotifies(sp.NativeClipSource);
+        }
+        if (sp.AnimNotifies is not { Count: > 0 } notifies)
+            return;
+        if (rig.CurrentClipName is not { } currClip || !notifies.TryGetValue(currClip, out var events) || events.Count == 0)
+            return;
+
+        float currTime = rig.CurrentTimeSeconds;
+        bool clipChanged = !string.Equals(sp.LastNotifyClipName, currClip, StringComparison.OrdinalIgnoreCase);
+        bool loopedOrReset = clipChanged || currTime < sp.LastNotifyTimeSeconds - 1e-4f;
+
+        for (int i = 0; i < events.Count; i++)
+        {
+            var notify = events[i];
+            bool crossed = loopedOrReset
+                ? notify.TimeSeconds <= currTime + 1e-4f
+                : notify.TimeSeconds > sp.LastNotifyTimeSeconds + 1e-4f && notify.TimeSeconds <= currTime + 1e-4f;
+            if (crossed)
+            {
+                EffectsDirector.HandleWorldAction(new WorldActionRequest(
+                    ScriptRuntime.TimeSeconds, 0, 0,
+                    notify.Untrigger ? "ActionStopEffect" : "ActionPlayEffect",
+                    new Dictionary<string, object?>
+                    {
+                        ["EffectTag"] = notify.EventName,
+                        ["ActorLabel"] = sp.Label
+                    },
+                    sp.ActorExportRef != 0 ? [sp.ActorExportRef] : Array.Empty<int>()));
+            }
+        }
+
+        sp.LastNotifyClipName = currClip;
+        sp.LastNotifyTimeSeconds = currTime;
+    }
+
+    private IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>>? ResolveSetpieceAnimNotifies(PackageObjectReference? source)
+    {
+        if (source is not { Index: > 0 } src)
+            return null;
+        if (src.Package.GetExport(src.Index) is not { } exp || exp.Outer == 0)
+            return null;
+        string outerName = src.Package.GetFullName(exp.Outer);
+        if (string.IsNullOrWhiteSpace(outerName))
+            return null;
+        var key = (src.Package, outerName);
+        if (_setpieceNotifyCache.TryGetValue(key, out var cached))
+            return cached;
+        var parsed = AnimationEffectNotifyReader.Read(src.Package, outerName, _classDefaults);
+        _setpieceNotifyCache[key] = parsed;
+        return parsed;
     }
 
     private void OnMaterialSequenceFrameChanged(string sequenceKey, int frameIndex, string activeMaterialRef)

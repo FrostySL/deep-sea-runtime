@@ -87,6 +87,7 @@ public partial class DeepSeaApp : Node3D
     private float _shockDamageAccum;
     private float _damageFlashTimer;
     private float _toastTimer;
+    private float _projectorFovBlend;
 
     public override void _ExitTree()
     {
@@ -522,6 +523,7 @@ public partial class DeepSeaApp : Node3D
         _lastBuildMs = buildSw.Elapsed.TotalMilliseconds;
         _steadyDeltaSum = 0;
         _steadyFrameCount = 0;
+        _projectorFovBlend = 0f;
         ApplyLightingPreset();
 
         _landmarkIndex = 0;
@@ -587,15 +589,22 @@ public partial class DeepSeaApp : Node3D
                 {
                     float dtStep = MathF.Min(step, rem);
                     rem -= dtStep;
+                    if (_binkOverlay is { IsPlaying: true })
+                    {
+                        _binkOverlay.Advance(dtStep, syncFastForward: true);
+                        continue;
+                    }
                     _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
                         _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
                         _player.Noclip ? null : _player.CollisionCenter,
                         (socketPos, socketYaw, yawDelta, snap) =>
                             _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
-                    _binkOverlay?.Advance(dtStep, syncFastForward: true);
                     _builtLevel.AdvanceRotatingLights(dtStep);
                     if (_lightingMode != 2)
                         _worldRuntime.ApplyCurrentAtmosphere();
+                    bool simProjectorView = _worldRuntime.VehicleDirector.IsAttachedToVehicle &&
+                                            _worldRuntime.MaterialDirector.IsProjectorLampOn;
+                    _projectorFovBlend = Mathf.MoveToward(_projectorFovBlend, simProjectorView ? 1f : 0f, dtStep * 2.2f);
                     if (!_player.Noclip)
                     {
                         bool inWater = _worldRuntime.TryQueryWaterAt(_player.GlobalPosition, out float waterY);
@@ -1384,22 +1393,26 @@ public partial class DeepSeaApp : Node3D
             _steadyFrameCount++;
         }
 
-        _playerState.Step(dt);
-        _handProfile.Advance(dt);
-        _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
-            _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
-            _player.Noclip ? null : _player.CollisionCenter,
-            (socketPos, socketYaw, yawDelta, snap) =>
-                _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
-        _player.AdvanceCameraEffects(dt);
-        FlushDueInjectedEvents();
-        _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState,
-            isHudHidden: (_worldRuntime?.ChoreographyDirector.IsHudHidden ?? false) || !_gameplayHudVisible);
-        _worldRuntime?.SecurityCameras.Update(dt, GetWorld3D().DirectSpaceState);
-        SyncViewModelVisibility();
+        bool blockingMovie = _binkOverlay is { IsPlaying: true };
+        if (!blockingMovie)
+        {
+            _playerState.Step(dt);
+            _handProfile.Advance(dt);
+            _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
+                _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
+                _player.Noclip ? null : _player.CollisionCenter,
+                (socketPos, socketYaw, yawDelta, snap) =>
+                    _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
+            _player.AdvanceCameraEffects(dt);
+            FlushDueInjectedEvents();
+            _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState,
+                isHudHidden: (_worldRuntime?.ChoreographyDirector.IsHudHidden ?? false) || !_gameplayHudVisible);
+            _worldRuntime?.SecurityCameras.Update(dt, GetWorld3D().DirectSpaceState);
+            SyncViewModelVisibility();
 
-        if (_playtestAdapter is not null && !_playtestAdapter.IsFinished)
-            _playtestAdapter.Step(dt);
+            if (_playtestAdapter is not null && !_playtestAdapter.IsFinished)
+                _playtestAdapter.Step(dt);
+        }
 
         // Apply CutsceneDirector visual state (fade, letterbox, subtitles, objective, training tips, input lock) + Camera Shake/Blur
         if (_worldRuntime is not null)
@@ -1408,7 +1421,11 @@ public partial class DeepSeaApp : Node3D
             _depthOfField.Apply(_player.Camera, fb.DepthOfField);
             _player.ApplyCameraFeedback(new Vector3(fb.ShakeOffsetMeters.X, fb.ShakeOffsetMeters.Y, fb.ShakeOffsetMeters.Z), fb.ShakeRollRadians);
             _blurOverlay.Color = new Color(0.10f, 0.28f, 0.34f, Math.Clamp(fb.ScreenBlurIntensity * 0.42f, 0f, 0.42f));
-            _player.Camera.Fov = 62f + fb.ScreenBlurIntensity * 6.0f;
+            bool projectorView = _worldRuntime.VehicleDirector.IsAttachedToVehicle &&
+                                 _worldRuntime.MaterialDirector.IsProjectorLampOn;
+            _projectorFovBlend = Mathf.MoveToward(_projectorFovBlend, projectorView ? 1f : 0f, dt * 2.2f);
+            float baseFov = Mathf.Lerp(62f, 52.5f, _projectorFovBlend);
+            _player.Camera.Fov = baseFov + fb.ScreenBlurIntensity * 6.0f;
 
             var cs = _worldRuntime.CutsceneDirector.CaptureHudSnapshot();
             _player.InputLocked = _mapPanel.Visible || cs.IsPlayerInputLocked;

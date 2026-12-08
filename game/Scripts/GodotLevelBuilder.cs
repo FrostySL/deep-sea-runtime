@@ -612,6 +612,7 @@ public static class GodotLevelBuilder
         foreach (var l in orderedLights)
         {
             if (placedLights >= MaxLights) break;
+            if (l.RangeMeters <= 0.01f) continue;
             if (SkyZoneRenderer.IsSkyZoneLight(l, level.SkyZone)) continue;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             bool isSpot = l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0;

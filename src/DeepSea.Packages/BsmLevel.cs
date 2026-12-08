@@ -160,6 +160,7 @@ public sealed record LevelDoor(
     public bool BlocksPlayers { get; init; } = true;
     public string? OpenSoundSchema { get; init; }
     public string? CloseSoundSchema { get; init; }
+    public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
 }
 
 public enum InteractableKind
@@ -735,6 +736,7 @@ public static class BsmLevelLoader
         var staticMeshes = new Dictionary<int, StaticMeshData>();
         var instances = new List<PlacedMeshInstance>(4096);
         var lights = new List<LevelLight>(512);
+        var zeroRadiusLightCandidates = new Dictionary<int, LevelLight>();
         var playerStarts = new List<LevelPlayerStart>(8);
         var walkableNodes = new List<Vector3>(512);
         var doors = new List<LevelDoor>(64);
@@ -890,7 +892,7 @@ public static class BsmLevelLoader
                 cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
                 cls.EndsWith("Light", StringComparison.OrdinalIgnoreCase))
             {
-                var light = TryBuildLight(exp, sceneProps);
+                var light = TryBuildLight(exp, sceneProps, allowZeroRadius: true);
                 if (light is not null && actorInfo?.EffectiveProperties is { } metadata)
                 {
                     if (metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
@@ -914,7 +916,13 @@ public static class BsmLevelLoader
                         light = light with { PaletteTextureRef = paletteId };
                     }
                 }
-                if (light is not null) lights.Add(light);
+                if (light is not null)
+                {
+                    if (light.RangeMeters > 0.01f)
+                        lights.Add(light);
+                    else
+                        zeroRadiusLightCandidates[light.ActorExportRef] = light;
+                }
                 continue;
             }
 
@@ -1057,6 +1065,25 @@ public static class BsmLevelLoader
 
             if (info.SkeletalMesh is { } skRef && skRef.Package == pkg)
                 LoadSkeletalMesh(skRef);
+        }
+
+        // Preserve zero-radius Light actors referenced by MaterialColorFromLight bindings
+        // (e.g. emissive docking-ring / fixture drivers with LightRadius == 0 and LightBrightness > 0).
+        if (zeroRadiusLightCandidates.Count > 0)
+        {
+            var promotedBoundLights = new HashSet<int>();
+            foreach (var inst in instances)
+            {
+                if (inst.MaterialLightBindings is not { Count: > 0 } bindings) continue;
+                foreach (var binding in bindings)
+                {
+                    if (zeroRadiusLightCandidates.TryGetValue(binding.LightExportRef, out var driverLight) &&
+                        promotedBoundLights.Add(binding.LightExportRef))
+                    {
+                        lights.Add(driverLight);
+                    }
+                }
+            }
         }
 
         var doorSoundSchemas = ReadDoorSoundSchemas(pkg);
@@ -1459,7 +1486,8 @@ public static class BsmLevelLoader
                 CanBeUsed = canBeUsed,
                 BlocksPlayers = blocksPlayers,
                 OpenSoundSchema = openSchema,
-                CloseSoundSchema = closeSchema
+                CloseSoundSchema = closeSchema,
+                ScriptedSequenceSteps = info.ScriptedSequenceSteps
             };
         }
 
@@ -2188,12 +2216,13 @@ public static class BsmLevelLoader
         return Math.Clamp(deg, 8f, 82f);
     }
 
-    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props)
+    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props, bool allowZeroRadius = false)
     {
         int lightType = props.GetInt("LightType", 1); // LT_Steady = 1 (keep LT_None = 0 and dim lights so scripts can turn them on!)
         float brightness = props.GetFloat("LightBrightness", 1.0f);
         float radiusUu = props.GetFloat("LightRadius", 512f);
-        if (!float.IsFinite(brightness) || brightness < 0f || !float.IsFinite(radiusUu) || radiusUu <= 1f)
+        if (!float.IsFinite(brightness) || brightness < 0f || !float.IsFinite(radiusUu) ||
+            radiusUu < 0f || (!allowZeroRadius && radiusUu <= 1f))
             return null;
 
         var loc = props.GetVector3("Location") ?? Vector3.Zero;
@@ -2233,7 +2262,9 @@ public static class BsmLevelLoader
                             rotationRateDeg is not null ||
                             props.GetBool("bDirectionalCorona", false);
 
-        float rangeMeters = Math.Clamp(radiusUu * UnrealCoords.UnitToMeters, 0.5f, isHeroBeacon ? 500f : 45f);
+        float rangeMeters = radiusUu <= 1f
+            ? 0f
+            : Math.Clamp(radiusUu * UnrealCoords.UnitToMeters, 0.5f, isHeroBeacon ? 500f : 45f);
         float coneDeg = ComputeSpotConeHalfAngleDegrees(coneByte);
 
         return new LevelLight(
