@@ -22,6 +22,7 @@ internal static class LighthousePolishTests
         CheckBlockALightingColorCycleReverbAndBurstContracts(check);
         CheckBlockBDxtMipDownsamplingContracts(check);
         CheckBlockCDirectionalLightEmissiveAndBspZoneContracts(check);
+        CheckBlockDHighIntensityNeonEmissiveContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -36,6 +37,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsBlockARegressionStop(originalRoot, check);
         CheckThreeMapsBlockBFunctionAudioProjectorAndPortholes(originalRoot, check);
         CheckThreeMapsBlockCOceanUnderwaterFireAndMoonlight(originalRoot, check);
+        CheckThreeMapsBlockDRaptureRevealFogAndNeon(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -1491,6 +1493,74 @@ internal static class LighthousePolishTests
                         interiorFogSafe,
                         $"reverbZones={level.Zones.Count(z => !string.IsNullOrWhiteSpace(z.ReverbName))}");
                 }
+            }
+        }
+    }
+
+    private static void CheckBlockDHighIntensityNeonEmissiveContracts(Action<string, bool, string?> check)
+    {
+        var moderate = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(255, 255, 255, 255), 4.28f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        var cohenNeon = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(255, 255, 255, 255), 8.72f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        var scraperWin = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(255, 211, 130, 255), 20.0f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        var tealNeon = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(56, 165, 95, 255), 18.28f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        var wallLight = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(255, 253, 223, 255), 9.0f, hasEmissiveMask: false, isMaskedColorEmission: false);
+
+        check("polish_r2_blockD_high_intensity_neon_emissive_scaling",
+            MathF.Abs(moderate.Energy - 4.0f) < 0.01f &&
+            cohenNeon.Energy > 5.0f && cohenNeon.Energy < 6.0f &&
+            scraperWin.Energy >= 9.0f && scraperWin.Energy <= 9.5f &&
+            tealNeon.Energy > 4.5f && tealNeon.Energy <= 9.5f &&
+            wallLight.Energy > 4.0f && wallLight.Energy <= 5.2f,
+            $"mod={moderate.Energy:F2}, cohen={cohenNeon.Energy:F2}, scraper={scraperWin.Energy:F2}, teal={tealNeon.Energy:F2}, wall={wallLight.Energy:F2}");
+    }
+
+    private static void CheckThreeMapsBlockDRaptureRevealFogAndNeon(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+            string key = mapName.Replace(".bsm", "", StringComparison.OrdinalIgnoreCase).Replace('-', '_').ToLowerInvariant();
+
+            int deepSeaVistaZones = level.Zones.Count(z =>
+                z.DistanceFogEnabled &&
+                string.IsNullOrWhiteSpace(z.ReverbName) &&
+                z.FogEndMeters >= 200f &&
+                z.MaxFogContribution >= 0.25f &&
+                (z.FogColor.Gf >= 0.20f || z.FogColor.Bf >= 0.20f));
+
+            if (mapName == "0-Lighthouse.bsm")
+            {
+                int highBrightNeonCount = level.Materials.Values.Count(m =>
+                    m.EmissionTextureRef > 0 && m.EmissiveMaskRef > 0 && m.EmissiveBrightness >= 6.0f);
+                bool hasCityGlowBeam = level.Materials.Values.Any(m =>
+                    m.ShaderKind == MaterialShaderKind.LightBeam && m.EmissiveBrightness >= 4.0f);
+                int skybridgeRangeLights = level.Lights.Count(l =>
+                    l.Kind == LevelLightKind.Omni && l.RangeMeters >= 9.0f &&
+                    l.Position.X >= 500f && l.Position.X <= 570f &&
+                    l.Position.Y >= -250f && l.Position.Y <= -205f &&
+                    l.Position.Z >= -345f && l.Position.Z <= -270f);
+                check("polish_r2_blockD_0_lighthouse_rapture_vista_fog_neon_and_skybridge",
+                    deepSeaVistaZones >= 1 && highBrightNeonCount >= 5 && hasCityGlowBeam && skybridgeRangeLights >= 5,
+                    $"vistaZones={deepSeaVistaZones}, neonCount={highBrightNeonCount}, cityGlow={hasCityGlowBeam}, skybridgeLights={skybridgeRangeLights}");
+            }
+            else
+            {
+                // Interior maps must never trigger deep-sea vista fog on any zone (no false-positive canyon haze).
+                check($"polish_r2_blockD_{key}_no_spurious_deep_sea_vista_fog",
+                    deepSeaVistaZones == 0,
+                    $"vistaZones={deepSeaVistaZones}");
             }
         }
     }

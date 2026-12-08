@@ -639,8 +639,12 @@ public static class GodotLevelBuilder
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             bool isSpot = !isDirectional && (l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0);
             bool isExtendedLight = l.IsHeroBeacon || l.RangeMeters >= 22f;
-            float distanceFadeBegin = isExtendedLight ? MathF.Max(48f, l.RangeMeters * 1.4f) : 42f;
-            float distanceFadeLength = isExtendedLight ? MathF.Max(14f, distanceFadeBegin * 0.25f) : 14f;
+            float distanceFadeBegin = isExtendedLight
+                ? MathF.Max(68f, l.RangeMeters * 1.6f)
+                : (l.RangeMeters >= 9.0f ? 82f : 44f);
+            float distanceFadeLength = isExtendedLight
+                ? MathF.Max(18f, distanceFadeBegin * 0.25f)
+                : 18f;
             float range = l.IsHeroBeacon
                 ? Math.Clamp(l.RangeMeters, 1.5f, 500f)
                 : Math.Clamp(l.RangeMeters * (isExtendedLight ? 1.25f : 1.18f), 1.5f, isExtendedLight ? 48f : 34f);
@@ -1095,25 +1099,37 @@ public static class GodotLevelBuilder
             environment.FogDepthEnd = Math.Clamp(safeEnd * 1.15f, 12f, 32f);
             environment.FogDepthCurve = 0.78f;
             environment.FogSkyAffect = 0.88f;
-            ApplyReflectionSkyTuning(environment, isOutdoorNightOcean: false);
+            ApplyReflectionSkyTuning(environment, ReflectionSkyMode.Default);
         }
         else if (isDeepSeaVista)
         {
             var vistaFog = new Color(
-                Math.Clamp(fogColor.Rf * 0.85f, 0.04f, 0.24f),
-                Math.Clamp(fogColor.Gf * 0.92f, 0.14f, 0.44f),
-                Math.Clamp(fogColor.Bf * 0.92f, 0.13f, 0.42f));
-            environment.BackgroundColor = new Color(vistaFog.R * 0.45f, vistaFog.G * 0.55f, vistaFog.B * 0.55f);
+                Math.Clamp(fogColor.Rf * 1.05f, 0.08f, 0.28f),
+                Math.Clamp(fogColor.Gf * 1.08f, 0.22f, 0.46f),
+                Math.Clamp(fogColor.Bf * 1.05f, 0.20f, 0.44f));
+            if ((ambientColor.R + ambientColor.G + ambientColor.B) < 24)
+            {
+                // Deep-sea city vistas author zero interior ambient and rely on soft submerged
+                // teal ocean scattering so foreground skyscrapers and skybridges read instead of crushing black.
+                environment.AmbientLightColor = new Color(0.20f, 0.39f, 0.35f);
+                environment.AmbientLightEnergy = 0.56f;
+            }
+            environment.BackgroundColor = new Color(vistaFog.R * 0.40f, vistaFog.G * 0.46f, vistaFog.B * 0.44f);
+            environment.VolumetricFogAlbedo = vistaFog;
+            environment.VolumetricFogEmission = new Color(0.018f, 0.056f, 0.050f);
+            environment.VolumetricFogEmissionEnergy = 0.14f;
+            environment.VolumetricFogDensity = 0.0105f;
+            environment.VolumetricFogLength = 190f;
             environment.FogEnabled = true;
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
             environment.FogLightColor = vistaFog;
             environment.FogLightEnergy = 1.0f;
-            environment.FogDensity = Math.Clamp(0.55f + contrib * 0.65f, 0.65f, 0.92f);
-            environment.FogDepthBegin = MathF.Max(4.0f, safeStart);
-            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.14f, 95f, 280f);
-            environment.FogDepthCurve = 0.82f;
-            environment.FogSkyAffect = 0.72f;
-            ApplyReflectionSkyTuning(environment, isOutdoorNightOcean: false);
+            environment.FogDensity = Math.Clamp(0.54f + contrib * 0.62f, 0.68f, 0.84f);
+            environment.FogDepthBegin = MathF.Max(6.0f, safeStart);
+            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.13f, 120f, 260f);
+            environment.FogDepthCurve = 0.80f;
+            environment.FogSkyAffect = 0.42f;
+            ApplyReflectionSkyTuning(environment, ReflectionSkyMode.DeepSeaVista);
         }
         else if (distanceFogEnabled && contrib >= 0.15f)
         {
@@ -1126,7 +1142,7 @@ public static class GodotLevelBuilder
                 environment.AmbientLightColor = new Color(0.28f, 0.36f, 0.52f);
                 environment.AmbientLightEnergy = 0.44f;
             }
-            ApplyReflectionSkyTuning(environment, isOutdoorNightOcean);
+            ApplyReflectionSkyTuning(environment, isOutdoorNightOcean ? ReflectionSkyMode.OutdoorNightOcean : ReflectionSkyMode.Default);
             environment.BackgroundColor = new Color(0.008f, 0.020f, 0.026f);
             environment.FogEnabled = true;
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
@@ -1140,24 +1156,34 @@ public static class GodotLevelBuilder
         }
         else
         {
-            ApplyReflectionSkyTuning(environment, isOutdoorNightOcean: false);
+            ApplyReflectionSkyTuning(environment, ReflectionSkyMode.Default);
             environment.BackgroundColor = new Color(0.008f, 0.020f, 0.026f);
             environment.FogEnabled = false;
         }
     }
 
-    private static void ApplyReflectionSkyTuning(Godot.Environment environment, bool isOutdoorNightOcean)
+    private enum ReflectionSkyMode { Default, OutdoorNightOcean, DeepSeaVista }
+
+    private static void ApplyReflectionSkyTuning(Godot.Environment environment, ReflectionSkyMode mode)
     {
         if (environment.Sky?.SkyMaterial is not ProceduralSkyMaterial skyMat)
             return;
 
-        if (isOutdoorNightOcean)
+        if (mode == ReflectionSkyMode.OutdoorNightOcean)
         {
             skyMat.SkyTopColor = new Color(0.18f, 0.28f, 0.48f);
             skyMat.SkyHorizonColor = new Color(0.28f, 0.40f, 0.58f);
             skyMat.GroundHorizonColor = new Color(0.05f, 0.08f, 0.14f);
             skyMat.GroundBottomColor = new Color(0.015f, 0.025f, 0.040f);
             skyMat.EnergyMultiplier = 0.78f;
+        }
+        else if (mode == ReflectionSkyMode.DeepSeaVista)
+        {
+            skyMat.SkyTopColor = new Color(0.10f, 0.28f, 0.25f);
+            skyMat.SkyHorizonColor = new Color(0.16f, 0.38f, 0.34f);
+            skyMat.GroundHorizonColor = new Color(0.08f, 0.22f, 0.20f);
+            skyMat.GroundBottomColor = new Color(0.02f, 0.07f, 0.06f);
+            skyMat.EnergyMultiplier = 0.58f;
         }
         else
         {

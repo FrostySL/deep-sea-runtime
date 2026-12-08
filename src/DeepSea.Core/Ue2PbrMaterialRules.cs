@@ -177,9 +177,12 @@ public static class Ue2PbrMaterialRules
             return new EmissiveMaterialParameters(r, g, b, br);
 
         float rawBaseEnergy = hasEmissiveMask ? br * 0.95f : br * 0.45f;
-        float maxNonMaskedEnergy = br > 6.66f ? 4.5f : 3.0f;
+        float maxMaskedEnergy = br > 5.0f
+            ? Math.Clamp(4.0f + (br - 5.0f) * 0.38f, 4.0f, 9.5f)
+            : 4.0f;
+        float maxNonMaskedEnergy = br > 6.66f ? 5.2f : 3.0f;
         float baseEnergy = hasEmissiveMask
-            ? Math.Clamp(rawBaseEnergy, 0.35f, 4.0f)
+            ? Math.Clamp(rawBaseEnergy, 0.35f, maxMaskedEnergy)
             : Math.Clamp(rawBaseEnergy, 0.22f, maxNonMaskedEnergy);
 
         float emPeak = MathF.Max(r, MathF.Max(g, b));
@@ -193,7 +196,7 @@ public static class Ue2PbrMaterialRules
             float gammaLift = liftBr > 1.0f ? MathF.Pow(liftBr, 1.2f) : 1.0f;
             float linearPeak = MathF.Pow(emPeak, 2.2f) * baseEnergy * gammaLift;
             float clampedEnergy = hasEmissiveMask
-                ? Math.Clamp(linearPeak, 0.22f, 4.0f)
+                ? Math.Clamp(linearPeak, 0.22f, maxMaskedEnergy)
                 : Math.Clamp(linearPeak, 0.22f, maxNonMaskedEnergy);
             return new EmissiveMaterialParameters(r / emPeak, g / emPeak, b / emPeak, clampedEnergy);
         }

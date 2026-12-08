@@ -356,7 +356,10 @@ public sealed class GodotMaterialFactory
         mat.SetShaderParameter("has_beam_tex", tex is not null);
         if (tex is not null) mat.SetShaderParameter("beam_tex", tex);
         mat.SetShaderParameter("beam_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
-        mat.SetShaderParameter("beam_energy", Math.Clamp(m.EmissiveBrightness * 0.35f, 0.08f, 0.55f));
+        float beamEnergy = m.EmissiveBrightness <= 1.5f
+            ? Math.Clamp(m.EmissiveBrightness * 0.35f, 0.08f, 0.55f)
+            : Math.Clamp(0.55f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.55f, 0.85f);
+        mat.SetShaderParameter("beam_energy", beamEnergy);
         ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true);
         return mat;
     }
