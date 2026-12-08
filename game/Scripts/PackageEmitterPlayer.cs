@@ -482,14 +482,16 @@ public sealed class PackageEmitterPlayer
         }
         else
         {
-            var mat = GetOrCreateParticleMaterial(sub, !oneShot, isEffectSpawn || isRibbon, radialSoftMask: isRibbon);
+            bool ribbonNeedsRadialFallback = isRibbon && sub.MaterialRef == 0 && sub.TextureRef == 0;
+            var mat = GetOrCreateParticleMaterial(sub, !oneShot, isEffectSpawn && !isRibbon, radialSoftMask: ribbonNeedsRadialFallback);
             var (width, height, sMin, sMax) = ComputeSpriteQuadSizeAndScale(sub);
-            if (isRibbon && width < 0.42f)
+            if (isRibbon)
             {
-                width = 0.65f;
-                height = 0.65f;
-                sMin = 0.55f;
-                sMax = 1.15f;
+                float ribbonWidth = Math.Clamp(MathF.Max(width, 0.14f), 0.14f, 0.30f);
+                width = ribbonWidth;
+                height = ribbonWidth;
+                sMin = 0.45f;
+                sMax = 1.0f;
             }
             mesh = new QuadMesh { Size = new Vector2(width, height), Material = mat };
             scaleMin = sMin;

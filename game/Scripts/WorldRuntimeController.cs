@@ -284,6 +284,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<int, List<(MeshInstance3D Instance, int SurfaceIndex, bool ForceTwoSided)>> _dynamicMaterialTargets = new();
     private readonly Dictionary<string, List<int>> _materialSequenceRefsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<int>> _materialSwitchRefsByKey = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, List<AliveVisualSpawnBinding>>? _aliveBindingsBySource;
 
     public LevelScriptRuntime ScriptRuntime { get; }
     public DiagnosticEventRingBuffer DiagnosticsBuffer { get; } = new();
@@ -920,6 +921,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
         AddBindingGroup(_level.AliveVisualSpawnBindings);
         AddBindingGroup(_level.SpawnedVisualSpawnBindings);
+        _aliveBindingsBySource = bindingsBySource;
 
         // Snapshot initially placed setpieces so recursive Alive/Spawned bindings resolve cleanly.
         var initialSetpieces = _setpieces.ToArray();
@@ -953,6 +955,23 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 AttachSpawnedLight(parent, binding, label);
                 if (binding.SkeletalMeshRef == 0 && binding.StaticMeshRef == 0)
                     continue;
+            }
+
+            if (binding.SkeletalMeshRef == 0 && binding.StaticMeshRef == 0 && parent.Root.Visible)
+            {
+                string fxClassLeaf = binding.EffectClassName[(binding.EffectClassName.LastIndexOf('.') + 1)..];
+                if ((_level.EffectEmitters.TryGetValue(binding.EffectClassName, out var emTemplate) ||
+                     _level.EffectEmitters.TryGetValue(fxClassLeaf, out emTemplate)) &&
+                    emTemplate.SubEmitters.Count > 0)
+                {
+                    var fxAnchor = new Node3D { Name = $"AliveFx_{label}" };
+                    AttachAliveChildNode(parent, binding, fxAnchor, $"AliveFx_{label}", label);
+                    Vector3 worldPos = fxAnchor.IsInsideTree() ? fxAnchor.GlobalPosition : parent.Root.GlobalPosition;
+                    PackageEmitters.SpawnEffectEmitter(
+                        binding.EffectClassName, emTemplate, worldPos, fxAnchor, binding.AttachToSource, --_nextDynamicActorRef);
+                    AliveSpawnCount++;
+                    continue;
+                }
             }
 
             bool isCollisionOnly = binding.EffectClassName.Contains("Collision", StringComparison.OrdinalIgnoreCase) ||
@@ -1895,6 +1914,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 NativeClipSource = source
             };
             RegisterSetpieceState(state, label, classLeaf, actorClassName);
+            if (_aliveBindingsBySource is not null)
+                AttachAliveSpawnsRecursive(state, _aliveBindingsBySource, depth: 0);
             return state;
         }
         return null;

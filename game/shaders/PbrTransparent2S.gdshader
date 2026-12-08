@@ -30,7 +30,18 @@ uniform float base_metallic = 0.12;
 uniform float base_specular = 0.45;
 uniform float opacity_scale = 0.85;
 uniform float glass_fresnel = 0.0;
+uniform float glass_grime_power = 1.0;
 uniform vec3 glass_tint = vec3(0.76, 0.86, 0.88);
+
+vec3 compress_neon_hdr(vec3 raw_em) {
+    float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
+    if (peak <= 1.0) return raw_em;
+    vec3 chroma = raw_em / peak;
+    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.10, 0.0, 0.45);
+    vec3 vivid_chroma = pow(clamp(chroma, vec3(0.0), vec3(1.0)), vec3(sat_exp));
+    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 1.10) * 2.15;
+    return vivid_chroma * compressed_peak;
+}
 
 float pick_ch(vec4 c, int ch) {
     if (ch < 0) return dot(c.rgb, vec3(0.299, 0.587, 0.114));
@@ -43,6 +54,7 @@ float pick_ch(vec4 c, int ch) {
 void fragment() {
     vec4 alb = has_albedo ? texture(albedo_tex, UV) : vec4(1.0);
     float op = has_opacity ? pick_ch(texture(opacity_tex, UV), opacity_ch) : alb.a;
+    float shaped_op = glass_grime_power > 1.001 ? pow(clamp(op, 0.0, 1.0), glass_grime_power) : op;
 
     ALBEDO = alb.rgb * diffuse_color.rgb;
 
@@ -59,18 +71,23 @@ void fragment() {
     float fres = 0.0;
     if (glass_fresnel > 0.001) {
         float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
-        fres = 0.06 + 0.94 * pow(1.0 - ndv, 2.0);
-        ALBEDO = mix(ALBEDO, glass_tint, clamp(fres * 0.45, 0.0, 0.45));
-        BACKLIGHT = mix(ALBEDO, glass_tint, 0.35) * clamp(0.45 + op * 0.75, 0.45, 1.0);
+        fres = 0.05 + 0.95 * pow(1.0 - ndv, 2.2);
+        ALBEDO = mix(ALBEDO, glass_tint, clamp(fres * 0.48, 0.0, 0.48));
+        BACKLIGHT = mix(ALBEDO, glass_tint, 0.38) * clamp(0.28 + shaped_op * 0.72, 0.28, 0.90);
     }
-    SPECULAR = clamp(base_specular * spec_m + fres * glass_fresnel * 0.65, 0.0, 0.95);
+    SPECULAR = clamp(base_specular * spec_m + fres * glass_fresnel * 0.70, 0.0, 0.95);
 
+    float em_alpha_boost = 0.0;
     if (has_emissive && emissive_energy > 0.001) {
         float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;
-        EMISSION = texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m;
+        vec3 raw_em = texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m;
+        vec3 comp_em = compress_neon_hdr(raw_em);
+        EMISSION = comp_em;
+        float em_peak = max(comp_em.r, max(comp_em.g, comp_em.b));
+        em_alpha_boost = clamp(em_peak * 0.75, 0.0, 0.96);
     }
 
-    float base_alpha = op * opacity_scale;
-    float fres_alpha = glass_fresnel > 0.001 ? fres * glass_fresnel * 0.55 : 0.0;
-    ALPHA = clamp(max(base_alpha, fres_alpha) + base_alpha * fres * 0.30, 0.0, 0.96);
+    float base_alpha = shaped_op * opacity_scale;
+    float fres_alpha = glass_fresnel > 0.001 ? fres * glass_fresnel * 0.52 : 0.0;
+    ALPHA = clamp(max(max(base_alpha, fres_alpha) + base_alpha * fres * 0.25, em_alpha_boost), 0.0, 0.96);
 }

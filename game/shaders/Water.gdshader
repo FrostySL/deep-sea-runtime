@@ -34,8 +34,9 @@ void fragment() {
     vec2 pan = length(uv_pan_speed) > 0.0005 ? uv_pan_speed : vec2(wave_speed, wave_speed * 0.62);
 
     if (is_textured_foam) {
-        vec2 uv_a = UV + TIME * pan;
-        vec2 uv_b = UV * 1.37 + TIME * (pan * 0.72) + vec2(0.31, 0.19);
+        vec2 uv_a = UV * 1.15 + TIME * pan;
+        vec2 uv_rot = vec2(UV.x * 0.82 - UV.y * 0.57, UV.x * 0.57 + UV.y * 0.82);
+        vec2 uv_b = uv_rot * 1.62 + TIME * (pan * 0.76) + vec2(0.31, 0.19);
         vec3 alb_a = has_albedo ? texture(albedo_tex, uv_a).rgb : vec3(1.0);
         vec3 alb_b = has_albedo ? texture(albedo_tex, uv_b).rgb : vec3(1.0);
         float op_a = has_opacity
@@ -44,24 +45,25 @@ void fragment() {
         float op_b = has_opacity
             ? sample_channel(texture(opacity_tex, uv_b), opacity_ch)
             : (has_albedo ? max(alb_b.r, max(alb_b.g, alb_b.b)) : 0.75);
+        float alb_luma = max(alb_a.r, max(alb_a.g, alb_a.b)) * 0.60 + max(alb_b.r, max(alb_b.g, alb_b.b)) * 0.40;
 
-        float combined_op = clamp(op_a * 0.78 + op_b * 0.56, 0.0, 1.0);
-        float soft_op = smoothstep(0.04, 0.78, combined_op);
-        vec3 tint = max(water_color.rgb, vec3(0.18, 0.32, 0.30));
-        vec3 foam = mix(alb_a, alb_b, 0.42) * tint;
+        float combined_op = clamp((op_a * 0.58 + op_b * 0.48) * mix(0.65, 1.15, alb_luma), 0.0, 1.0);
+        float soft_op = smoothstep(0.10, 0.88, combined_op);
+        vec3 tint = max(water_color.rgb, vec3(0.16, 0.30, 0.28));
+        vec3 foam = mix(alb_a, alb_b, 0.48) * tint;
 
         ALBEDO = foam;
-        EMISSION = foam * vec3(0.46, 0.62, 0.58) * (0.34 + soft_op * 0.48);
+        EMISSION = foam * vec3(0.42, 0.58, 0.54) * (0.28 + soft_op * 0.42);
         if (has_normal) {
             vec3 n_f = texture(normal_tex, uv_a).rgb;
             n_f.g = 1.0 - n_f.g;
             NORMAL_MAP = n_f;
-            NORMAL_MAP_DEPTH = normal_strength * 0.55;
+            NORMAL_MAP_DEPTH = normal_strength * 0.45;
         }
-        ROUGHNESS = 0.45;
+        ROUGHNESS = 0.52;
         METALLIC = 0.0;
-        SPECULAR = 0.35;
-        ALPHA = clamp(soft_op * max(water_color.a, 0.72), 0.0, 0.92);
+        SPECULAR = 0.25;
+        ALPHA = clamp(soft_op * max(water_color.a, 0.68), 0.0, 0.88);
     } else if (is_underwater_underside) {
         // Use three rotated, incommensurate wave octaves to prevent periodic tiling grids
         // when viewed from immediately beneath the ocean surface.

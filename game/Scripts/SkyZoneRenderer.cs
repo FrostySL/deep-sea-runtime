@@ -60,9 +60,13 @@ public sealed partial class SkyZoneRenderer : Node3D
         uniform bool has_tex = false;
         uniform vec4 tint_color : source_color = vec4(1.0);
         uniform vec3 night_floor = vec3(0.0);
+        uniform float dark_contrast = 1.0;
 
         void fragment() {
             vec3 tex = has_tex ? texture(albedo_tex, UV).rgb : vec3(1.0);
+            if (dark_contrast > 1.001) {
+                tex = pow(max(tex, vec3(0.0)), vec3(dark_contrast));
+            }
             ALBEDO = max(tex * tint_color.rgb, night_floor);
         }
         """;
@@ -300,14 +304,14 @@ public sealed partial class SkyZoneRenderer : Node3D
             var shader = new Shader { Code = SkyCloudPatchShaderCode };
             var cloudMat = new ShaderMaterial { Shader = shader };
             cloudMat.SetShaderParameter("albedo_tex", tex);
-            // Softly tint clouds toward the sky zone's ambient/moon tone and feather UV borders to zero.
+            // Softly tint clouds toward a cool nocturnal silver-slate tone and feather UV borders to zero.
             var tint = new Color(
-                Math.Clamp(rm.DiffuseColor.Rf * 0.72f + skyZone.FogColor.Rf * 0.45f, 0.20f, 1.0f),
-                Math.Clamp(rm.DiffuseColor.Gf * 0.76f + skyZone.FogColor.Gf * 0.45f, 0.24f, 1.0f),
-                Math.Clamp(rm.DiffuseColor.Bf * 0.88f + skyZone.FogColor.Bf * 0.45f, 0.30f, 1.0f),
+                Math.Clamp(rm.DiffuseColor.Rf * 0.72f + skyZone.FogColor.Rf * 0.20f, 0.16f, 0.90f),
+                Math.Clamp(rm.DiffuseColor.Gf * 0.75f + skyZone.FogColor.Gf * 0.20f, 0.18f, 0.92f),
+                Math.Clamp(rm.DiffuseColor.Bf * 0.80f + skyZone.FogColor.Bf * 0.22f, 0.22f, 0.96f),
                 1f);
             cloudMat.SetShaderParameter("tint_color", tint);
-            cloudMat.SetShaderParameter("alpha_scale", 0.52f);
+            cloudMat.SetShaderParameter("alpha_scale", 0.44f);
             cloudMat.SetShaderParameter("pan_speed_u", 0.014f);
             return cloudMat;
         }
@@ -323,15 +327,16 @@ public sealed partial class SkyZoneRenderer : Node3D
 
             var tint = nightExteriorSky
                 ? new Color(
-                    Math.Clamp(rm.DiffuseColor.Rf * (0.85f + rm.EmissiveColor.Rf * 0.35f), 0.5f, 1.35f),
-                    Math.Clamp(rm.DiffuseColor.Gf * (0.85f + rm.EmissiveColor.Gf * 0.35f), 0.5f, 1.35f),
-                    Math.Clamp(rm.DiffuseColor.Bf * (0.90f + rm.EmissiveColor.Bf * 0.40f), 0.5f, 1.45f),
+                    Math.Clamp(rm.DiffuseColor.Rf * (0.86f + rm.EmissiveColor.Rf * 0.14f), 0.5f, 1.08f),
+                    Math.Clamp(rm.DiffuseColor.Gf * (0.88f + rm.EmissiveColor.Gf * 0.14f), 0.5f, 1.10f),
+                    Math.Clamp(rm.DiffuseColor.Bf * (0.90f + rm.EmissiveColor.Bf * 0.16f), 0.5f, 1.14f),
                     1f)
                 : new Color(rm.DiffuseColor.Rf, rm.DiffuseColor.Gf, rm.DiffuseColor.Bf, 1f);
             domeMat.SetShaderParameter("tint_color", tint);
             domeMat.SetShaderParameter("night_floor", nightExteriorSky
-                ? new Vector3(0.012f, 0.019f, 0.036f)
+                ? new Vector3(0.0012f, 0.0018f, 0.0032f)
                 : Vector3.Zero);
+            domeMat.SetShaderParameter("dark_contrast", nightExteriorSky ? 1.28f : 1.0f);
             return domeMat;
         }
 

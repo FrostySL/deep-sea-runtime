@@ -920,8 +920,7 @@ public static class BsmLevelLoader
                 }
                 if (light is not null)
                 {
-                    if (light.Kind == LevelLightKind.Directional)
-                        light = light with { ZoneNumber = BspModelReader.FindZoneNumberAt(bspModel, light.Position) };
+                    light = light with { ZoneNumber = BspModelReader.FindZoneNumberAt(bspModel, light.Position) };
 
                     if (light.RangeMeters > 0.01f || light.Kind == LevelLightKind.Directional)
                         lights.Add(light);

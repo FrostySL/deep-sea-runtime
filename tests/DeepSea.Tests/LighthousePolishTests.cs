@@ -23,6 +23,7 @@ internal static class LighthousePolishTests
         CheckBlockBDxtMipDownsamplingContracts(check);
         CheckBlockCDirectionalLightEmissiveAndBspZoneContracts(check);
         CheckBlockDHighIntensityNeonEmissiveContracts(check);
+        CheckReviewRound2AtmosphereAmbientAndDedicatedEmissionContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -38,6 +39,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsBlockBFunctionAudioProjectorAndPortholes(originalRoot, check);
         CheckThreeMapsBlockCOceanUnderwaterFireAndMoonlight(originalRoot, check);
         CheckThreeMapsBlockDRaptureRevealFogAndNeon(originalRoot, check);
+        CheckThreeMapsReviewRound2ZonesVistaLightsNeonsAndAliveSpawns(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -1561,6 +1563,114 @@ internal static class LighthousePolishTests
                 check($"polish_r2_blockD_{key}_no_spurious_deep_sea_vista_fog",
                     deepSeaVistaZones == 0,
                     $"vistaZones={deepSeaVistaZones}");
+            }
+        }
+    }
+
+    private static void CheckReviewRound2AtmosphereAmbientAndDedicatedEmissionContracts(Action<string, bool, string?> check)
+    {
+        var indoorDefaultReverb = new ZoneAtmosphereProfile(
+            1, "ZoneInfo_IndoorDefault", 2, Vector3.Zero,
+            new UnrealColor(40, 44, 48, 255), new UnrealColor(20, 30, 30, 255),
+            0f, 80f, 0f, false, "room_medium")
+        {
+            AmbientHighMultiplier = 40f
+        };
+        var indoorDarkReverb = indoorDefaultReverb with { ExportRef = 2, Name = "ZoneInfo_IndoorDark", AmbientHighMultiplier = 1f };
+        var outdoorOpenZone = indoorDefaultReverb with { ExportRef = 3, Name = "ZoneInfo_Exterior", ReverbName = null, AmbientHighMultiplier = 40f };
+
+        float indoorDefaultScale = AtmosphereDirector.ComputeAmbientEnergyScale(indoorDefaultReverb);
+        float indoorDarkScale = AtmosphereDirector.ComputeAmbientEnergyScale(indoorDarkReverb);
+        float outdoorScale = AtmosphereDirector.ComputeAmbientEnergyScale(outdoorOpenZone);
+
+        check("polish_r2_review_indoor_reverb_ambient_scale_neutral",
+            MathF.Abs(indoorDefaultScale - 1.0f) < 0.01f &&
+            MathF.Abs(indoorDarkScale - 0.35f) < 0.01f &&
+            outdoorScale >= 1.45f && outdoorScale <= 1.55f,
+            $"indoorDefault={indoorDefaultScale:F2}, indoorDark={indoorDarkScale:F2}, outdoor={outdoorScale:F2}");
+
+        var unmaskedHigh = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(255, 255, 255, 255), 20.0f, hasEmissiveMask: false, isMaskedColorEmission: false);
+        var dedicatedHigh = Ue2PbrMaterialRules.ComputeEmissiveParameters(
+            new UnrealColor(255, 255, 255, 255), 20.0f, hasEmissiveMask: true, isMaskedColorEmission: false);
+        check("polish_r2_review_dedicated_emission_map_bloom_headroom",
+            dedicatedHigh.Energy > unmaskedHigh.Energy * 1.8f && dedicatedHigh.Energy >= 9.0f,
+            $"unmasked={unmaskedHigh.Energy:F2}, dedicated={dedicatedHigh.Energy:F2}");
+    }
+
+    private static void CheckThreeMapsReviewRound2ZonesVistaLightsNeonsAndAliveSpawns(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+            string key = mapName.Replace(".bsm", "", StringComparison.OrdinalIgnoreCase).Replace('-', '_').ToLowerInvariant();
+            var zoneByNum = level.Zones
+                .Where(z => z.ZoneNumber >= 0)
+                .GroupBy(z => z.ZoneNumber)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            int nonDirLightsWithZone = level.Lights.Count(l => l.Kind != LevelLightKind.Directional && l.ZoneNumber > 0);
+            check($"polish_r2_review_{key}_non_directional_lights_bsp_zone_populated",
+                nonDirLightsWithZone > 0,
+                $"nonDirWithZone={nonDirLightsWithZone}/{level.Lights.Count(l => l.Kind != LevelLightKind.Directional)}");
+
+            static bool IsLongVistaZone(ZoneAtmosphereProfile z) =>
+                z.DistanceFogEnabled && z.FogEndMeters >= 200f && string.IsNullOrWhiteSpace(z.ReverbName);
+
+            int longVistaLights = level.Lights.Count(l =>
+                l.Kind != LevelLightKind.Directional &&
+                l.ZoneNumber >= 0 &&
+                zoneByNum.TryGetValue(l.ZoneNumber, out var z) &&
+                IsLongVistaZone(z));
+
+            if (mapName == "0-Lighthouse.bsm")
+            {
+                bool hasDedicatedNeonSign = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("Neon_sign_Diffuse_shader", StringComparison.OrdinalIgnoreCase) &&
+                    m.EmissionTextureRef > 0 && m.EmissionTextureRef != m.AlbedoTextureRef);
+                bool hasDedicatedWindowGrid = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("Int_ToyCity.B_Diffuse_shader", StringComparison.OrdinalIgnoreCase) &&
+                    m.EmissionTextureRef > 0 && m.EmissionTextureRef != m.AlbedoTextureRef);
+                bool hasTransparentNeon = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("NeonA_New", StringComparison.OrdinalIgnoreCase) &&
+                    m.BlendMode == MaterialBlendMode.Transparent &&
+                    m.EmissionTextureRef > 0);
+
+                var jetFanEmitterBindings = level.AliveVisualSpawnBindings
+                    .Concat(level.SpawnedVisualSpawnBindings)
+                    .Where(b => b.SourceClassName.Contains("Int_JetFan", StringComparison.OrdinalIgnoreCase) &&
+                                b.SkeletalMeshRef == 0 && b.StaticMeshRef == 0)
+                    .ToList();
+                int resolvedJetFanTemplates = jetFanEmitterBindings.Count(b =>
+                {
+                    string leaf = b.EffectClassName[(b.EffectClassName.LastIndexOf('.') + 1)..];
+                    return (level.EffectEmitters.TryGetValue(b.EffectClassName, out var tpl) ||
+                            level.EffectEmitters.TryGetValue(leaf, out tpl)) &&
+                           tpl.SubEmitters.Count > 0;
+                });
+
+                check("polish_r2_review_0_lighthouse_vista_lights_dedicated_neons_and_jetfan_spawns",
+                    longVistaLights >= 25 && hasDedicatedNeonSign && hasDedicatedWindowGrid && hasTransparentNeon && resolvedJetFanTemplates >= 4,
+                    $"vistaLights={longVistaLights}, neonSign={hasDedicatedNeonSign}, winGrid={hasDedicatedWindowGrid}, transNeon={hasTransparentNeon}, jetFanTemplates={resolvedJetFanTemplates}/{jetFanEmitterBindings.Count}");
+            }
+            else
+            {
+                var indoorDefaultZones = level.Zones
+                    .Where(z => !string.IsNullOrWhiteSpace(z.ReverbName) && z.AmbientHighMultiplier >= 30f)
+                    .ToList();
+                bool indoorAmbientNeutral = indoorDefaultZones.All(z =>
+                    MathF.Abs(AtmosphereDirector.ComputeAmbientEnergyScale(z) - 1.0f) < 0.01f);
+
+                check($"polish_r2_review_{key}_indoor_ambient_neutral_and_no_vista_fade_bypass",
+                    longVistaLights == 0 && indoorAmbientNeutral,
+                    $"vistaLights={longVistaLights}, indoorDefaultZones={indoorDefaultZones.Count}, neutral={indoorAmbientNeutral}");
             }
         }
     }

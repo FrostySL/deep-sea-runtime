@@ -85,14 +85,15 @@ void fragment() {
     edge_mask *= smoothstep(1.0, radial_soft_mask ? 0.45 : 0.72, rad_dist);
     float eff_op = (has_albedo_tex && has_opacity_tex) ? sqrt(max(op, 0.0)) : op;
     // UE2 DX9 unlit additive sprites blend in gamma space; recover Forward+ sRGB-to-linear
-    // brightness using a hue-preserving scalar magnitude lift (never per-channel pow, which
-    // desaturates orange fire into washed-out pale cream) and clean HDR gain for warm bloom.
+    // warmth with moderate saturation-preserving lift so dense stacked fire tongues build vivid
+    // orange-gold cores instead of overexposing to ACES-desaturated pale cream.
     vec3 alb_clean = has_albedo_tex ? max(alb.rgb - vec3(0.002), vec3(0.0)) : vec3(1.0);
     vec3 base_col = alb_clean * material_tint.rgb * max(COLOR.rgb, vec3(0.0));
     float peak = max(base_col.r, max(base_col.g, base_col.b));
     if (albedo_gamma_lift < 0.99 && peak > 0.001) {
-        float mag_lift = min(pow(peak, albedo_gamma_lift - 1.0), 2.6);
-        ALBEDO = base_col * (mag_lift * 1.45);
+        vec3 chroma = pow(clamp(base_col / peak, vec3(0.0), vec3(1.0)), vec3(1.22));
+        float mag_lift = min(pow(peak, albedo_gamma_lift - 1.0), 1.65);
+        ALBEDO = chroma * (peak * mag_lift * 0.92);
     } else {
         ALBEDO = base_col;
     }

@@ -90,11 +90,18 @@ public sealed class AtmosphereDirector
     {
         ArgumentNullException.ThrowIfNull(zone);
         float multH = zone.AmbientHighMultiplier;
+        bool hasReverb = !string.IsNullOrWhiteSpace(zone.ReverbName);
         if (!float.IsFinite(multH) || multH <= 1f)
         {
-            bool interiorDarkZone = !string.IsNullOrWhiteSpace(zone.ReverbName) && !zone.DistanceFogEnabled;
+            bool interiorDarkZone = hasReverb && !zone.DistanceFogEnabled;
             return interiorDarkZone ? 0.35f : 0.65f;
         }
+
+        // Standard indoor Rapture rooms author UE2's default AmbientLightHighMultiplier (40.0)
+        // alongside an interior reverb zone; keep them at neutral 1.0 so indoor shadows never wash out,
+        // while open exterior zones retain the sky/bounce boost.
+        if (hasReverb)
+            return Math.Clamp(0.65f + 0.066f * MathF.Log2(multH), 0.65f, 1.0f);
 
         return Math.Clamp(0.65f + 0.16f * MathF.Log2(multH), 0.65f, 1.55f);
     }

@@ -556,10 +556,10 @@ public static class GodotLevelBuilder
 
             sharedCoastalFogMat ??= new FogMaterial
             {
-                Albedo = new Color(0.24f, 0.34f, 0.42f),
-                Emission = new Color(0.028f, 0.045f, 0.065f),
-                Density = 0.014f,
-                EdgeFade = 0.72f
+                Albedo = new Color(0.46f, 0.54f, 0.66f),
+                Emission = new Color(0.068f, 0.084f, 0.105f),
+                Density = 0.068f,
+                EdgeFade = 0.64f
             };
 
             float waterTopY = vol.Position.Y + vol.HalfExtents.Y;
@@ -567,8 +567,8 @@ public static class GodotLevelBuilder
             {
                 Name = $"CoastalFog_{vol.Name}",
                 Shape = RenderingServer.FogVolumeShape.Box,
-                Size = new Vector3(vol.HalfExtents.X * 2f, 4.5f, vol.HalfExtents.Z * 2f),
-                Position = new Vector3(vol.Position.X, waterTopY + 1.6f, vol.Position.Z),
+                Size = new Vector3(vol.HalfExtents.X * 2f, 7.5f, vol.HalfExtents.Z * 2f),
+                Position = new Vector3(vol.Position.X, waterTopY + 2.6f, vol.Position.Z),
                 Material = sharedCoastalFogMat
             };
             coastalFogRoot.AddChild(fogVol);
@@ -629,6 +629,27 @@ public static class GodotLevelBuilder
         var heroBeaconLights = new List<Light3D>();
         var rotatingLights = new List<RotatingLightNode>();
 
+        var zonesByNumber = new Dictionary<int, ZoneAtmosphereProfile>(level.Zones.Count);
+        foreach (var z in level.Zones)
+            if (z.ZoneNumber >= 0) zonesByNumber.TryAdd(z.ZoneNumber, z);
+
+        static bool IsLongVistaZone(ZoneAtmosphereProfile? z) =>
+            z is not null && z.DistanceFogEnabled && z.FogEndMeters >= 200f && string.IsNullOrWhiteSpace(z.ReverbName);
+
+        bool IsLongVistaLight(LevelLight light)
+        {
+            if (light.ZoneNumber > 0 && zonesByNumber.TryGetValue(light.ZoneNumber, out var direct))
+                return IsLongVistaZone(direct);
+            ZoneAtmosphereProfile? nearest = null;
+            float bestDistSq = float.PositiveInfinity;
+            foreach (var z in level.Zones)
+            {
+                float d2 = System.Numerics.Vector3.DistanceSquared(z.Position, light.Position);
+                if (d2 < bestDistSq) { bestDistSq = d2; nearest = z; }
+            }
+            return IsLongVistaZone(nearest);
+        }
+
         foreach (var l in orderedLights)
         {
             if (placedLights >= MaxLights) break;
@@ -639,15 +660,17 @@ public static class GodotLevelBuilder
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             bool isSpot = !isDirectional && (l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0);
             bool isExtendedLight = l.IsHeroBeacon || l.RangeMeters >= 22f;
+            bool isLongVistaLight = !isDirectional && IsLongVistaLight(l);
+            bool bypassDistanceFade = l.IsHeroBeacon || isLongVistaLight;
             float distanceFadeBegin = isExtendedLight
                 ? MathF.Max(68f, l.RangeMeters * 1.6f)
-                : (l.RangeMeters >= 9.0f ? 82f : 44f);
+                : 26f;
             float distanceFadeLength = isExtendedLight
                 ? MathF.Max(18f, distanceFadeBegin * 0.25f)
-                : 18f;
+                : 10f;
             float range = l.IsHeroBeacon
                 ? Math.Clamp(l.RangeMeters, 1.5f, 500f)
-                : Math.Clamp(l.RangeMeters * (isExtendedLight ? 1.25f : 1.18f), 1.5f, isExtendedLight ? 48f : 34f);
+                : Math.Clamp(l.RangeMeters * (isExtendedLight ? 1.25f : (isLongVistaLight ? 1.32f : 1.18f)), 1.5f, isExtendedLight ? 48f : 34f);
             bool initialEnabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
             float energy = initialEnabled
                 ? (isDirectional ? DirectionalEnergy(l.Brightness) : OmniEnergy(l.Brightness))
@@ -695,7 +718,7 @@ public static class GodotLevelBuilder
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
                     Visible = initialEnabled,
-                    DistanceFadeEnabled = !l.IsHeroBeacon,
+                    DistanceFadeEnabled = !bypassDistanceFade,
                     DistanceFadeBegin = distanceFadeBegin,
                     DistanceFadeShadow = 18f,
                     DistanceFadeLength = distanceFadeLength,
@@ -724,7 +747,7 @@ public static class GodotLevelBuilder
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
                     Visible = initialEnabled,
-                    DistanceFadeEnabled = !l.IsHeroBeacon,
+                    DistanceFadeEnabled = !bypassDistanceFade,
                     DistanceFadeBegin = distanceFadeBegin,
                     DistanceFadeShadow = 18f,
                     DistanceFadeLength = distanceFadeLength,
@@ -1090,6 +1113,7 @@ public static class GodotLevelBuilder
             environment.VolumetricFogAlbedo = uwFog;
             environment.VolumetricFogEmission = new Color(uwFog.R * 0.42f, uwFog.G * 0.50f, uwFog.B * 0.45f);
             environment.VolumetricFogEmissionEnergy = 0.26f;
+            environment.VolumetricFogSkyAffect = 0.0f;
             environment.FogEnabled = true;
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
             environment.FogLightColor = uwFog;
@@ -1104,31 +1128,35 @@ public static class GodotLevelBuilder
         else if (isDeepSeaVista)
         {
             var vistaFog = new Color(
-                Math.Clamp(fogColor.Rf * 1.05f, 0.08f, 0.28f),
-                Math.Clamp(fogColor.Gf * 1.08f, 0.22f, 0.46f),
-                Math.Clamp(fogColor.Bf * 1.05f, 0.20f, 0.44f));
+                Math.Clamp(fogColor.Rf * 0.90f, 0.09f, 0.20f),
+                Math.Clamp(fogColor.Gf * 0.94f, 0.24f, 0.38f),
+                Math.Clamp(fogColor.Bf * 0.96f, 0.22f, 0.36f));
             if ((ambientColor.R + ambientColor.G + ambientColor.B) < 24)
             {
                 // Deep-sea city vistas author zero interior ambient and rely on soft submerged
                 // teal ocean scattering so foreground skyscrapers and skybridges read instead of crushing black.
-                environment.AmbientLightColor = new Color(0.20f, 0.39f, 0.35f);
-                environment.AmbientLightEnergy = 0.56f;
+                environment.AmbientLightColor = new Color(0.20f, 0.39f, 0.37f);
+                environment.AmbientLightEnergy = 0.62f;
             }
-            environment.BackgroundColor = new Color(vistaFog.R * 0.40f, vistaFog.G * 0.46f, vistaFog.B * 0.44f);
+            // Match open ocean background seamlessly to depth fog AND apply volumetric fog equally to
+            // sky/background (VolumetricFogSkyAffect = 1.0) so distant cavern walls vs open backdrop
+            // never show a hard vertical extinction seam.
+            environment.BackgroundColor = vistaFog;
             environment.VolumetricFogAlbedo = vistaFog;
-            environment.VolumetricFogEmission = new Color(0.018f, 0.056f, 0.050f);
-            environment.VolumetricFogEmissionEnergy = 0.14f;
-            environment.VolumetricFogDensity = 0.0105f;
-            environment.VolumetricFogLength = 190f;
+            environment.VolumetricFogEmission = new Color(vistaFog.R * 0.12f, vistaFog.G * 0.14f, vistaFog.B * 0.14f);
+            environment.VolumetricFogEmissionEnergy = 0.12f;
+            environment.VolumetricFogDensity = 0.0022f;
+            environment.VolumetricFogLength = 220f;
+            environment.VolumetricFogSkyAffect = 1.0f;
             environment.FogEnabled = true;
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
             environment.FogLightColor = vistaFog;
             environment.FogLightEnergy = 1.0f;
-            environment.FogDensity = Math.Clamp(0.54f + contrib * 0.62f, 0.68f, 0.84f);
-            environment.FogDepthBegin = MathF.Max(6.0f, safeStart);
-            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.13f, 120f, 260f);
-            environment.FogDepthCurve = 0.80f;
-            environment.FogSkyAffect = 0.42f;
+            environment.FogDensity = Math.Clamp(0.58f + contrib * 0.68f, 0.72f, 0.84f);
+            environment.FogDepthBegin = MathF.Max(18.0f, safeStart);
+            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.145f, 175f, 290f);
+            environment.FogDepthCurve = 0.84f;
+            environment.FogSkyAffect = 1.0f;
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.DeepSeaVista);
         }
         else if (distanceFogEnabled && contrib >= 0.15f)
@@ -1139,10 +1167,11 @@ public static class GodotLevelBuilder
             {
                 // Outdoor moonlit night ocean zones (zero authored interior ambient) rely on soft
                 // cool nocturnal skylight bounce + night sky IBL so stone facades and ocean waves read cleanly.
-                environment.AmbientLightColor = new Color(0.28f, 0.36f, 0.52f);
-                environment.AmbientLightEnergy = 0.44f;
+                environment.AmbientLightColor = new Color(0.30f, 0.39f, 0.54f);
+                environment.AmbientLightEnergy = 0.68f;
             }
             ApplyReflectionSkyTuning(environment, isOutdoorNightOcean ? ReflectionSkyMode.OutdoorNightOcean : ReflectionSkyMode.Default);
+            environment.VolumetricFogSkyAffect = 0.0f;
             environment.BackgroundColor = new Color(0.008f, 0.020f, 0.026f);
             environment.FogEnabled = true;
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
@@ -1157,6 +1186,7 @@ public static class GodotLevelBuilder
         else
         {
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.Default);
+            environment.VolumetricFogSkyAffect = 0.0f;
             environment.BackgroundColor = new Color(0.008f, 0.020f, 0.026f);
             environment.FogEnabled = false;
         }

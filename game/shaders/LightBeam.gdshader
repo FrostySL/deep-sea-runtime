@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode unshaded, cull_disabled, blend_add, depth_draw_never;
+render_mode unshaded, cull_disabled, blend_add, depth_draw_never, fog_disabled;
 
 uniform sampler2D beam_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
@@ -36,18 +36,22 @@ vec2 animate_uv(vec2 base_uv) {
 void fragment() {
     vec2 anim_uv = animate_uv(UV);
     float tex_mask = has_beam_tex ? texture(beam_tex, anim_uv).r : 1.0;
-    float edge_fade = pow(clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 1.4);
+    float edge_exp = beam_energy > 0.62 ? 1.20 : 1.45;
+    float edge_fade = pow(clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), edge_exp);
 
     // Subtle dust shimmer
     float dust = 0.88 + 0.12 * sin(anim_uv.y * 16.0 - TIME * 0.65 + anim_uv.x * 6.0);
 
-    // Soft depth intersection so beams never show harsh polygon cuts
+    // Soft depth intersection so beams never show harsh polygon cuts (guard Reverse-Z far sky)
+    float depth_fade = 1.0;
     float scene_depth_raw = texture(depth_tex, SCREEN_UV).r;
-    vec4 scene_ndc = vec4(SCREEN_UV * 2.0 - 1.0, scene_depth_raw, 1.0);
-    vec4 scene_view = INV_PROJECTION_MATRIX * scene_ndc;
-    float scene_z = -scene_view.z / scene_view.w;
-    float frag_z = -VERTEX.z;
-    float depth_fade = clamp((scene_z - frag_z) / soft_depth, 0.0, 1.0);
+    if (scene_depth_raw > 0.00001) {
+        vec4 scene_ndc = vec4(SCREEN_UV * 2.0 - 1.0, scene_depth_raw, 1.0);
+        vec4 scene_view = INV_PROJECTION_MATRIX * scene_ndc;
+        float scene_z = -scene_view.z / scene_view.w;
+        float frag_z = -VERTEX.z;
+        depth_fade = clamp((scene_z - frag_z) / soft_depth, 0.0, 1.0);
+    }
 
     vec3 cycle_tint = color_cycle_freq > 0.0001
         ? mix(color_cycle_a.rgb, color_cycle_b.rgb, 0.5 + 0.5 * sin(TIME * color_cycle_freq * 6.2831853))

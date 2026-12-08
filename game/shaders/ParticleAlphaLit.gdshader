@@ -101,10 +101,11 @@ void fragment() {
     vec3 base_color = alb.rgb * material_tint.rgb * COLOR.rgb;
     ALBEDO = base_color;
     if (has_normal_tex) {
-        ROUGHNESS = 0.36;
-        SPECULAR = 0.55;
-        NORMAL_MAP = texture(normal_tex, UV).rgb;
-        NORMAL_MAP_DEPTH = 0.75;
+        ROUGHNESS = 0.48;
+        SPECULAR = 0.28;
+        vec3 n = texture(normal_tex, UV).rgb;
+        NORMAL_MAP = vec3(n.r, 1.0 - n.g, n.b);
+        NORMAL_MAP_DEPTH = 0.45;
         EMISSION = base_color * 0.04;
     } else {
         ROUGHNESS = 0.88;
@@ -112,4 +113,12 @@ void fragment() {
         EMISSION = base_color * 0.015;
     }
     ALPHA = clamp(op * edge_mask * depth_fade * material_tint.a * COLOR.a * 0.84, 0.0, 0.92);
+}
+
+void light() {
+    // Volumetric particle clouds (smoke, underwater bubbles, mist) scatter light from lights
+    // embedded inside or behind the cloud rather than clipping black when backlit.
+    float ndotl = dot(NORMAL, LIGHT);
+    float scatter = 0.44 + 0.56 * (0.5 + 0.5 * ndotl);
+    DIFFUSE_LIGHT += (1.0 / PI) * scatter * ATTENUATION * LIGHT_COLOR;
 }
