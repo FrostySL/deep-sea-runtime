@@ -17,14 +17,16 @@ public sealed class WorldEffectsRenderer
         public OmniLight3D? Light { get; }
         public float BaseEnergy { get; }
         public bool HasPackageEmitter { get; }
+        public float? DurationSeconds { get; }
         public float Age { get; set; }
 
         public EffectVisualNode(
             long id, VisualEffectKind kind, Node3D root, OmniLight3D? light, float baseEnergy,
-            bool hasPackageEmitter = false)
+            bool hasPackageEmitter = false, float? durationSeconds = null)
         {
             InstanceId = id; Kind = kind; Root = root; Light = light; BaseEnergy = baseEnergy;
             HasPackageEmitter = hasPackageEmitter;
+            DurationSeconds = durationSeconds;
         }
     }
 
@@ -158,7 +160,9 @@ public sealed class WorldEffectsRenderer
                 break;
         }
 
-        _active[effect.InstanceId] = new EffectVisualNode(effect.InstanceId, effect.Kind, root, light, baseEnergy);
+        _active[effect.InstanceId] = new EffectVisualNode(
+            effect.InstanceId, effect.Kind, root, light, baseEnergy,
+            hasPackageEmitter: false, durationSeconds: effect.DurationSeconds);
     }
 
     public void OnEffectStopped(ActiveVisualEffect effect)
@@ -177,9 +181,16 @@ public sealed class WorldEffectsRenderer
             _packagePlayer.Update(dt, cam);
         }
 
+        List<long>? expiredIds = null;
         foreach (var v in _active.Values)
         {
             v.Age += dt;
+            if (!v.HasPackageEmitter && v.DurationSeconds is float dur && dur > 0f && v.Age >= dur)
+            {
+                expiredIds ??= new List<long>();
+                expiredIds.Add(v.InstanceId);
+                continue;
+            }
             if (v.Light is null || !GodotObject.IsInstanceValid(v.Light)) continue;
 
             v.Light.LightEnergy = v.Kind switch
@@ -194,6 +205,11 @@ public sealed class WorldEffectsRenderer
                     v.BaseEnergy * (0.55f + 0.45f * MathF.Sin(v.Age * 4.2f)),
                 _ => v.BaseEnergy
             };
+        }
+        if (expiredIds is not null)
+        {
+            foreach (long id in expiredIds)
+                RemoveVisual(id);
         }
     }
 
@@ -249,7 +265,7 @@ public sealed class WorldEffectsRenderer
             return false;
 
         string?[] candidates = !string.IsNullOrWhiteSpace(effect.EffectClassName)
-            ? [effect.EffectClassName, effect.SpecName]
+            ? [effect.EffectClassName, effect.SpecName, effect.Tag]
             : [effect.SpecName, effect.Tag];
         foreach (string? candidate in candidates)
         {

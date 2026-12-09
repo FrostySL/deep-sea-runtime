@@ -47,13 +47,13 @@ void fragment() {
             : (has_albedo ? max(alb_b.r, max(alb_b.g, alb_b.b)) : 0.75);
         float alb_luma = max(alb_a.r, max(alb_a.g, alb_a.b)) * 0.60 + max(alb_b.r, max(alb_b.g, alb_b.b)) * 0.40;
 
-        float combined_op = clamp((op_a * 0.58 + op_b * 0.48) * mix(0.65, 1.15, alb_luma), 0.0, 1.0);
-        float soft_op = smoothstep(0.10, 0.88, combined_op);
-        vec3 tint = max(water_color.rgb, vec3(0.16, 0.30, 0.28));
+        float combined_op = clamp((op_a * 0.56 + op_b * 0.46) * mix(0.60, 1.12, alb_luma), 0.0, 1.0);
+        float soft_op = smoothstep(0.16, 0.92, combined_op);
+        vec3 tint = max(water_color.rgb, vec3(0.16, 0.32, 0.30));
         vec3 foam = mix(alb_a, alb_b, 0.48) * tint;
 
         ALBEDO = foam;
-        EMISSION = foam * vec3(0.42, 0.58, 0.54) * (0.28 + soft_op * 0.42);
+        EMISSION = foam * vec3(0.46, 0.64, 0.60) * (0.26 + soft_op * 0.44);
         if (has_normal) {
             vec3 n_f = texture(normal_tex, uv_a).rgb;
             n_f.g = 1.0 - n_f.g;
@@ -63,7 +63,7 @@ void fragment() {
         ROUGHNESS = 0.52;
         METALLIC = 0.0;
         SPECULAR = 0.25;
-        ALPHA = clamp(soft_op * max(water_color.a, 0.68), 0.0, 0.88);
+        ALPHA = clamp(soft_op * max(water_color.a * 0.85, 0.58), 0.0, 0.74);
     } else if (is_underwater_underside) {
         // Use three rotated, incommensurate wave octaves to prevent periodic tiling grids
         // when viewed from immediately beneath the ocean surface.
@@ -99,29 +99,36 @@ void fragment() {
         float ndotv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
         float snell = smoothstep(0.36, 0.85, ndotv);
 
-        vec2 refr_uv = clamp(SCREEN_UV + wave_d * 0.048, vec2(0.005), vec2(0.995));
-        float blur = 0.012;
-        vec3 s0 = texture(screen_tex, refr_uv).rgb;
-        vec3 s1 = texture(screen_tex, clamp(refr_uv + vec2( blur,  blur * 0.8), vec2(0.005), vec2(0.995))).rgb;
-        vec3 s2 = texture(screen_tex, clamp(refr_uv + vec2(-blur,  blur * 0.8), vec2(0.005), vec2(0.995))).rgb;
-        vec3 s3 = texture(screen_tex, clamp(refr_uv + vec2( blur, -blur * 0.8), vec2(0.005), vec2(0.995))).rgb;
-        vec3 s4 = texture(screen_tex, clamp(refr_uv + vec2(-blur, -blur * 0.8), vec2(0.005), vec2(0.995))).rgb;
-        vec3 refracted_sky = (s0 * 0.36 + (s1 + s2 + s3 + s4) * 0.16) * vec3(0.42, 0.68, 0.62);
+        vec2 refr_uv = clamp(SCREEN_UV + wave_d * 0.135, vec2(0.008), vec2(0.992));
+        vec2 refr_uv2 = clamp(SCREEN_UV - vec2(wave_d.y, -wave_d.x) * 0.085, vec2(0.008), vec2(0.992));
+        float blur = 0.026;
+        vec3 s0 = textureLod(screen_tex, refr_uv, 2.6).rgb;
+        vec3 s1 = textureLod(screen_tex, clamp(refr_uv + vec2( blur,  blur * 0.8), vec2(0.008), vec2(0.992)), 3.4).rgb;
+        vec3 s2 = textureLod(screen_tex, clamp(refr_uv + vec2(-blur,  blur * 0.8), vec2(0.008), vec2(0.992)), 3.4).rgb;
+        vec3 s3 = textureLod(screen_tex, clamp(refr_uv + vec2( blur, -blur * 0.8), vec2(0.008), vec2(0.992)), 3.4).rgb;
+        vec3 s4 = textureLod(screen_tex, clamp(refr_uv2, vec2(0.008), vec2(0.992)), 3.8).rgb;
+        vec3 refracted_sky = (s0 * 0.34 + (s1 + s2 + s3) * 0.16 + s4 * 0.18) * vec3(0.32, 0.56, 0.50);
 
-        vec3 tir_deep = vec3(0.014, 0.044, 0.036);
-        float crest = smoothstep(0.18, 0.72, length(wave_d));
-        vec3 surface_col = mix(tir_deep, refracted_sky + vec3(0.025, 0.072, 0.062), snell);
-        surface_col += vec3(0.028, 0.072, 0.062) * crest * (0.28 + snell * 0.55);
+        vec3 tir_deep = vec3(0.006, 0.018, 0.015);
+        float wave_mag = length(wave_d);
+        float crest = smoothstep(0.14, 0.68, wave_mag);
+        float caustic = pow(clamp(0.5 + 0.5 * (wave_d.x * 1.4 - wave_d.y * 1.1), 0.0, 1.0), 2.4);
+        vec3 ripple_glow = vec3(0.020, 0.060, 0.050) * crest + vec3(0.032, 0.085, 0.066) * caustic * snell;
+        vec3 surface_col = mix(tir_deep, refracted_sky + ripple_glow, snell * (0.45 + 0.55 * crest));
+        surface_col += vec3(0.016, 0.048, 0.040) * crest * (0.20 + snell * 0.50);
 
         float breach_fade = smoothstep(0.12, 0.75, length(VERTEX));
         ALBEDO = tir_deep;
         EMISSION = surface_col;
         NORMAL_MAP = n_blend;
-        NORMAL_MAP_DEPTH = normal_strength * 0.85;
-        ROUGHNESS = 0.18;
+        NORMAL_MAP_DEPTH = normal_strength * 1.05;
+        ROUGHNESS = 0.16;
         METALLIC = 0.04;
-        SPECULAR = 0.72;
-        ALPHA = mix(0.96, 0.88, snell) * breach_fade;
+        SPECULAR = 0.78;
+        // High opacity ensures above-water sky & moon are broken up by the refracted mip-blurred
+        // ocean wave swells while allowing bright overhead fire to shimmer through wave crests.
+        float wave_alpha = mix(0.97, 0.84, snell * (0.40 + 0.60 * crest));
+        ALPHA = wave_alpha * breach_fade;
     } else {
         vec2 uv1 = UV * uv_scale + vec2(TIME * wave_speed, TIME * wave_speed * 0.62);
         vec2 uv2 = UV * (uv_scale * 1.47) + vec2(-TIME * wave_speed * 0.78, TIME * wave_speed * 0.43);

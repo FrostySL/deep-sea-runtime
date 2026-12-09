@@ -326,6 +326,7 @@ public sealed class GodotMaterialFactory
             m.DiffuseColor.R >= 64;
         if (isUnderwaterUnderside)
         {
+            mat.RenderPriority = 2;
             mat.SetShaderParameter("is_underwater_underside", true);
             mat.SetShaderParameter("water_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, Math.Clamp(m.Opacity, 0.65f, 0.96f)));
             return mat;
@@ -344,6 +345,8 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("opacity_ch", m.OpacityChannel);
         }
         bool isTexturedFoam = alb is not null && op is not null;
+        if (isTexturedFoam)
+            mat.RenderPriority = 3;
         mat.SetShaderParameter("is_textured_foam", isTexturedFoam);
         mat.SetShaderParameter("water_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, Math.Clamp(m.Opacity, 0.55f, 0.92f)));
         return mat;
@@ -357,8 +360,8 @@ public sealed class GodotMaterialFactory
         if (tex is not null) mat.SetShaderParameter("beam_tex", tex);
         mat.SetShaderParameter("beam_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
         float beamEnergy = m.EmissiveBrightness <= 1.5f
-            ? Math.Clamp(m.EmissiveBrightness * 0.34f, 0.08f, 0.50f)
-            : Math.Clamp(0.50f + (m.EmissiveBrightness - 1.5f) * 0.06f, 0.50f, 0.72f);
+            ? Math.Clamp(m.EmissiveBrightness * 0.48f, 0.14f, 0.58f)
+            : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.92f);
         mat.SetShaderParameter("beam_energy", beamEnergy);
         ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true);
         return mat;
@@ -402,9 +405,17 @@ public sealed class GodotMaterialFactory
             return addMat;
         }
 
+        // Opaque-backed emissive neon signs authored with BlendMode.Transparent (e.g. NeonA_New)
+        // must write to the depth buffer so additive LightBeams behind the sign never bleed through.
+        bool isOpaqueBackedEmissiveSign = !isGlass &&
+                                          m.BlendMode == MaterialBlendMode.Transparent &&
+                                          m.EmissionTextureRef > 0 &&
+                                          m.EmissiveBrightness >= 2.0f;
+
         Shader shader = m.BlendMode switch
         {
             MaterialBlendMode.Cutout => _pbrCutout,
+            MaterialBlendMode.Transparent when isOpaqueBackedEmissiveSign => _pbrCutout,
             MaterialBlendMode.Transparent => m.TwoSided ? _pbrTransparent2S : _pbrTransparent,
             _ when isGlass => m.TwoSided ? _pbrTransparent2S : _pbrTransparent,
             _ when m.TwoSided => _pbrOpaque2S,
@@ -412,6 +423,8 @@ public sealed class GodotMaterialFactory
         };
 
         var mat = new ShaderMaterial { Shader = shader };
+        if (isOpaqueBackedEmissiveSign)
+            mat.SetShaderParameter("alpha_scissor", 0.06f);
         mat.SetShaderParameter("diffuse_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
 
         if (GetTexture(m.AlbedoTextureRef, level) is { } albedo)
@@ -491,19 +504,18 @@ public sealed class GodotMaterialFactory
 
         if (isGlass)
         {
-            // Transparent glass that reuses a DXT1 diffuse grime map's RGB channel as opacity
-            // (e.g. ThickGlass window panes with single-sided cull_back inner/outer panes):
-            // keep the cleaner center optically clear during descent while preserving backlit
-            // grimy borders and grazing Fresnel reflection from outside.
             bool selfChannelGlassMask = m.OpacityTextureRef > 0 &&
                                         m.OpacityTextureRef == m.AlbedoTextureRef &&
                                         m.OpacityChannel != 0;
-            mat.SetShaderParameter("base_roughness", 0.08f);
-            mat.SetShaderParameter("base_metallic", selfChannelGlassMask ? 0.05f : 0.06f);
-            mat.SetShaderParameter("base_specular", selfChannelGlassMask ? 0.56f : 0.46f);
-            mat.SetShaderParameter("opacity_scale", selfChannelGlassMask ? 0.42f : 0.28f);
-            mat.SetShaderParameter("glass_fresnel", selfChannelGlassMask ? 0.44f : 0.28f);
-            mat.SetShaderParameter("glass_grime_power", selfChannelGlassMask ? 1.12f : 1.0f);
+            var glass = DeepSea.Core.Ue2PbrMaterialRules.ComputeGlassParameters(m.DistortionStrength, selfChannelGlassMask);
+            mat.SetShaderParameter("base_roughness", glass.Roughness);
+            mat.SetShaderParameter("base_metallic", glass.Metallic);
+            mat.SetShaderParameter("base_specular", glass.Specular);
+            mat.SetShaderParameter("opacity_scale", glass.OpacityScale);
+            mat.SetShaderParameter("glass_fresnel", glass.Fresnel);
+            mat.SetShaderParameter("glass_grime_power", glass.GrimePower);
+            mat.SetShaderParameter("glass_backlight", glass.Backlight);
+            mat.SetShaderParameter("glass_tint", new Vector3(glass.TintR, glass.TintG, glass.TintB));
         }
         else if (looksMatteTextileOrStone && !looksWetOrPolishedStone)
         {
@@ -551,7 +563,7 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("base_specular", Math.Clamp(0.12f + specFactor * 0.28f, 0.10f, 0.42f));
         }
 
-        if (!isGlass && m.BlendMode == MaterialBlendMode.Transparent)
+        if (!isGlass && !isOpaqueBackedEmissiveSign && m.BlendMode == MaterialBlendMode.Transparent)
             mat.SetShaderParameter("opacity_scale", Math.Clamp(m.Opacity, 0.25f, 0.92f));
 
         if (m.BlendMode is MaterialBlendMode.Cutout or MaterialBlendMode.Transparent || isGlass)

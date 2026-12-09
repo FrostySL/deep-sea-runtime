@@ -235,6 +235,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<Light3D, AnimatedLightState> _animatedLights = new();
     private readonly Dictionary<long, (Light3D Node, int LightRef)> _effectLights = new();
     private readonly Dictionary<long, Node3D> _effectMeshes = new();
+    private readonly Dictionary<long, Node3D> _effectBoneAnchors = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
     private readonly Dictionary<int, MoverState> _lastMoverStates = new();
     private readonly List<long> _startedSequenceIdsThisAction = new();
@@ -560,6 +561,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 node.QueueFree();
         }
         _effectMeshes.Clear();
+        foreach (var (_, anchor) in _effectBoneAnchors)
+        {
+            if (GodotObject.IsInstanceValid(anchor))
+                anchor.QueueFree();
+        }
+        _effectBoneAnchors.Clear();
 
         foreach (var (lightRef, st) in _lightStatesByRef)
         {
@@ -1335,7 +1342,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             {
                 float wave = 0.5f + 0.5f * MathF.Sin(_bobTime * (14f + st.Period * 0.12f) + st.Seed) *
                              MathF.Cos(_bobTime * 27.3f + st.Seed * 1.7f);
-                mult = wave > 0.28f ? 1.0f : 0.12f;
+                mult = wave > 0.22f ? (0.86f + 0.18f * wave) : 0.52f;
                 break;
             }
             case 8: // LT_TextureOnce
@@ -1856,25 +1863,16 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _liveMarkerPositions[label] = pos;
         _liveMarkerYaws[label] = yaw;
 
-        // Synthesize visual atmosphere for dynamic FX reactive actors (e.g. FXClass.Wel_SheetingWater -> water cascade!)
-        VisualEffectKind? fxKind = null;
-        if (req.ActorClassName.Contains("Water", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.WaterSplash;
-        else if (req.ActorClassName.Contains("Fire", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.Fire;
-        else if (req.ActorClassName.Contains("Spark", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.Sparks;
-        else if (req.ActorClassName.Contains("Smoke", StringComparison.OrdinalIgnoreCase) || req.ActorClassName.Contains("Steam", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.DustDebris;
-        else if (req.ActorClassName.Contains("Blood", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.Blood;
-
-        if (fxKind is { } kind)
+        // Only spawn authored package EffectEmitterTemplates for non-mesh reactive FX actors
+        // (never synthesize generic white-dot particle clouds when a class is a static/mesh effect).
+        var reactiveFx = new ActiveVisualEffect(
+            --_nextDynamicActorRef, label, 0, label, VisualEffectKind.Generic,
+            AttachmentBone: null, AttachToSource: true, ElapsedSeconds: 0f)
         {
-            var syntheticFx = new ActiveVisualEffect(
-                --_nextDynamicActorRef, label, 0, label, kind, AttachmentBone: null, AttachToSource: true, ElapsedSeconds: 0f)
-            {
-                SpecName = classLeaf,
-                EffectClassName = req.ActorClassName,
-                DurationSeconds = 18f
-            };
-            EffectsRenderer.OnEffectStarted(syntheticFx, pos, anchor);
-        }
+            SpecName = classLeaf,
+            EffectClassName = req.ActorClassName
+        };
+        EffectsRenderer.OnEffectStarted(reactiveFx, pos, anchor);
     }
 
     private SetpieceRigState? TrySpawnDynamicNativeSetpieceRig(
@@ -2068,11 +2066,29 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 (!string.IsNullOrWhiteSpace(effect.ActorLabel) &&
                  (string.Equals(sp.Label, effect.ActorLabel, StringComparison.OrdinalIgnoreCase) ||
                   string.Equals(sp.ClassName, effect.ActorLabel, StringComparison.OrdinalIgnoreCase))));
-            if (targetRig?.NativeRig is { } rig && rig.FindSocket(effect.AttachmentBone) is { } socketNode)
+            if (targetRig?.NativeRig is { } rig)
             {
-                rig.SyncBoneAttachments();
-                attachParent = socketNode;
-                effectPos = socketNode.IsInsideTree() ? socketNode.GlobalPosition : targetRig.Root.GlobalPosition;
+                Node3D? resolvedAttach = rig.FindSocket(effect.AttachmentBone);
+                if (resolvedAttach is null)
+                {
+                    var boneAnchor = new Node3D { Name = $"EffectAnchor_{effect.AttachmentBone}_{effect.InstanceId}" };
+                    if (rig.AttachChildNodeToBone(effect.AttachmentBone, boneAnchor, System.Numerics.Vector3.Zero,
+                            new UnrealRotator(0, 0, 0), $"EffectBoneHolder_{effect.AttachmentBone}_{effect.InstanceId}") is { } holder)
+                    {
+                        _effectBoneAnchors[effect.InstanceId] = holder;
+                        resolvedAttach = boneAnchor;
+                    }
+                    else
+                    {
+                        boneAnchor.QueueFree();
+                    }
+                }
+                if (resolvedAttach is not null)
+                {
+                    rig.SyncBoneAttachments();
+                    attachParent = resolvedAttach;
+                    effectPos = resolvedAttach.IsInsideTree() ? resolvedAttach.GlobalPosition : targetRig.Root.GlobalPosition;
+                }
             }
         }
 
@@ -2099,6 +2115,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             GodotObject.IsInstanceValid(spawnedMesh))
         {
             spawnedMesh.QueueFree();
+        }
+        if (_effectBoneAnchors.Remove(effect.InstanceId, out var boneHolder) &&
+            GodotObject.IsInstanceValid(boneHolder))
+        {
+            boneHolder.QueueFree();
         }
         EffectsRenderer.OnEffectStopped(effect);
     }

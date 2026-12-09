@@ -65,6 +65,7 @@ public sealed record SubEmitterTemplate(
     public bool ActorUnlit { get; init; } = true;
     public ParticleDirectionUsage DirectionUsage { get; init; }
     public Vector3 ProjectionNormal { get; init; } = Vector3.UnitY;
+    public int AddLocationFromOtherEmitter { get; init; } = -1;
 }
 
 public sealed record PlacedEmitterActor(
@@ -369,6 +370,7 @@ public sealed class EmitterReader
         float relativeWarmupTime = Math.Clamp(Number(props, "RelativeWarmupTime", 0f), 0f, 4f);
         bool enablePerPixelLighting = props.GetBool("EnablePerPixelLighting", false);
         bool enableVertexLighting = props.GetBool("EnableVertexLighting", true);
+        int addLocationFromOtherEmitter = props.GetInt("AddLocationFromOtherEmitter", -1);
         var directionUsage = (ParticleDirectionUsage)Math.Clamp(props.GetInt("UseDirectionAs", 0), 0, 7);
         Vector3 projectionNormal = Vector3.UnitY;
         if (props.GetVector3("ProjectionNormal") is { } rawProjNormal && rawProjNormal.LengthSquared() > 1e-6f)
@@ -449,7 +451,8 @@ public sealed class EmitterReader
             EnableVertexLighting = enableVertexLighting,
             ActorUnlit = actorUnlit,
             DirectionUsage = directionUsage,
-            ProjectionNormal = projectionNormal
+            ProjectionNormal = projectionNormal,
+            AddLocationFromOtherEmitter = addLocationFromOtherEmitter
         };
     }
 

@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_mix, depth_draw_never, cull_disabled, diffuse_lambert_wrap, specular_schlick_ggx;
+render_mode blend_mix, depth_draw_never, cull_disabled, diffuse_lambert_wrap, specular_schlick_ggx, ambient_light_disabled;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D opacity_tex : filter_linear_mipmap, repeat_disable;
@@ -94,31 +94,42 @@ void fragment() {
         vec4 scene_view = INV_PROJECTION_MATRIX * scene_ndc;
         float scene_z = -scene_view.z / scene_view.w;
         float frag_z = -VERTEX.z;
-        float soft_dist = use_projection_normal ? 0.55 : 0.35;
+        float soft_dist = use_projection_normal ? 0.55 : (has_normal_tex ? 0.95 : 0.42);
         depth_fade = clamp((scene_z - frag_z) / soft_dist, 0.0, 1.0);
     }
 
     vec3 base_color = alb.rgb * material_tint.rgb * COLOR.rgb;
-    ALBEDO = base_color;
     if (has_normal_tex) {
+        ALBEDO = base_color;
         ROUGHNESS = 0.48;
-        SPECULAR = 0.28;
+        SPECULAR = 0.24;
         vec3 n = texture(normal_tex, UV).rgb;
         NORMAL_MAP = vec3(n.r, 1.0 - n.g, n.b);
         NORMAL_MAP_DEPTH = 0.45;
-        EMISSION = base_color * 0.04;
-    } else {
-        ROUGHNESS = 0.88;
-        SPECULAR = 0.06;
         EMISSION = base_color * 0.015;
+    } else {
+        ALBEDO = base_color * 0.62;
+        ROUGHNESS = 0.90;
+        SPECULAR = 0.04;
+        EMISSION = base_color * 0.004;
     }
-    ALPHA = clamp(op * edge_mask * depth_fade * material_tint.a * COLOR.a * 0.84, 0.0, 0.92);
+    float alpha_scale = has_normal_tex ? 0.72 : 0.76;
+    ALPHA = clamp(op * edge_mask * depth_fade * material_tint.a * COLOR.a * alpha_scale, 0.0, 0.88);
 }
 
 void light() {
-    // Volumetric particle clouds (smoke, underwater bubbles, mist) scatter light from lights
-    // embedded inside or behind the cloud rather than clipping black when backlit.
-    float ndotl = dot(NORMAL, LIGHT);
-    float scatter = 0.44 + 0.56 * (0.5 + 0.5 * ndotl);
-    DIFFUSE_LIGHT += (1.0 / PI) * scatter * ATTENUATION * LIGHT_COLOR;
+    if (has_normal_tex) {
+        // Normal-mapped underwater bubble sheets use front-facing diffuse shading without
+        // omnidirectional scatter so unshadowed interior lamps behind bulkheads never flood them white.
+        float ndotl = max(dot(NORMAL, LIGHT), 0.0);
+        float dir_scale = LIGHT_IS_DIRECTIONAL ? 0.22 : 0.72;
+        DIFFUSE_LIGHT += (1.0 / PI) * ndotl * dir_scale * ATTENUATION * LIGHT_COLOR;
+    } else {
+        // Volumetric smoke and mist scatter nearby point/fire lights warmly while attenuating
+        // nocturnal directional moonlight so crash smoke stays sooty charcoal above the flames.
+        float ndotl = dot(NORMAL, LIGHT);
+        float scatter = 0.22 + 0.78 * (0.5 + 0.5 * ndotl);
+        float dir_scale = LIGHT_IS_DIRECTIONAL ? 0.04 : 1.0;
+        DIFFUSE_LIGHT += (1.0 / PI) * scatter * dir_scale * ATTENUATION * LIGHT_COLOR;
+    }
 }

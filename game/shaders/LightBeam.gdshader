@@ -36,7 +36,7 @@ vec2 animate_uv(vec2 base_uv) {
 void fragment() {
     vec2 anim_uv = animate_uv(UV);
     float tex_mask = has_beam_tex ? texture(beam_tex, anim_uv).r : 1.0;
-    float edge_exp = beam_energy > 0.62 ? 1.20 : 1.45;
+    float edge_exp = beam_energy > 0.65 ? 0.85 : 1.30;
     float edge_fade = pow(clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), edge_exp);
 
     // Subtle dust shimmer

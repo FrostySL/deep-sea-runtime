@@ -19,6 +19,18 @@ public readonly record struct ColorCyclePair(
     UnrealColor ColorA,
     UnrealColor ColorB);
 
+public readonly record struct GlassSurfaceParameters(
+    float Roughness,
+    float Metallic,
+    float Specular,
+    float OpacityScale,
+    float Fresnel,
+    float GrimePower,
+    float Backlight,
+    float TintR,
+    float TintG,
+    float TintB);
+
 /// <summary>
 /// Pure UE2-to-PBR material and dynamic light conversion rules shared by the Godot adapter
 /// and pure .NET unit tests (zero Godot dependencies).
@@ -258,5 +270,71 @@ public static class Ue2PbrMaterialRules
             AttenuationOverride: longRangeSpot ? 0.26f : null,
             SpotAngleAttenuationOverride: spotAngleAtten,
             EnableShadows: false);
+    }
+
+    /// <summary>
+    /// Classifies transparent glass materials purely from package properties into:
+    /// (1) high-distortion architectural underwater glass (e.g. frosted skybridge tunnels that
+    /// forward-scatter interior lights),
+    /// (2) self-channel DXT1 grime-masked cabin windows (clear center from inside, crisp grazing
+    /// reflection from outside), and
+    /// (3) standard clear/condensation cabin glass (zero backlit haze flood even when double-paned).
+    /// </summary>
+    public static GlassSurfaceParameters ComputeGlassParameters(
+        float distortionStrength,
+        bool selfChannelGlassMask)
+    {
+        if (float.IsFinite(distortionStrength) && distortionStrength >= 50f)
+        {
+            return new GlassSurfaceParameters(
+                Roughness: 0.22f,
+                Metallic: 0.04f,
+                Specular: 0.52f,
+                OpacityScale: 0.52f,
+                Fresnel: 0.42f,
+                GrimePower: 1.0f,
+                Backlight: 0.95f,
+                TintR: 0.58f,
+                TintG: 0.88f,
+                TintB: 0.80f);
+        }
+
+        if (selfChannelGlassMask)
+        {
+            return new GlassSurfaceParameters(
+                Roughness: 0.08f,
+                Metallic: 0.04f,
+                Specular: 0.54f,
+                OpacityScale: 0.22f,
+                Fresnel: 0.42f,
+                GrimePower: 2.45f,
+                Backlight: 0.0f,
+                TintR: 0.76f,
+                TintG: 0.86f,
+                TintB: 0.88f);
+        }
+
+        return new GlassSurfaceParameters(
+            Roughness: 0.14f,
+            Metallic: 0.02f,
+            Specular: 0.28f,
+            OpacityScale: 0.10f,
+            Fresnel: 0.16f,
+            GrimePower: 2.0f,
+            Backlight: 0.0f,
+            TintR: 0.72f,
+            TintG: 0.82f,
+            TintB: 0.84f);
+    }
+
+    /// <summary>
+    /// Converts authored UE2 EmissiveBrightness on additive particle shaders (e.g. bright fire
+    /// sparks/embers with EmissiveBrightness ~ 15) into an HDR luminance gain for Forward+ bloom.
+    /// </summary>
+    public static float ComputeParticleEmissiveGain(float emissiveBrightness)
+    {
+        if (!float.IsFinite(emissiveBrightness) || emissiveBrightness <= 1.2f)
+            return 1.0f;
+        return Math.Clamp(1.0f + MathF.Log2(emissiveBrightness) * 0.55f, 1.0f, 3.2f);
     }
 }

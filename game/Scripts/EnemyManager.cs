@@ -202,13 +202,13 @@ public sealed class EnemyManager
             : 1f;
         // UE2.5 Pawn spawners store Location at capsule center (~0.86m above feet for humanoids, ~1.05m for Big Daddy).
         // Start feet cleanly at floor height even when PhysicsDisabled or CutsceneOverrideClip skips dynamic floor raycasts.
-        float halfHeightOffset = archetype switch
+        float halfHeightOffset = (archetype switch
         {
             EnemyArchetype.BigDaddy => 1.05f,
             EnemyArchetype.Splicer => 0.86f,
             EnemyArchetype.Turret => 0.65f,
             _ => 0f
-        };
+        }) * effectiveDrawScale;
         var adjustedStartNum = new System.Numerics.Vector3(startPosNum.X, startPosNum.Y - halfHeightOffset, startPosNum.Z);
         var pos = ToGodot(adjustedStartNum);
         var unit = new EnemyAiUnit(id, archetype, adjustedStartNum, yawRadians, seed: 100 + spawnSeed)

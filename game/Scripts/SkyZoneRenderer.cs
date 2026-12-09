@@ -41,14 +41,31 @@ public sealed partial class SkyZoneRenderer : Node3D
         uniform vec4 tint_color : source_color = vec4(1.0);
         uniform float alpha_scale = 0.52;
         uniform float pan_speed_u = 0.014;
+        uniform bool feather_edges = true;
+
+        float dither_hash(vec2 p) {
+            return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+        }
 
         void fragment() {
             vec2 sample_uv = vec2(UV.x + TIME * pan_speed_u, UV.y);
-            vec4 tex = texture(albedo_tex, sample_uv);
-            float edge_fade = smoothstep(0.0, 0.24, UV.x) * smoothstep(1.0, 0.76, UV.x)
-                            * smoothstep(0.0, 0.14, UV.y) * smoothstep(1.0, 0.86, UV.y);
-            ALBEDO = tex.rgb * tint_color.rgb;
-            ALPHA = clamp(tex.a * alpha_scale * edge_fade, 0.0, 1.0);
+            // Smooth 5-tap filter removes 4-bit DXT3 alpha quantization contour rings on panning night clouds.
+            vec2 ofs = vec2(0.0045, 0.0045);
+            vec4 c0 = texture(albedo_tex, sample_uv);
+            vec4 c1 = texture(albedo_tex, sample_uv + vec2( ofs.x,  ofs.y));
+            vec4 c2 = texture(albedo_tex, sample_uv + vec2(-ofs.x,  ofs.y));
+            vec4 c3 = texture(albedo_tex, sample_uv + vec2( ofs.x, -ofs.y));
+            vec4 c4 = texture(albedo_tex, sample_uv + vec2(-ofs.x, -ofs.y));
+            vec4 tex = c0 * 0.36 + (c1 + c2 + c3 + c4) * 0.16;
+
+            float edge_fade = feather_edges
+                ? (smoothstep(0.0, 0.24, UV.x) * smoothstep(1.0, 0.76, UV.x)
+                   * smoothstep(0.0, 0.14, UV.y) * smoothstep(1.0, 0.86, UV.y))
+                : 1.0;
+            float smooth_a = pow(clamp(tex.a, 0.0, 1.0), 1.65);
+            float dither = (dither_hash(FRAGCOORD.xy) - 0.5) / 96.0;
+            ALBEDO = max(tex.rgb * tint_color.rgb + vec3(dither), vec3(0.0));
+            ALPHA = clamp(smooth_a * alpha_scale * edge_fade, 0.0, 1.0);
         }
         """;
 
@@ -299,20 +316,24 @@ public sealed partial class SkyZoneRenderer : Node3D
         var tex = matFactory.GetTexture(rm.AlbedoTextureRef, level)
                   ?? matFactory.GetTexture(rm.EmissionTextureRef, level);
 
-        if (isPartialPatch && rm.BlendMode is MaterialBlendMode.Transparent or MaterialBlendMode.Translucent && tex is not null)
+        if (rm.BlendMode is MaterialBlendMode.Transparent or MaterialBlendMode.Translucent && tex is not null)
         {
             var shader = new Shader { Code = SkyCloudPatchShaderCode };
             var cloudMat = new ShaderMaterial { Shader = shader };
             cloudMat.SetShaderParameter("albedo_tex", tex);
-            // Softly tint clouds toward a cool nocturnal silver-slate tone and feather UV borders to zero.
+            // Softly tint clouds toward a cool nocturnal silver-slate tone and filter DXT3 alpha smoothly.
             var tint = new Color(
                 Math.Clamp(rm.DiffuseColor.Rf * 0.72f + skyZone.FogColor.Rf * 0.20f, 0.16f, 0.90f),
                 Math.Clamp(rm.DiffuseColor.Gf * 0.75f + skyZone.FogColor.Gf * 0.20f, 0.18f, 0.92f),
                 Math.Clamp(rm.DiffuseColor.Bf * 0.80f + skyZone.FogColor.Bf * 0.22f, 0.22f, 0.96f),
                 1f);
             cloudMat.SetShaderParameter("tint_color", tint);
-            cloudMat.SetShaderParameter("alpha_scale", 0.44f);
-            cloudMat.SetShaderParameter("pan_speed_u", 0.014f);
+            cloudMat.SetShaderParameter("alpha_scale", isPartialPatch ? 0.44f : 0.56f);
+            float panU = rm.DiffuseUvAnimator is { } uvAnim && MathF.Abs(uvAnim.UPan) > 1e-4f
+                ? uvAnim.UPan
+                : 0.014f;
+            cloudMat.SetShaderParameter("pan_speed_u", panU);
+            cloudMat.SetShaderParameter("feather_edges", isPartialPatch);
             return cloudMat;
         }
 

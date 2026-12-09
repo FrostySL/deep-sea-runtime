@@ -31,16 +31,17 @@ uniform float base_specular = 0.45;
 uniform float opacity_scale = 0.85;
 uniform float glass_fresnel = 0.0;
 uniform float glass_grime_power = 1.0;
+uniform float glass_backlight = 0.0;
 uniform vec3 glass_tint = vec3(0.76, 0.86, 0.88);
 
 vec3 compress_neon_hdr(vec3 raw_em) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
     if (peak <= 1.0) return raw_em;
     vec3 chroma = raw_em / peak;
-    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.10, 0.0, 0.45);
+    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.16, 0.0, 0.72);
     vec3 vivid_chroma = pow(clamp(chroma, vec3(0.0), vec3(1.0)), vec3(sat_exp));
-    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 1.10) * 2.15;
-    return vivid_chroma * compressed_peak;
+    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 0.75) * 1.05;
+    return vivid_chroma * min(compressed_peak, 2.85);
 }
 
 float pick_ch(vec4 c, int ch) {
@@ -61,7 +62,8 @@ void fragment() {
     if (has_normal) {
         vec3 n = texture(normal_tex, UV).rgb;
         NORMAL_MAP = vec3(n.r, 1.0 - n.g, n.b);
-        NORMAL_MAP_DEPTH = 0.85;
+        bool is_clear_cabin_glass = glass_fresnel > 0.001 && glass_backlight <= 0.001;
+        NORMAL_MAP_DEPTH = is_clear_cabin_glass ? 0.20 : 0.85;
     }
 
     float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, UV), spec_mask_ch) : 1.0;
@@ -69,14 +71,32 @@ void fragment() {
     ROUGHNESS = clamp(mix(0.65, base_roughness, spec_m * gloss_m), 0.06, 0.90);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.85);
     float fres = 0.0;
+    float effective_op = shaped_op;
     if (glass_fresnel > 0.001) {
         float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
-        fres = 0.05 + 0.95 * pow(1.0 - ndv, 2.2);
-        ALBEDO = mix(ALBEDO, glass_tint, clamp(fres * 0.48, 0.0, 0.48));
-        // Forward-scatter interior light through backlit glass grime while keeping clean centers clear.
-        BACKLIGHT = mix(ALBEDO, glass_tint, 0.38) * clamp(0.28 + shaped_op * 0.72, 0.28, 0.90);
+        if (glass_backlight > 0.001) {
+            fres = 0.03 + 0.97 * pow(1.0 - ndv, 3.0);
+            effective_op = max(shaped_op, 0.56);
+            ALBEDO = mix(ALBEDO, glass_tint, clamp(0.45 + fres * 0.35, 0.0, 0.80));
+            // Architectural frosted underwater glass forward-scatters interior tunnel lights;
+            // floor effective opacity so dark specular masks do not starve backlight transmission.
+            BACKLIGHT = mix(ALBEDO, glass_tint, 0.52) * glass_backlight * (0.78 + shaped_op * 0.45);
+            SPECULAR = clamp(base_specular * spec_m + fres * glass_fresnel * 0.55, 0.0, 0.92);
+        } else {
+            // Clear/condensation cabin glass: keep straight-on center optically clean and avoid
+            // additive PBR specular flooding dark interiors through condensation normal maps,
+            // while preserving visible exterior glass sheen on high-Fresnel cabin doors.
+            bool is_exterior_sheen_glass = glass_fresnel >= 0.35;
+            fres = 0.02 + 0.98 * pow(1.0 - ndv, is_exterior_sheen_glass ? 2.8 : 3.6);
+            float grazing = smoothstep(is_exterior_sheen_glass ? 0.08 : 0.18, 0.88, fres);
+            ALBEDO = mix(ALBEDO, glass_tint, grazing * (is_exterior_sheen_glass ? 0.48 : 0.35));
+            float spec_floor = is_exterior_sheen_glass ? 0.24 : 0.03;
+            float spec_vis = clamp(spec_floor + shaped_op * 0.65 + grazing * 0.85, spec_floor, 0.90);
+            SPECULAR = clamp(base_specular * spec_m * spec_vis + grazing * glass_fresnel * 0.55, 0.01, 0.82);
+        }
+    } else {
+        SPECULAR = clamp(base_specular * spec_m, 0.0, 0.90);
     }
-    SPECULAR = clamp(base_specular * spec_m + fres * glass_fresnel * 0.70, 0.0, 0.95);
 
     float em_alpha_boost = 0.0;
     if (has_emissive && emissive_energy > 0.001) {
@@ -88,7 +108,13 @@ void fragment() {
         em_alpha_boost = clamp(em_peak * 0.75, 0.0, 0.96);
     }
 
-    float base_alpha = shaped_op * opacity_scale;
-    float fres_alpha = glass_fresnel > 0.001 ? fres * glass_fresnel * 0.52 : 0.0;
-    ALPHA = clamp(max(max(base_alpha, fres_alpha) + base_alpha * fres * 0.25, em_alpha_boost), 0.0, 0.96);
+    float base_alpha = effective_op * opacity_scale;
+    float fres_alpha = glass_fresnel > 0.001
+        ? (glass_backlight > 0.001
+            ? fres * glass_fresnel * 0.45
+            : (glass_fresnel >= 0.35
+                ? (0.08 + smoothstep(0.05, 0.88, fres) * 0.42) * glass_fresnel
+                : smoothstep(0.10, 0.92, fres) * glass_fresnel * 0.46))
+        : 0.0;
+    ALPHA = clamp(max(max(base_alpha, fres_alpha) + base_alpha * fres * 0.22, em_alpha_boost), 0.0, 0.96);
 }

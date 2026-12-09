@@ -31,6 +31,17 @@ uniform float rim_energy = 0.0;
 uniform float base_roughness = 0.78;
 uniform float base_metallic = 0.0;
 uniform float base_specular = 0.35;
+uniform float alpha_scissor = 0.45;
+
+vec3 compress_neon_hdr(vec3 raw_em) {
+    float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
+    if (peak <= 1.0) return raw_em;
+    vec3 chroma = raw_em / peak;
+    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.16, 0.0, 0.72);
+    vec3 vivid_chroma = pow(clamp(chroma, vec3(0.0), vec3(1.0)), vec3(sat_exp));
+    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 0.75) * 1.05;
+    return vivid_chroma * min(compressed_peak, 2.85);
+}
 
 float pick_ch(vec4 c, int ch) {
     if (ch < 0) return dot(c.rgb, vec3(0.299, 0.587, 0.114));
@@ -43,7 +54,7 @@ float pick_ch(vec4 c, int ch) {
 void fragment() {
     vec4 alb = has_albedo ? texture(albedo_tex, UV) : vec4(1.0);
     float op = has_opacity ? pick_ch(texture(opacity_tex, UV), opacity_ch) : alb.a;
-    if (op < 0.45) {
+    if (op < alpha_scissor) {
         discard;
     }
 
@@ -64,7 +75,7 @@ void fragment() {
     vec3 em = vec3(0.0);
     if (has_emissive && emissive_energy > 0.001) {
         float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;
-        em += texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m;
+        em += compress_neon_hdr(texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m);
     }
     if (has_rim && rim_energy > 0.001) {
         float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.4);

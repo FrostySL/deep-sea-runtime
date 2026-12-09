@@ -9,12 +9,70 @@ namespace DeepSea.Game;
 /// </summary>
 public sealed class PackageEmitterPlayer
 {
+    private sealed class ParentTrajectoryFollower
+    {
+        public CpuParticles3D Child { get; }
+        public Vector3 BaseLocalOffset { get; }
+        public Vector3 ParentOffset { get; }
+        public Vector3 ParentVelocity { get; }
+        public Vector3 ParentAccel { get; }
+        public Vector3 ParentLossAxes { get; }
+        public float ParentLifetime { get; }
+        public float Elapsed { get; set; }
+        public bool Finished { get; set; }
+
+        public ParentTrajectoryFollower(
+            CpuParticles3D child,
+            Vector3 baseLocalOffset,
+            Vector3 parentOffset,
+            Vector3 parentVelocity,
+            Vector3 parentAccel,
+            Vector3 parentLossAxes,
+            float parentLifetime)
+        {
+            Child = child;
+            BaseLocalOffset = baseLocalOffset;
+            ParentOffset = parentOffset;
+            ParentVelocity = parentVelocity;
+            ParentAccel = parentAccel;
+            ParentLossAxes = parentLossAxes;
+            ParentLifetime = MathF.Max(0.1f, parentLifetime);
+        }
+
+        public void Reset()
+        {
+            Elapsed = 0f;
+            Finished = false;
+            if (GodotObject.IsInstanceValid(Child))
+                Child.Position = BaseLocalOffset + ParentOffset;
+        }
+
+        public Vector3 EvaluateOffset(float t)
+        {
+            static float AxisPos(float v0, float acc, float loss, float time)
+            {
+                if (loss > 0.05f)
+                {
+                    float vTerm = acc / loss;
+                    return vTerm * time + ((v0 - vTerm) / loss) * (1f - MathF.Exp(-loss * time));
+                }
+                return v0 * time + 0.5f * acc * time * time;
+            }
+
+            return BaseLocalOffset + ParentOffset + new Vector3(
+                AxisPos(ParentVelocity.X, ParentAccel.X, ParentLossAxes.X, t),
+                AxisPos(ParentVelocity.Y, ParentAccel.Y, ParentLossAxes.Y, t),
+                AxisPos(ParentVelocity.Z, ParentAccel.Z, ParentLossAxes.Z, t));
+        }
+    }
+
     private sealed class PlacedEmitterEntry
     {
         public PlacedEmitterActor Data { get; }
         public Node3D Root { get; }
         public Vector3 WorldPosition { get; }
         public List<CpuParticles3D> Particles { get; }
+        public List<ParentTrajectoryFollower> Followers { get; }
         public float CullDistanceMeters { get; }
         public bool ScriptVisible { get; set; }
         public bool DistancePaused { get; set; }
@@ -24,6 +82,7 @@ public sealed class PackageEmitterPlayer
             Node3D root,
             Vector3 worldPosition,
             List<CpuParticles3D> particles,
+            List<ParentTrajectoryFollower> followers,
             bool scriptVisible,
             float cullDistanceMeters)
         {
@@ -31,6 +90,7 @@ public sealed class PackageEmitterPlayer
             Root = root;
             WorldPosition = worldPosition;
             Particles = particles;
+            Followers = followers;
             ScriptVisible = scriptVisible;
             CullDistanceMeters = cullDistanceMeters;
         }
@@ -69,8 +129,9 @@ public sealed class PackageEmitterPlayer
     private readonly Shader? _alphaShader;
     private readonly Shader? _alphaLitShader;
     private readonly Shader? _addShader;
+    private readonly Shader? _addLitShader;
     private readonly Shader? _distortionShader;
-    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UnlitAddLift, bool RadialSoftMask, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
+    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UnlitAddLift, bool IsDynamic, bool RadialSoftMask, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
     private readonly List<PlacedEmitterEntry> _placed = new();
     private readonly Dictionary<int, PlacedEmitterEntry> _placedByActorRef = new();
     private readonly Dictionary<string, List<PlacedEmitterEntry>> _placedByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -93,6 +154,7 @@ public sealed class PackageEmitterPlayer
         _alphaShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAlpha.gdshader");
         _alphaLitShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAlphaLit.gdshader");
         _addShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAdd.gdshader");
+        _addLitShader = ResourceLoader.Load<Shader>("res://shaders/ParticleAddLit.gdshader");
         _distortionShader = ResourceLoader.Load<Shader>("res://shaders/ParticleDistortion.gdshader");
     }
 
@@ -157,7 +219,8 @@ public sealed class PackageEmitterPlayer
 
             bool startVisible = !placed.InitiallyHidden;
             float cullMeters = cullDistancesMeters.GetValueOrDefault(placed.ActorExportRef);
-            var particles = BuildSubEmitterNodes(root, placed.SubEmitters, startVisible, cullMeters, isEffectSpawn: false);
+            var followers = new List<ParentTrajectoryFollower>();
+            var particles = BuildSubEmitterNodes(root, placed.SubEmitters, startVisible, cullMeters, isEffectSpawn: false, followers);
             if (particles.Count == 0)
             {
                 root.QueueFree();
@@ -167,7 +230,7 @@ public sealed class PackageEmitterPlayer
             root.Visible = startVisible;
             _placedRoot.AddChild(root);
 
-            var entry = new PlacedEmitterEntry(placed, root, pos, particles, startVisible, cullMeters);
+            var entry = new PlacedEmitterEntry(placed, root, pos, particles, followers, startVisible, cullMeters);
             _placed.Add(entry);
             _placedByActorRef[placed.ActorExportRef] = entry;
 
@@ -340,12 +403,40 @@ public sealed class PackageEmitterPlayer
                         continue;
                     if (inRange)
                     {
-                        if (!p.OneShot)
+                        bool finishedFollower = false;
+                        foreach (var f in entry.Followers)
+                        {
+                            if (ReferenceEquals(f.Child, p) && f.Finished)
+                            {
+                                finishedFollower = true;
+                                break;
+                            }
+                        }
+                        if (!p.OneShot && !finishedFollower)
                             p.Emitting = true;
                     }
                     else
                     {
                         p.Emitting = false;
+                    }
+                }
+            }
+
+            if (dt > 0f && inRange && entry.Followers.Count > 0)
+            {
+                foreach (var follower in entry.Followers)
+                {
+                    if (follower.Finished || !GodotObject.IsInstanceValid(follower.Child))
+                        continue;
+                    follower.Elapsed += dt;
+                    if (follower.Elapsed >= follower.ParentLifetime)
+                    {
+                        follower.Finished = true;
+                        follower.Child.Emitting = false;
+                    }
+                    else
+                    {
+                        follower.Child.Position = follower.EvaluateOffset(follower.Elapsed);
                     }
                 }
             }
@@ -409,6 +500,11 @@ public sealed class PackageEmitterPlayer
 
         bool active = visible && !entry.DistancePaused;
         entry.Root.Visible = active;
+        if (visible)
+        {
+            foreach (var follower in entry.Followers)
+                follower.Reset();
+        }
         foreach (var p in entry.Particles)
         {
             if (!GodotObject.IsInstanceValid(p))
@@ -424,15 +520,34 @@ public sealed class PackageEmitterPlayer
         IReadOnlyList<SubEmitterTemplate> subEmitters,
         bool emitting,
         float cullDistanceMeters,
-        bool isEffectSpawn)
+        bool isEffectSpawn,
+        List<ParentTrajectoryFollower>? followers = null)
     {
         var nodes = new List<CpuParticles3D>(subEmitters.Count);
         for (int i = 0; i < subEmitters.Count; i++)
         {
             var sub = subEmitters[i];
-            var p = CreateSubEmitterNode(sub, i, emitting, cullDistanceMeters, isEffectSpawn);
+            SubEmitterTemplate? parentSub = (sub.AddLocationFromOtherEmitter >= 0 &&
+                                             sub.AddLocationFromOtherEmitter < subEmitters.Count &&
+                                             sub.AddLocationFromOtherEmitter != i)
+                ? subEmitters[sub.AddLocationFromOtherEmitter]
+                : null;
+            bool followsFiniteParent = parentSub is not null &&
+                                       (parentSub.IsOneShot || !parentSub.RespawnDeadParticles);
+            var p = CreateSubEmitterNode(sub, i, emitting, cullDistanceMeters, isEffectSpawn, suppressPreprocess: followsFiniteParent);
             if (p is null)
                 continue;
+            if (followsFiniteParent && parentSub is not null)
+            {
+                var baseOffset = ToGodot(sub.StartLocationOffset);
+                var parentOffset = ToGodot(parentSub.StartLocationOffset);
+                var parentVel = (ToGodot(parentSub.VelocityMin) + ToGodot(parentSub.VelocityMax)) * 0.5f;
+                var parentAccel = ToGodot(parentSub.Acceleration);
+                var parentLoss = ToGodot(parentSub.VelocityLossAxes);
+                float parentLife = (MathF.Max(0.05f, parentSub.LifetimeMin) + MathF.Max(0.05f, parentSub.LifetimeMax)) * 0.5f;
+                p.Position = baseOffset + parentOffset;
+                followers?.Add(new ParentTrajectoryFollower(p, baseOffset, parentOffset, parentVel, parentAccel, parentLoss, parentLife));
+            }
             parent.AddChild(p);
             nodes.Add(p);
         }
@@ -440,7 +555,7 @@ public sealed class PackageEmitterPlayer
     }
 
     private CpuParticles3D? CreateSubEmitterNode(
-        SubEmitterTemplate sub, int index, bool emitting, float cullDistanceMeters, bool isEffectSpawn)
+        SubEmitterTemplate sub, int index, bool emitting, float cullDistanceMeters, bool isEffectSpawn, bool suppressPreprocess = false)
     {
         float lifeMin = MathF.Max(0.05f, sub.LifetimeMin);
         float lifeMax = MathF.Max(lifeMin, sub.LifetimeMax);
@@ -485,6 +600,15 @@ public sealed class PackageEmitterPlayer
             bool ribbonNeedsRadialFallback = isRibbon && sub.MaterialRef == 0 && sub.TextureRef == 0;
             var mat = GetOrCreateParticleMaterial(sub, !oneShot, isEffectSpawn && !isRibbon, radialSoftMask: ribbonNeedsRadialFallback);
             var (width, height, sMin, sMax) = ComputeSpriteQuadSizeAndScale(sub);
+            bool isBrightSpark = sub.BlendMode == EmitterBlendMode.Additive &&
+                                 sub.MaterialRef > 0 && _level is not null &&
+                                 _level.Materials.TryGetValue(sub.MaterialRef, out var sparkMat) &&
+                                 sparkMat.EmissiveBrightness > 2.0f;
+            if (isBrightSpark)
+            {
+                width = MathF.Max(width, 0.055f);
+                height = MathF.Max(height, 0.055f);
+            }
             if (isRibbon)
             {
                 float ribbonWidth = Math.Clamp(MathF.Max(width, 0.14f), 0.14f, 0.30f);
@@ -616,7 +740,7 @@ public sealed class PackageEmitterPlayer
             Lifetime = simLife,
             LifetimeRandomness = lifeRandomness,
             OneShot = oneShot,
-            Preprocess = (!oneShot && emitting && !isCameraSpace) ? warmupSeconds : 0f,
+            Preprocess = (!oneShot && !suppressPreprocess && emitting && !isCameraSpace) ? warmupSeconds : 0f,
             Explosiveness = fastBurst ? 1.0f : (oneShot ? 0.85f : 0f),
             LocalCoords = sub.CoordinateSystem is EmitterCoordinateSystem.Relative or EmitterCoordinateSystem.Camera,
             Gravity = gravity,
@@ -697,8 +821,10 @@ public sealed class PackageEmitterPlayer
         if (cullDistanceMeters > 0f)
         {
             p.VisibilityRangeEnd = cullDistanceMeters;
-            p.VisibilityRangeEndMargin = MathF.Min(2.5f, cullDistanceMeters * 0.15f);
-            p.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
+            p.VisibilityRangeEndMargin = 0f;
+            // Disable Godot Self fade (Bayer screen-door halftone dithering) on particle clouds;
+            // PackageEmitterPlayer.Update() pauses emission cleanly outside cull distance.
+            p.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
         }
         else
         {
@@ -776,7 +902,7 @@ public sealed class PackageEmitterPlayer
         int nx = useProjectionNormal ? (int)MathF.Round(pn.X * 100f) : 0;
         int ny = useProjectionNormal ? (int)MathF.Round(pn.Y * 100f) : 100;
         int nz = useProjectionNormal ? (int)MathF.Round(pn.Z * 100f) : 0;
-        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, unlitAddLift, radialSoftMask, useProjectionNormal, nx, ny, nz);
+        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, unlitAddLift, isDynamicEffect, radialSoftMask, useProjectionNormal, nx, ny, nz);
         if (_materialCache.TryGetValue(key, out var cached))
             return cached;
 
@@ -849,10 +975,16 @@ public sealed class PackageEmitterPlayer
 
         bool useLitAlpha = effectiveBlend != EmitterBlendMode.Additive &&
                            wantsLit &&
+                           !isDynamicEffect &&
                            resolvedMat is { EmissionTextureRef: 0 } &&
                            _alphaLitShader is not null;
+        bool useLitAdd = effectiveBlend == EmitterBlendMode.Additive &&
+                         wantsLit &&
+                         !isDynamicEffect &&
+                         resolvedMat is not { EmissiveBrightness: > 1.2f } &&
+                         _addLitShader is not null;
         Shader? chosenShader = effectiveBlend == EmitterBlendMode.Additive
-            ? _addShader
+            ? (useLitAdd ? _addLitShader : _addShader)
             : (useLitAlpha ? _alphaLitShader : _alphaShader);
         if (chosenShader is not null)
         {
@@ -947,7 +1079,14 @@ public sealed class PackageEmitterPlayer
                     : null;
                 shMat.SetShaderParameter("has_normal_tex", normTex is not null);
                 if (normTex is not null)
+                {
                     shMat.SetShaderParameter("normal_tex", normTex);
+                    shMat.RenderPriority = 3;
+                }
+            }
+            else if (isDynamicEffect && effectiveBlend == EmitterBlendMode.Translucent)
+            {
+                shMat.RenderPriority = 3;
             }
             shMat.SetShaderParameter("opacity_channel", opChannel);
             shMat.SetShaderParameter("material_tint", tint);
@@ -958,7 +1097,12 @@ public sealed class PackageEmitterPlayer
             shMat.SetShaderParameter("projection_normal", ToGodot(pn));
             if (effectiveBlend == EmitterBlendMode.Additive)
             {
-                shMat.SetShaderParameter("albedo_gamma_lift", unlitAddLift ? 0.55f : 1.0f);
+                if (!useLitAdd)
+                {
+                    float emGain = DeepSea.Core.Ue2PbrMaterialRules.ComputeParticleEmissiveGain(resolvedMat?.EmissiveBrightness ?? 0f);
+                    shMat.SetShaderParameter("albedo_gamma_lift", unlitAddLift ? 0.55f : 1.0f);
+                    shMat.SetShaderParameter("emissive_gain", emGain);
+                }
                 shMat.SetShaderParameter("radial_soft_mask", radialSoftMask);
             }
             return _materialCache[key] = shMat;

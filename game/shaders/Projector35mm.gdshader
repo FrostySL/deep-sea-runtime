@@ -43,8 +43,8 @@ void fragment() {
 
         vec3 src = has_slide_tex ? texture(slide_tex, UV).rgb : vec3(0.86, 0.80, 0.68);
         float luma = dot(src, vec3(0.299, 0.587, 0.114));
-        vec3 sepia = mix(vec3(0.02, 0.016, 0.012), vec3(0.96, 0.90, 0.78), pow(clamp(luma, 0.0, 1.0), 1.05));
-        vec3 graded = mix(sepia, src * vec3(1.00, 0.96, 0.88), 0.55);
+        vec3 sepia = mix(vec3(0.02, 0.016, 0.010), vec3(1.00, 0.94, 0.78), pow(clamp(luma, 0.0, 1.0), 1.02));
+        vec3 graded = mix(sepia, src * vec3(1.00, 0.96, 0.86), 0.50);
 
         // ~20 Hz projector bulb flicker (+/- 4%)
         float flicker = 1.0 + sin(t * 125.6637) * 0.025 + sin(t * 62.8318 + 1.3) * 0.015;

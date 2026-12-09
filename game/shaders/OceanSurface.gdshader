@@ -8,25 +8,26 @@ uniform bool has_spec = false;
 uniform vec2 uv_pan_speed = vec2(-0.02, 0.06);
 uniform vec4 deep_color : source_color = vec4(0.002, 0.006, 0.011, 1.0);
 uniform vec4 horizon_color : source_color = vec4(0.009, 0.020, 0.032, 1.0);
-uniform float normal_strength : hint_range(0.0, 2.5) = 1.06;
-uniform float uv_scale : hint_range(0.2, 10.0) = 1.65;
+uniform float normal_strength : hint_range(0.0, 2.5) = 0.92;
+uniform float uv_scale : hint_range(0.2, 10.0) = 0.95;
 
 void fragment() {
-    // Anisotropically stretched, incommensurately rotated ocean swell octaves plus a distance-faded
-    // foreground ripple octave so near water shimmers crisply with zero mid-distance grid tiling.
+    // Four non-axis-aligned, golden-angle-separated wave octaves with smooth long-range detail
+    // fade so night ocean waves break fire & moonlight into organic choppy shimmers with zero
+    // horizontal corrugation rows or mid-frame reflection seams.
     vec2 pan = length(uv_pan_speed) > 0.0005 ? uv_pan_speed : vec2(-0.02, 0.055);
-    vec2 stretched1 = vec2(UV.x * 0.48, UV.y * 1.12);
-    vec2 uv1 = stretched1 * (uv_scale * 0.36) + TIME * pan * 0.72;
-    vec2 u2 = vec2(UV.x * 0.731 - UV.y * 0.682, UV.x * 0.682 + UV.y * 0.731);
-    vec2 uv2 = vec2(u2.x * 0.88, u2.y * 0.64) * (uv_scale * 0.71) + TIME * vec2(-pan.y * 0.62, pan.x * 0.78) + vec2(0.37, 0.19);
+    vec2 u1 = vec2(UV.x * 0.956 - UV.y * 0.292, UV.x * 0.292 + UV.y * 0.956);
+    vec2 uv1 = u1 * (uv_scale * 0.38) + TIME * vec2(pan.x * 0.65, pan.y * 0.72);
+    vec2 u2 = vec2(UV.x * 0.485 - UV.y * 0.875, UV.x * 0.875 + UV.y * 0.485);
+    vec2 uv2 = u2 * (uv_scale * 0.79) + TIME * vec2(-pan.y * 0.58, pan.x * 0.82) + vec2(0.37, 0.19);
     vec2 u3 = vec2(UV.x * -0.391 - UV.y * 0.921, UV.x * 0.921 - UV.y * 0.391);
-    vec2 uv3 = u3 * (uv_scale * 1.29) + TIME * vec2(pan.x * 1.18, -pan.y * 0.96) + vec2(0.11, 0.63);
-    vec2 u4 = vec2(UV.x * 0.259 + UV.y * 0.966, -UV.x * 0.966 + UV.y * 0.259);
-    vec2 uv4 = u4 * (uv_scale * 2.47) + TIME * vec2(-pan.x * 1.45, pan.y * 1.30) + vec2(0.53, 0.29);
+    vec2 uv3 = u3 * (uv_scale * 1.53) + TIME * vec2(pan.x * 1.12, -pan.y * 0.94) + vec2(0.11, 0.63);
+    vec2 u4 = vec2(UV.x * -0.921 - UV.y * 0.391, UV.x * 0.391 - UV.y * 0.921);
+    vec2 uv4 = u4 * (uv_scale * 2.87) + TIME * vec2(-pan.x * 1.38, pan.y * 1.24) + vec2(0.53, 0.29);
 
     float cam_dist = length(VERTEX);
-    float near_ripple_w = smoothstep(26.0, 2.5, cam_dist);
-    float mid_detail_w = smoothstep(75.0, 8.0, cam_dist);
+    float fine_w = smoothstep(32.0, 3.0, cam_dist);
+    float micro_w = smoothstep(14.0, 2.0, cam_dist);
 
     vec3 n_blend = vec3(0.5, 0.5, 1.0);
     if (has_normal) {
@@ -42,7 +43,7 @@ void fragment() {
         vec2 d2 = n2.xy * 2.0 - 1.0;
         vec2 d3 = n3.xy * 2.0 - 1.0;
         vec2 d4 = n4.xy * 2.0 - 1.0;
-        vec2 slope = d1 * 0.44 + d2 * 0.34 + d3 * (0.24 * mid_detail_w) + d4 * (0.18 * near_ripple_w);
+        vec2 slope = d1 * 0.38 + d2 * 0.34 + d3 * (0.26 * fine_w) + d4 * (0.20 * micro_w);
         vec3 combined = normalize(vec3(slope, 1.0));
         n_blend = combined * 0.5 + 0.5;
     } else {
@@ -55,11 +56,11 @@ void fragment() {
         n_blend = normalize(vec3(dx, dz, 1.0)) * 0.5 + 0.5;
     }
 
-    float oil_spec = 0.78;
+    float oil_spec = 0.72;
     if (has_spec) {
-        float s1 = texture(spec_tex, uv1 * 0.75).r;
-        float s2 = texture(spec_tex, uv2 * 0.85).r;
-        oil_spec = clamp(mix(s1, s2, 0.48), 0.35, 1.0);
+        float s1 = texture(spec_tex, uv1 * 0.85).r;
+        float s2 = texture(spec_tex, uv2 * 0.92).r;
+        oil_spec = clamp(mix(s1, s2, 0.50), 0.32, 1.0);
     }
 
     float ndotv = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
@@ -68,7 +69,7 @@ void fragment() {
     ALBEDO = mix(deep_color.rgb, horizon_color.rgb, clamp(fresnel * 0.88 + 0.06, 0.0, 1.0));
     NORMAL_MAP = n_blend;
     NORMAL_MAP_DEPTH = normal_strength;
-    ROUGHNESS = mix(0.145, 0.068, clamp(fresnel * 0.72 + oil_spec * 0.28, 0.0, 1.0));
-    METALLIC = 0.08;
-    SPECULAR = mix(0.86, 1.0, oil_spec);
+    ROUGHNESS = mix(0.22, 0.095, clamp(fresnel * 0.65 + oil_spec * 0.35, 0.0, 1.0));
+    METALLIC = 0.06;
+    SPECULAR = mix(0.76, 0.94, oil_spec);
 }

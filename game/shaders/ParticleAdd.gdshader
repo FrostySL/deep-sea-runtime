@@ -13,6 +13,7 @@ uniform bool particles_anim_loop = false;
 uniform bool use_projection_normal = false;
 uniform vec3 projection_normal = vec3(0.0, 1.0, 0.0);
 uniform float albedo_gamma_lift = 1.0;
+uniform float emissive_gain = 1.0;
 uniform bool radial_soft_mask = false;
 varying vec2 tile_local_uv;
 
@@ -82,20 +83,21 @@ void fragment() {
             * smoothstep(0.0, 0.06, 1.0 - tile_local_uv.y);
     }
     float rad_dist = length(tile_local_uv - vec2(0.5)) * 2.0;
-    edge_mask *= smoothstep(1.0, radial_soft_mask ? 0.45 : 0.72, rad_dist);
+    float inner_rad = emissive_gain > 1.3 ? 0.32 : (radial_soft_mask ? 0.45 : 0.72);
+    edge_mask *= smoothstep(1.0, inner_rad, rad_dist);
     float eff_op = (has_albedo_tex && has_opacity_tex) ? sqrt(max(op, 0.0)) : op;
     // UE2 DX9 unlit additive sprites blend in gamma space; recover Forward+ sRGB-to-linear
-    // warmth with moderate saturation-preserving lift so dense stacked fire tongues build vivid
-    // orange-gold cores instead of overexposing to ACES-desaturated pale cream.
+    // warmth with saturation-preserving lift so dense fire tongues build vivid orange-gold cores
+    // and high-EmissiveBrightness embers/sparks trigger crisp Screen bloom halos.
     vec3 alb_clean = has_albedo_tex ? max(alb.rgb - vec3(0.002), vec3(0.0)) : vec3(1.0);
     vec3 base_col = alb_clean * material_tint.rgb * max(COLOR.rgb, vec3(0.0));
     float peak = max(base_col.r, max(base_col.g, base_col.b));
     if (albedo_gamma_lift < 0.99 && peak > 0.001) {
-        vec3 chroma = pow(clamp(base_col / peak, vec3(0.0), vec3(1.0)), vec3(1.22));
-        float mag_lift = min(pow(peak, albedo_gamma_lift - 1.0), 1.65);
-        ALBEDO = chroma * (peak * mag_lift * 0.92);
+        vec3 chroma = pow(clamp(base_col / peak, vec3(0.0), vec3(1.0)), vec3(1.28));
+        float mag_lift = min(pow(peak, albedo_gamma_lift - 1.0), 1.95);
+        ALBEDO = chroma * (peak * mag_lift * 1.38 * emissive_gain);
     } else {
-        ALBEDO = base_col;
+        ALBEDO = base_col * emissive_gain;
     }
     ALPHA = clamp(eff_op * edge_mask * material_tint.a * COLOR.a, 0.0, 1.0);
 }

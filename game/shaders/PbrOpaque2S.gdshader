@@ -65,10 +65,10 @@ vec3 compress_neon_hdr(vec3 raw_em) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
     if (peak <= 1.0) return raw_em;
     vec3 chroma = raw_em / peak;
-    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.10, 0.0, 0.45);
+    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.16, 0.0, 0.72);
     vec3 vivid_chroma = pow(clamp(chroma, vec3(0.0), vec3(1.0)), vec3(sat_exp));
-    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 1.10) * 2.15;
-    return vivid_chroma * compressed_peak;
+    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 0.75) * 1.05;
+    return vivid_chroma * min(compressed_peak, 2.85);
 }
 
 float pick_ch(vec4 c, int ch) {

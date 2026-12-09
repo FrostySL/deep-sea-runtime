@@ -24,6 +24,7 @@ internal static class LighthousePolishTests
         CheckBlockCDirectionalLightEmissiveAndBspZoneContracts(check);
         CheckBlockDHighIntensityNeonEmissiveContracts(check);
         CheckReviewRound2AtmosphereAmbientAndDedicatedEmissionContracts(check);
+        CheckReviewRound3GlassParticleGainAndEmitterContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -40,6 +41,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsBlockCOceanUnderwaterFireAndMoonlight(originalRoot, check);
         CheckThreeMapsBlockDRaptureRevealFogAndNeon(originalRoot, check);
         CheckThreeMapsReviewRound2ZonesVistaLightsNeonsAndAliveSpawns(originalRoot, check);
+        CheckThreeMapsReviewRound3GlassEmittersSparksAndSpawns(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -1671,6 +1673,132 @@ internal static class LighthousePolishTests
                 check($"polish_r2_review_{key}_indoor_ambient_neutral_and_no_vista_fade_bypass",
                     longVistaLights == 0 && indoorAmbientNeutral,
                     $"vistaLights={longVistaLights}, indoorDefaultZones={indoorDefaultZones.Count}, neutral={indoorAmbientNeutral}");
+            }
+        }
+    }
+
+    private static void CheckReviewRound3GlassParticleGainAndEmitterContracts(Action<string, bool, string?> check)
+    {
+        var frosted = Ue2PbrMaterialRules.ComputeGlassParameters(distortionStrength: 100f, selfChannelGlassMask: false);
+        var selfChannelCabin = Ue2PbrMaterialRules.ComputeGlassParameters(distortionStrength: 0f, selfChannelGlassMask: true);
+        var clearCabin = Ue2PbrMaterialRules.ComputeGlassParameters(distortionStrength: 0f, selfChannelGlassMask: false);
+        var nanCabin = Ue2PbrMaterialRules.ComputeGlassParameters(distortionStrength: float.NaN, selfChannelGlassMask: false);
+
+        check("polish_r3_glass_classification_frosted_vs_cabin_backlight_and_grime",
+            frosted.Backlight >= 0.90f && frosted.OpacityScale >= 0.45f && MathF.Abs(frosted.GrimePower - 1.0f) < 0.01f &&
+            selfChannelCabin.Backlight == 0f && selfChannelCabin.GrimePower >= 2.2f && selfChannelCabin.Fresnel >= 0.35f &&
+            clearCabin.Backlight == 0f && clearCabin.OpacityScale <= 0.14f && clearCabin.Fresnel <= 0.20f &&
+            nanCabin.Backlight == 0f && nanCabin.OpacityScale <= 0.14f,
+            $"frosted(bl={frosted.Backlight:F2},op={frosted.OpacityScale:F2}), selfCh(bl={selfChannelCabin.Backlight:F2},gp={selfChannelCabin.GrimePower:F2},fr={selfChannelCabin.Fresnel:F2}), clear(bl={clearCabin.Backlight:F2},op={clearCabin.OpacityScale:F2},fr={clearCabin.Fresnel:F2})");
+
+        float gainLow = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(1.0f);
+        float gainNaN = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(float.NaN);
+        float gainMid = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(6.0f);
+        float gainSpark = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(15.0f);
+        float gainExtreme = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(1000f);
+
+        check("polish_r3_particle_emissive_gain_curve_and_bounds",
+            MathF.Abs(gainLow - 1.0f) < 0.001f &&
+            MathF.Abs(gainNaN - 1.0f) < 0.001f &&
+            gainMid > 1.8f && gainSpark > gainMid &&
+            gainSpark >= 2.5f && gainSpark <= 3.2f &&
+            MathF.Abs(gainExtreme - 3.2f) < 0.001f,
+            $"low={gainLow:F2}, mid={gainMid:F2}, spark={gainSpark:F2}, extreme={gainExtreme:F2}");
+
+        var defaultSub = new SubEmitterTemplate(
+            "SpriteEmitter", 10, 5f, EmitterCoordinateSystem.Independent, EmitterBlendMode.Translucent,
+            0, 0, 1f, 2f, Vector3.One, Vector3.One, Vector3.Zero, Vector3.Zero, Vector3.Zero,
+            new UnrealColor(255, 255, 255, 255), new UnrealColor(255, 255, 255, 255), false, true,
+            Vector3.Zero, Vector3.Zero, 1, 1, 0f);
+        var linkedSub = defaultSub with { AddLocationFromOtherEmitter = 0 };
+        check("polish_r3_sub_emitter_add_location_from_other_emitter_default",
+            defaultSub.AddLocationFromOtherEmitter == -1 && linkedSub.AddLocationFromOtherEmitter == 0,
+            $"default={defaultSub.AddLocationFromOtherEmitter}, linked={linkedSub.AddLocationFromOtherEmitter}");
+    }
+
+    private static void CheckThreeMapsReviewRound3GlassEmittersSparksAndSpawns(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+
+            if (mapName == "0-Lighthouse.bsm")
+            {
+                int linkedDebrisEmitters = level.PlacedEmitters.Count(e =>
+                    e.SubEmitters.Count >= 2 &&
+                    e.SubEmitters[0].ClassName.Equals("MeshEmitter", StringComparison.OrdinalIgnoreCase) &&
+                    e.SubEmitters.Skip(1).Any(s => s.AddLocationFromOtherEmitter == 0));
+
+                bool hasLitAdditivePlacedEmitter = level.PlacedEmitters.Any(e =>
+                    e.SubEmitters.Any(s =>
+                        s.BlendMode == EmitterBlendMode.Additive &&
+                        !s.ActorUnlit &&
+                        s.MaterialRef > 0 &&
+                        level.Materials.TryGetValue(s.MaterialRef, out var mat) &&
+                        mat.EmissiveBrightness <= 1.2f));
+
+                bool hasHighEmissiveSparkEmitter = level.PlacedEmitters.Any(e =>
+                    e.SubEmitters.Any(s =>
+                        s.BlendMode == EmitterBlendMode.Additive &&
+                        s.MaterialRef > 0 &&
+                        level.Materials.TryGetValue(s.MaterialRef, out var mat) &&
+                        Ue2PbrMaterialRules.ComputeParticleEmissiveGain(mat.EmissiveBrightness) >= 2.2f));
+
+                bool hasFrostedSkybridgeGlass = level.Materials.Values.Any(m =>
+                    m.ShaderKind == MaterialShaderKind.Glass &&
+                    Ue2PbrMaterialRules.ComputeGlassParameters(m.DistortionStrength, false).Backlight >= 0.90f);
+
+                bool hasOpaqueBackedEmissiveSign = level.Materials.Values.Any(m =>
+                    m.BlendMode == MaterialBlendMode.Transparent &&
+                    m.ShaderKind != MaterialShaderKind.Glass &&
+                    m.EmissionTextureRef > 0 &&
+                    m.EmissiveBrightness >= 2.0f);
+
+                bool hasScaledBigDaddySpawn = level.SpawnedAiVisuals.Values.Any(v => v.DrawScale >= 2.0f) ||
+                                              level.EnemySpawns.Any(e => e.DrawScale >= 2.0f);
+
+                check("polish_r3_0_lighthouse_linked_debris_lit_additive_sparks_glass_and_bigdaddy_scale",
+                    linkedDebrisEmitters >= 10 && hasLitAdditivePlacedEmitter && hasHighEmissiveSparkEmitter &&
+                    hasFrostedSkybridgeGlass && hasOpaqueBackedEmissiveSign && hasScaledBigDaddySpawn,
+                    $"linkedDebris={linkedDebrisEmitters}, litAdd={hasLitAdditivePlacedEmitter}, sparks={hasHighEmissiveSparkEmitter}, frostedGlass={hasFrostedSkybridgeGlass}, emissiveSign={hasOpaqueBackedEmissiveSign}, scaledBigDaddy={hasScaledBigDaddySpawn}");
+            }
+            else if (mapName == "1-Welcome.bsm")
+            {
+                var welDoorGlass = level.Materials.Values.FirstOrDefault(m =>
+                    m.FullName.Contains("WelDoorGlass_Shader", StringComparison.OrdinalIgnoreCase));
+                bool doorGlassClear = welDoorGlass is not null &&
+                    Ue2PbrMaterialRules.ComputeGlassParameters(
+                        welDoorGlass.DistortionStrength,
+                        welDoorGlass.OpacityTextureRef > 0 && welDoorGlass.OpacityTextureRef == welDoorGlass.AlbedoTextureRef && welDoorGlass.OpacityChannel != 0)
+                    is { Backlight: 0f, OpacityScale: <= 0.14f };
+
+                bool hasFiniteSheetingWaterTemplate = level.EffectEmitters.TryGetValue("sheetingwater", out var swTpl) &&
+                    swTpl.SubEmitters.Count > 0 &&
+                    swTpl.SubEmitters.All(s => s.IsOneShot);
+
+                check("polish_r3_1_welcome_door_glass_zero_backlight_and_finite_sheetingwater",
+                    doorGlassClear && hasFiniteSheetingWaterTemplate,
+                    $"doorGlassClear={doorGlassClear}, sheetingWater={hasFiniteSheetingWaterTemplate}");
+            }
+            else if (mapName == "1-Medical.bsm")
+            {
+                int normalMappedBubbleEmitters = level.PlacedEmitters.Count(e =>
+                    e.SubEmitters.Any(s =>
+                        s.MaterialRef > 0 &&
+                        level.Materials.TryGetValue(s.MaterialRef, out var mat) &&
+                        mat.NormalTextureRef > 0 &&
+                        s.BlendMode == EmitterBlendMode.Translucent));
+
+                check("polish_r3_1_medical_normal_mapped_translucent_bubble_emitters_present",
+                    normalMappedBubbleEmitters >= 1,
+                    $"normalMappedBubbles={normalMappedBubbleEmitters}");
             }
         }
     }
