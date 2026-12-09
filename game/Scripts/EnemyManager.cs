@@ -514,7 +514,7 @@ public sealed class EnemyManager
         bool clear = false;
         if (attack.CanAim(new(aimOffset.X, aimOffset.Y, aimOffset.Z)))
         {
-            using var shot = PhysicsRayQueryParameters3D.Create(muzzle, targetPoint, ScriptedPropSurfaces.GameRayMask);
+            using var shot = PhysicsRayQueryParameters3D.Create(muzzle, targetPoint, ScriptedPropSurfaces.GameTraceMask);
             shot.Exclude = _allHitRids;
             clear = space.IntersectRay(shot).Count == 0;
             if (clear) drone.BotMuzzle?.Aim(targetPoint);
@@ -875,7 +875,7 @@ public sealed class EnemyManager
             {
                 var q = PhysicsRayQueryParameters3D.Create(
                     e.Root.GlobalPosition + new Vector3(0, 1.35f, 0),
-                    playerPos + new Vector3(0, 1.25f, 0), ScriptedPropSurfaces.GameRayMask);
+                    playerPos + new Vector3(0, 1.25f, 0), ScriptedPropSurfaces.GameTraceMask);
                 q.Exclude = new Godot.Collections.Array<Rid> { e.HitBody.GetRid() };
                 var hit = spaceState.IntersectRay(q);
                 if (hit.Count > 0 && hit.TryGetValue("position", out var hp))

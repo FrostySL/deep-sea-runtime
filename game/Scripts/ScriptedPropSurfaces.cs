@@ -11,8 +11,12 @@ internal sealed class ScriptedPropSurfaces(BsmLevelData level, Dictionary<int, L
     internal const uint PawnLayer = 1u << 2;
     internal const uint WorldLayer = 1u << 3;
     internal const uint BlockingVolumeLayer = 1u << 4;
+    // Blocking volumes authored with bBlockZeroExtentTraces. Only GameTraceMask includes this layer.
+    internal const uint BlockingVolumeTraceLayer = 1u << 5;
     internal const uint PlayerCollisionMask = 1u | BlockingVolumeLayer;
-    internal const uint GameRayMask = ~(WorldLayer | BlockingVolumeLayer);
+    internal const uint GameRayMask = ~(WorldLayer | BlockingVolumeLayer | BlockingVolumeTraceLayer);
+    // Zero-extent line traces: weapon fire, use and sight checks.
+    internal const uint GameTraceMask = GameRayMask | BlockingVolumeTraceLayer;
     private readonly Dictionary<CollisionShape3D, uint> _owners = [];
     private readonly List<StaticBody3D> _movingSurfaces = [];
     private StaticBody3D? _world;

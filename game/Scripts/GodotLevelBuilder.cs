@@ -460,7 +460,8 @@ public static class GodotLevelBuilder
             }
         }
 
-        // 4c) Build BlockingVolume colliders on BlockingVolumeLayer (excluded from GameRayMask, active for PlayerCollisionMask)
+        // 4c) Build BlockingVolume colliders. BlockingVolumeLayer (player collision) takes volumes that stop swept
+        // shapes; BlockingVolumeTraceLayer (GameTraceMask) takes volumes that stop zero-extent traces.
         var blockingVolumeBodies = new Dictionary<int, CollisionObject3D>();
         var blockingVolumeShapes = new Dictionary<int, CollisionShape3D>();
         var blockingVolumesRoot = new Node3D { Name = "BlockingVolumes" };
@@ -497,7 +498,9 @@ public static class GodotLevelBuilder
             var body = new StaticBody3D
             {
                 Name = vol.Name,
-                CollisionLayer = ScriptedPropSurfaces.BlockingVolumeLayer,
+                CollisionLayer =
+                    (BlockingVolumeTraceRules.BlocksSweeps(vol) ? ScriptedPropSurfaces.BlockingVolumeLayer : 0u) |
+                    (BlockingVolumeTraceRules.BlocksLines(vol) ? ScriptedPropSurfaces.BlockingVolumeTraceLayer : 0u),
                 CollisionMask = 0u,
                 InputRayPickable = false
             };

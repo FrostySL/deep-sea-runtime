@@ -1198,7 +1198,7 @@ public partial class DeepSeaApp : Node3D
     {
         var from = _player.Camera.GlobalPosition;
         var to = from - _player.Camera.GlobalBasis.Z * maxRange;
-        var query = PhysicsRayQueryParameters3D.Create(from, to, ScriptedPropSurfaces.GameRayMask);
+        var query = PhysicsRayQueryParameters3D.Create(from, to, ScriptedPropSurfaces.GameTraceMask);
         query.Exclude = new Godot.Collections.Array<Rid> { _player.GetRid() };
         var result = GetWorld3D().DirectSpaceState.IntersectRay(query);
         if (result.Count > 0 && result.TryGetValue("position", out var posVar))
@@ -1375,8 +1375,10 @@ public partial class DeepSeaApp : Node3D
             _pendingFloorSnapCenter = null;
             if (!_player.MovementDisabled && !_player.Noclip)
             {
+                // The player stands on blocking volumes too, so the floor probe includes their layer.
                 var q = PhysicsRayQueryParameters3D.Create(center + new Vector3(0f, 0.35f, 0f),
-                    center - new Vector3(0f, 1.85f, 0f), ScriptedPropSurfaces.GameRayMask);
+                    center - new Vector3(0f, 1.85f, 0f),
+                    ScriptedPropSurfaces.GameRayMask | ScriptedPropSurfaces.BlockingVolumeLayer);
                 q.Exclude = new Godot.Collections.Array<Rid> { _player.GetRid() };
                 var hit = GetWorld3D().DirectSpaceState.IntersectRay(q);
                 if (hit.Count > 0 && hit.TryGetValue("position", out var hp))
