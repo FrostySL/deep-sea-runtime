@@ -331,11 +331,37 @@ public static class Ue2PbrMaterialRules
     /// Converts authored UE2 EmissiveBrightness on additive particle shaders (e.g. bright fire
     /// sparks/embers with EmissiveBrightness ~ 15) into an HDR luminance gain for Forward+ bloom.
     /// </summary>
-    public static float ComputeParticleEmissiveGain(float emissiveBrightness)
+    public static float ComputeParticleEmissiveGain(float emissiveBrightness) =>
+        ComputeParticleEmissiveGain(emissiveBrightness, isLargeTexturedSprite: false);
+
+    /// <summary>
+    /// Overload that moderates HDR gain on large overlapping textured fire sprites (e.g. 0.5m+
+    /// fire-core clouds) so dense flame banks stay rich orange-gold instead of clipping flat white,
+    /// while compact sparks and embers retain full HDR bloom gain.
+    /// </summary>
+    public static float ComputeParticleEmissiveGain(float emissiveBrightness, bool isLargeTexturedSprite)
     {
         if (!float.IsFinite(emissiveBrightness) || emissiveBrightness <= 1.2f)
             return 1.0f;
-        return Math.Clamp(1.0f + MathF.Log2(emissiveBrightness) * 0.55f, 1.0f, 3.2f);
+        float fullGain = Math.Clamp(1.0f + MathF.Log2(emissiveBrightness) * 0.55f, 1.0f, 3.2f);
+        return isLargeTexturedSprite
+            ? Math.Clamp(1.0f + (fullGain - 1.0f) * 0.22f, 1.0f, 1.45f)
+            : fullGain;
+    }
+
+    /// <summary>
+    /// Computes smooth range, energy multiplier, and attenuation for compact outdoor night-ocean
+    /// fixtures (e.g. exterior stair lanterns) so they illuminate steps, shoreline mist, and
+    /// grazing ocean water reflections without hard spherical wall-cutoff rings.
+    /// </summary>
+    public static (float RangeMeters, float EnergyMultiplier, float Attenuation) ComputeNightOceanCompactFixtureLight(
+        float rawRangeMeters,
+        float brightness)
+    {
+        float safeRange = float.IsFinite(rawRangeMeters) && rawRangeMeters > 0.1f ? rawRangeMeters : 2.5f;
+        float range = Math.Clamp(MathF.Max(safeRange * 6.0f, 28.0f), 24.0f, 36.0f);
+        float energyMult = brightness <= 0.60f ? 3.50f : 3.15f;
+        return (range, energyMult, 0.82f);
     }
 
     /// <summary>

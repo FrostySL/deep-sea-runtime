@@ -131,7 +131,7 @@ public sealed class PackageEmitterPlayer
     private readonly Shader? _addShader;
     private readonly Shader? _addLitShader;
     private readonly Shader? _distortionShader;
-    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UnlitAddLift, bool IsDynamic, bool RadialSoftMask, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
+    private readonly Dictionary<(int MatRef, int TexRef, EmitterBlendMode Blend, int SubU, int SubV, bool Loop, bool Lit, bool UnlitAddLift, bool IsDynamic, bool RadialSoftMask, bool LargeTexturedSprite, bool UseNormal, int Nx, int Ny, int Nz), Material> _materialCache = new();
     private readonly List<PlacedEmitterEntry> _placed = new();
     private readonly Dictionary<int, PlacedEmitterEntry> _placedByActorRef = new();
     private readonly Dictionary<string, List<PlacedEmitterEntry>> _placedByLabel = new(StringComparer.OrdinalIgnoreCase);
@@ -597,9 +597,10 @@ public sealed class PackageEmitterPlayer
         }
         else
         {
-            bool ribbonNeedsRadialFallback = isRibbon && sub.MaterialRef == 0 && sub.TextureRef == 0;
-            var mat = GetOrCreateParticleMaterial(sub, !oneShot, isEffectSpawn, radialSoftMask: ribbonNeedsRadialFallback);
             var (width, height, sMin, sMax) = ComputeSpriteQuadSizeAndScale(sub);
+            bool isLargeTexturedSprite = MathF.Max(width, height) >= 0.25f;
+            bool ribbonNeedsRadialFallback = isRibbon && sub.MaterialRef == 0 && sub.TextureRef == 0;
+            var mat = GetOrCreateParticleMaterial(sub, !oneShot, isEffectSpawn, radialSoftMask: ribbonNeedsRadialFallback, isLargeTexturedSprite: isLargeTexturedSprite);
             bool isBrightSpark = sub.BlendMode == EmitterBlendMode.Additive &&
                                  sub.MaterialRef > 0 && _level is not null &&
                                  _level.Materials.TryGetValue(sub.MaterialRef, out var sparkMat) &&
@@ -908,11 +909,11 @@ public sealed class PackageEmitterPlayer
         return (width, height, scaleMin, 1f);
     }
 
-    private Material GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook, bool isDynamicEffect = false, bool radialSoftMask = false)
+    private Material GetOrCreateParticleMaterial(SubEmitterTemplate sub, bool loopFlipbook, bool isDynamicEffect = false, bool radialSoftMask = false, bool isLargeTexturedSprite = false)
     {
         bool effectiveLoop = loopFlipbook && !sub.UseRandomSubdivision;
         bool wantsLit = sub.EnablePerPixelLighting || (!sub.ActorUnlit && sub.EnableVertexLighting);
-        bool unlitAddLift = sub.BlendMode == EmitterBlendMode.Additive && (sub.ActorUnlit || isDynamicEffect);
+        bool unlitAddLift = sub.BlendMode == EmitterBlendMode.Additive && (!wantsLit || sub.ActorUnlit || isDynamicEffect);
         bool useProjectionNormal = sub.DirectionUsage is ParticleDirectionUsage.Normal
             or ParticleDirectionUsage.UpAndNormal
             or ParticleDirectionUsage.RightAndNormal;
@@ -920,7 +921,7 @@ public sealed class PackageEmitterPlayer
         int nx = useProjectionNormal ? (int)MathF.Round(pn.X * 100f) : 0;
         int ny = useProjectionNormal ? (int)MathF.Round(pn.Y * 100f) : 100;
         int nz = useProjectionNormal ? (int)MathF.Round(pn.Z * 100f) : 0;
-        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, unlitAddLift, isDynamicEffect, radialSoftMask, useProjectionNormal, nx, ny, nz);
+        var key = (sub.MaterialRef, sub.TextureRef, sub.BlendMode, sub.SubdivisionsU, sub.SubdivisionsV, effectiveLoop, wantsLit, unlitAddLift, isDynamicEffect, radialSoftMask, isLargeTexturedSprite, useProjectionNormal, nx, ny, nz);
         if (_materialCache.TryGetValue(key, out var cached))
             return cached;
 
@@ -1063,8 +1064,11 @@ public sealed class PackageEmitterPlayer
                         opChannel = 0;
                     }
 
-                    tint = resolvedMat.AlbedoTextureRef == 0 && resolvedMat.EmissionTextureRef > 0
-                        ? PickNonBlackTint(resolvedMat.EmissiveColor, Colors.White)
+                    bool preferEmissiveTint = effectiveBlend == EmitterBlendMode.Additive &&
+                                              resolvedMat.EmissionTextureRef > 0 &&
+                                              resolvedMat.EmissiveBrightness > 1.2f;
+                    tint = (resolvedMat.AlbedoTextureRef == 0 && resolvedMat.EmissionTextureRef > 0) || preferEmissiveTint
+                        ? PickNonBlackTint(resolvedMat.EmissiveColor, PickNonBlackTint(resolvedMat.DiffuseColor, Colors.White))
                         : PickNonBlackTint(resolvedMat.DiffuseColor, Colors.White);
                 }
             }
@@ -1117,7 +1121,9 @@ public sealed class PackageEmitterPlayer
             {
                 if (!useLitAdd)
                 {
-                    float emGain = DeepSea.Core.Ue2PbrMaterialRules.ComputeParticleEmissiveGain(resolvedMat?.EmissiveBrightness ?? 0f);
+                    bool moderateLargeFireCore = isLargeTexturedSprite && hasAlbedo && resolvedMat is { AlbedoTextureRef: > 0 };
+                    float emGain = DeepSea.Core.Ue2PbrMaterialRules.ComputeParticleEmissiveGain(
+                        resolvedMat?.EmissiveBrightness ?? 0f, moderateLargeFireCore);
                     shMat.SetShaderParameter("albedo_gamma_lift", unlitAddLift ? 0.55f : (isDynamicEffect ? 0.62f : 1.0f));
                     shMat.SetShaderParameter("emissive_gain", emGain);
                     if (isDynamicEffect)

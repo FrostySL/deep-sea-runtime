@@ -371,11 +371,13 @@ public sealed class GodotMaterialFactory
         mat.SetShaderParameter("has_beam_tex", tex is not null);
         if (tex is not null) mat.SetShaderParameter("beam_tex", tex);
         mat.SetShaderParameter("beam_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
-        float beamEnergy = m.EmissiveBrightness <= 1.5f
+        float beamEnergy = m.EmissiveBrightness <= 0.85f
             ? Math.Clamp(m.EmissiveBrightness * 0.48f, 0.14f, 0.58f)
-            : (m.EmissiveBrightness >= 2.5f
-                ? Math.Clamp(0.24f + MathF.Log2(m.EmissiveBrightness) * 0.042f, 0.24f, 0.34f)
-                : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.66f));
+            : (m.EmissiveBrightness <= 1.5f
+                ? Math.Clamp(0.68f + (m.EmissiveBrightness - 0.85f) * 0.40f, 0.68f, 0.80f)
+                : (m.EmissiveBrightness >= 2.5f
+                    ? Math.Clamp(0.28f + MathF.Log2(m.EmissiveBrightness) * 0.040f, 0.28f, 0.39f)
+                    : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.66f)));
         mat.SetShaderParameter("beam_energy", beamEnergy);
         ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true);
         return mat;
@@ -508,8 +510,11 @@ public sealed class GodotMaterialFactory
         bool looksRoughMasonryOrConcrete = ContainsAny(leafName, "masonry", "scumble", "heavygranite", "granitebrick",
                                                "granite", "travertine", "slate", "stone", "concrete") &&
                                            !ContainsAny(leafName, "polished", "wet", "marble", "tile", "porcelain", "ceramic");
-        bool looksWetOrPolishedStone = ContainsAny(leafName, "marble", "tile", "porcelain", "ceramic", "wet", "polished") ||
-                                       (isStoneSurfaceType && hasSpecDetail && !looksRoughMasonryOrConcrete);
+        bool isClothSurfaceType = m.SurfaceType is "ThickCloth" or "ThinCloth" or "Carpet";
+        bool looksWetOrPolishedStone = !isClothSurfaceType &&
+                                       (ContainsAny(leafName, "marble", "tile", "porcelain", "ceramic", "wet", "polished") ||
+                                        (isStoneSurfaceType && hasSpecDetail && !looksRoughMasonryOrConcrete));
+        bool looksWetCloth = isClothSurfaceType && ContainsAny(leafName, "wet");
         bool looksMetallic = !looksCharacterOrSkin && !looksMatteTextileOrStone &&
                              ((isMetalSurfaceType && !looksExplicitNonMetal) ||
                               looksStatueOrDecorativeMetal ||
@@ -531,6 +536,14 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("glass_grime_power", glass.GrimePower);
             mat.SetShaderParameter("glass_backlight", glass.Backlight);
             mat.SetShaderParameter("glass_tint", new Vector3(glass.TintR, glass.TintG, glass.TintB));
+        }
+        else if (looksWetCloth)
+        {
+            // Waterlogged cloth/leather debris (e.g. Debris_Luggage*_Wet with high legacy Phong
+            // specBr=20, gloss=512) retains subtle damp sheen without turning into glowing plastic.
+            mat.SetShaderParameter("base_roughness", 0.66f);
+            mat.SetShaderParameter("base_metallic", 0.0f);
+            mat.SetShaderParameter("base_specular", 0.18f);
         }
         else if (looksMatteTextileOrStone && !looksWetOrPolishedStone)
         {
@@ -673,8 +686,10 @@ public sealed class GodotMaterialFactory
         {
             if (hasBoundSpecMask)
             {
-                mat.SetShaderParameter("spec_mask_gain",
-                    DeepSea.Core.Ue2PbrMaterialRules.ComputeSpecularMaskGain(m.SpecularBrightness));
+                float maskGain = DeepSea.Core.Ue2PbrMaterialRules.ComputeSpecularMaskGain(m.SpecularBrightness);
+                if (looksWetCloth)
+                    maskGain = MathF.Min(maskGain, 1.15f);
+                mat.SetShaderParameter("spec_mask_gain", maskGain);
             }
             // UE2 tinted SpecularColor (e.g. warm golden specular on wet shaft stone/relief metal
             // and brass medallions) tints direct specular reflection in light() without altering

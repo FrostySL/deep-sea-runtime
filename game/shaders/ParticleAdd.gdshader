@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded, fog_disabled;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D opacity_tex : filter_linear_mipmap, repeat_disable;
@@ -83,19 +83,19 @@ void fragment() {
             * smoothstep(0.0, 0.06, 1.0 - tile_local_uv.y);
     }
     float rad_dist = length(tile_local_uv - vec2(0.5)) * 2.0;
-    float inner_rad = emissive_gain > 1.3 ? 0.32 : (radial_soft_mask ? 0.45 : 0.72);
+    float inner_rad = emissive_gain > 1.3 ? 0.30 : (radial_soft_mask ? 0.42 : 0.48);
     edge_mask *= smoothstep(1.0, inner_rad, rad_dist);
     float eff_op = (has_albedo_tex && has_opacity_tex) ? sqrt(max(op, 0.0)) : op;
     // UE2 DX9 unlit additive sprites blend in gamma space; recover Forward+ sRGB-to-linear
     // warmth with saturation-preserving lift so dense fire tongues build vivid orange-gold cores
-    // and high-EmissiveBrightness embers/sparks trigger crisp Screen bloom halos.
-    vec3 alb_clean = has_albedo_tex ? max(alb.rgb - vec3(0.002), vec3(0.0)) : vec3(1.0);
+    // without clipping flat white, while high-EmissiveBrightness sparks trigger crisp Screen bloom.
+    vec3 alb_clean = has_albedo_tex ? max(alb.rgb - vec3(0.005), vec3(0.0)) : vec3(1.0);
     vec3 base_col = alb_clean * material_tint.rgb * max(COLOR.rgb, vec3(0.0));
     float peak = max(base_col.r, max(base_col.g, base_col.b));
     if (albedo_gamma_lift < 0.99 && peak > 0.001) {
-        vec3 chroma = pow(clamp(base_col / peak, vec3(0.0), vec3(1.0)), vec3(1.28));
-        float mag_lift = min(pow(peak, albedo_gamma_lift - 1.0), 1.95);
-        ALBEDO = chroma * (peak * mag_lift * 1.38 * emissive_gain);
+        vec3 chroma = pow(clamp(base_col / peak, vec3(0.0), vec3(1.0)), vec3(1.40));
+        float mag_lift = min(pow(peak, albedo_gamma_lift - 1.0), 1.65);
+        ALBEDO = chroma * (peak * mag_lift * 1.08 * emissive_gain);
     } else {
         ALBEDO = base_col * emissive_gain;
     }

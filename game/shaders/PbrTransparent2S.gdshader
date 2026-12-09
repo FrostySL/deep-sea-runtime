@@ -130,12 +130,12 @@ void fragment() {
         vec3 raw_em = texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m;
         vec3 comp_em = compress_neon_hdr(raw_em);
         float frag_dist = length(VERTEX);
-        if (frag_dist > 185.0 && glass_backlight <= 0.001) {
-            float far_fade = smoothstep(185.0, 365.0, frag_dist);
+        if (frag_dist > 165.0 && glass_backlight <= 0.001) {
+            float far_fade = smoothstep(165.0, 310.0, frag_dist);
             float ep = max(comp_em.r, max(comp_em.g, comp_em.b));
             if (ep > 0.001) {
-                float ldr_cap = mix(ep, min(ep, 0.36), far_fade);
-                comp_em *= (ldr_cap / ep) * mix(1.0, 0.16, far_fade);
+                float far_cap = mix(ep, min(ep, 1.08), far_fade);
+                comp_em *= (far_cap / ep);
             }
         }
         em_total += comp_em;

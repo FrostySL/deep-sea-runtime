@@ -67,8 +67,8 @@ void fragment() {
 
     ALBEDO = mix(deep_color.rgb, horizon_color.rgb, clamp(fresnel * 0.88 + 0.06, 0.0, 1.0));
     NORMAL_MAP = n_blend;
-    NORMAL_MAP_DEPTH = normal_strength * 1.18;
-    ROUGHNESS = mix(0.11, 0.036, clamp(fresnel * 0.55 + oil_spec * 0.45, 0.0, 1.0));
+    NORMAL_MAP_DEPTH = normal_strength * 1.15;
+    ROUGHNESS = mix(0.155, 0.062, clamp(fresnel * 0.55 + oil_spec * 0.45, 0.0, 1.0));
     METALLIC = 0.06;
     SPECULAR = mix(0.84, 0.98, oil_spec);
 }

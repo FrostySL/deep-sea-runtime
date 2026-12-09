@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_add, depth_draw_never, cull_disabled, diffuse_lambert_wrap, ambient_light_disabled;
+render_mode blend_add, depth_draw_never, cull_disabled, diffuse_lambert_wrap, ambient_light_disabled, fog_disabled;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D opacity_tex : filter_linear_mipmap, repeat_disable;
@@ -97,7 +97,10 @@ void fragment() {
     }
 
     float eff_op = (has_albedo_tex && has_opacity_tex) ? sqrt(max(op, 0.0)) : op;
-    vec3 alb_clean = has_albedo_tex ? max(alb.rgb - vec3(0.002), vec3(0.0)) : vec3(1.0);
+    vec3 alb_clean = has_albedo_tex ? max(alb.rgb - vec3(0.005), vec3(0.0)) : vec3(1.0);
+    if (!has_opacity_tex && opacity_channel == 0 && has_albedo_tex) {
+        eff_op *= smoothstep(0.0, 0.14, max(alb_clean.r, max(alb_clean.g, alb_clean.b)));
+    }
     ALBEDO = alb_clean * material_tint.rgb * max(COLOR.rgb, vec3(0.0));
     ROUGHNESS = 0.92;
     SPECULAR = 0.02;

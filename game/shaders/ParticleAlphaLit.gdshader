@@ -110,17 +110,17 @@ void fragment() {
     } else if (!has_albedo_tex) {
         // Pure opacity-masked coastal/atmospheric mist (e.g. LowMist_Shader): softly catches
         // nocturnal moonlight and warm lanterns without brightening textured crash smoke.
-        ALBEDO = base_color * 0.92;
+        ALBEDO = base_color * 0.94;
         ROUGHNESS = 0.92;
         SPECULAR = 0.04;
-        EMISSION = base_color * 0.048;
+        EMISSION = base_color * 0.072;
     } else {
         ALBEDO = base_color * 0.62;
         ROUGHNESS = 0.90;
         SPECULAR = 0.04;
         EMISSION = base_color * 0.004;
     }
-    float alpha_scale = has_normal_tex ? 0.72 : 0.76;
+    float alpha_scale = has_normal_tex ? 0.72 : (!has_albedo_tex ? 0.88 : 0.76);
     ALPHA = clamp(op * edge_mask * depth_fade * material_tint.a * COLOR.a * alpha_scale, 0.0, 0.88);
 }
 

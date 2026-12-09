@@ -73,9 +73,15 @@ vec3 compress_neon_hdr(vec3 raw_em) {
     float color_w = smoothstep(0.14, 0.34, sat);
     vec3 pure_hue = (chroma - vec3(min_ch)) / max(1.0 - min_ch, 0.001);
     float desat_undo = color_w * clamp((peak - 0.65) * 0.72, 0.0, 0.95);
-    vec3 vivid_chroma = mix(chroma, pure_hue, desat_undo);
-    float max_peak = mix(2.25, 1.22, smoothstep(0.28, 0.52, sat));
-    float compressed_peak = 0.65 + log(1.0 + (peak - 0.65) * 0.50) * 0.58;
+    float warm_incand = smoothstep(1.35, 2.80, peak)
+        * smoothstep(0.10, 0.24, chroma.g)
+        * (1.0 - smoothstep(0.62, 0.92, chroma.b))
+        * smoothstep(0.92, 0.99, chroma.r);
+    vec3 vivid_chroma = mix(mix(chroma, pure_hue, desat_undo), chroma, warm_incand * 0.55);
+    float max_peak = mix(mix(2.25, 1.38, smoothstep(0.28, 0.52, sat)), 6.40, warm_incand);
+    float neon_peak = 0.65 + log(1.0 + (peak - 0.65) * 0.55) * 0.64;
+    float lamp_peak = 0.65 + log(1.0 + (peak - 0.65) * 2.20) * 2.45;
+    float compressed_peak = mix(neon_peak, lamp_peak, warm_incand);
     return vivid_chroma * min(compressed_peak, max_peak);
 }
 
@@ -143,16 +149,16 @@ void fragment() {
         float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.4);
         em += texture(rim_tex, anim_uv).rgb * fresnel * rim_energy;
     }
-    // Converge far-distance emissive HDR toward fog-matching LDR pre-fog so ultra-distant
-    // skyscraper windows dissolve smoothly together with their building hulls instead of floating
-    // detached in deep-sea haze, while mid-canyon neon signs (<= 180m) stay full brilliance.
+    // Gently converge high-HDR emissives past 165m toward a clean 1.08 ceiling so mid-distant
+    // tower windows stay softly veiled in deep-sea fog while central Art Deco hero windows remain
+    // readable and FogDensity=1.0 extinguishes far hulls and windows together cleanly.
     float frag_dist = length(VERTEX);
-    if (frag_dist > 185.0) {
-        float far_fade = smoothstep(185.0, 365.0, frag_dist);
+    if (frag_dist > 165.0) {
+        float far_fade = smoothstep(165.0, 310.0, frag_dist);
         float em_pk = max(em.r, max(em.g, em.b));
         if (em_pk > 0.001) {
-            float ldr_cap = mix(em_pk, min(em_pk, 0.36), far_fade);
-            em *= (ldr_cap / em_pk) * mix(1.0, 0.16, far_fade);
+            float far_cap = mix(em_pk, min(em_pk, 1.08), far_fade);
+            em *= (far_cap / em_pk);
         }
     }
     EMISSION = em;

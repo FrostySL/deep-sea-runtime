@@ -27,6 +27,7 @@ internal static class LighthousePolishTests
         CheckReviewRound3GlassParticleGainAndEmitterContracts(check);
         CheckReviewRound4EffectDedupTemplateLifetimeVistaLightsAndExplosiveness(check);
         CheckReviewRound5Dxt5nGlassAndVistaAttenuationContracts(check);
+        CheckReviewRound6FireGainNightOceanFixturesAndMistContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -46,6 +47,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsReviewRound3GlassEmittersSparksAndSpawns(originalRoot, check);
         CheckThreeMapsReviewRound4WindowEmissionWirePaletteDoorAndWake(originalRoot, check);
         CheckThreeMapsReviewRound5Dxt5nNormalMapsAndMaterials(originalRoot, check);
+        CheckThreeMapsReviewRound6OceanMistWetClothHeroTowerAndBeams(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -2170,6 +2172,121 @@ internal static class LighthousePolishTests
                 check("polish_r5_1_medical_dxt5n_normals_and_calm_water",
                     dxt5nTextures.Count >= 60 && allFullMips && hasCalmWaterNormal,
                     $"dxt5n={dxt5nTextures.Count}, fullMips={allFullMips}, calmWater={hasCalmWaterNormal}");
+            }
+        }
+    }
+
+    private static void CheckReviewRound6FireGainNightOceanFixturesAndMistContracts(Action<string, bool, string?> check)
+    {
+        float smallSparkGain = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(15f, isLargeTexturedSprite: false);
+        float largeFireCoreGain = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(10f, isLargeTexturedSprite: true);
+        float zeroGain = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(0f, isLargeTexturedSprite: true);
+        float nanGain = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(float.NaN, isLargeTexturedSprite: true);
+        float thresholdGain = Ue2PbrMaterialRules.ComputeParticleEmissiveGain(1.2f, isLargeTexturedSprite: true);
+
+        bool fireGainOk = smallSparkGain >= 2.8f &&
+                          largeFireCoreGain is >= 1.25f and <= 1.45f &&
+                          largeFireCoreGain < smallSparkGain &&
+                          zeroGain == 1.0f && nanGain == 1.0f && thresholdGain == 1.0f;
+
+        var lanternDim = Ue2PbrMaterialRules.ComputeNightOceanCompactFixtureLight(5.12f, 0.40f);
+        var lanternStd = Ue2PbrMaterialRules.ComputeNightOceanCompactFixtureLight(2.56f, 0.88f);
+        var lanternBad = Ue2PbrMaterialRules.ComputeNightOceanCompactFixtureLight(float.NaN, 0.88f);
+
+        bool fixtureOk = lanternStd.RangeMeters is >= 24f and <= 36f &&
+                         lanternDim.RangeMeters >= lanternStd.RangeMeters &&
+                         lanternStd.Attenuation is >= 0.70f and <= 1.25f &&
+                         lanternDim.EnergyMultiplier > lanternStd.EnergyMultiplier &&
+                         lanternStd.EnergyMultiplier >= 2.5f &&
+                         float.IsFinite(lanternBad.RangeMeters) && lanternBad.RangeMeters >= 24f;
+
+        check("polish_r6_large_fire_core_gain_and_night_ocean_compact_fixtures",
+            fireGainOk && fixtureOk,
+            $"spark={smallSparkGain:F2}, fireCore={largeFireCoreGain:F2}, stdLantern=({lanternStd.RangeMeters:F1}m,{lanternStd.EnergyMultiplier:F2}x,a={lanternStd.Attenuation:F2}), dimLantern=({lanternDim.RangeMeters:F1}m,{lanternDim.EnergyMultiplier:F2}x)");
+    }
+
+    private static void CheckThreeMapsReviewRound6OceanMistWetClothHeroTowerAndBeams(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+            BspModel? bsp = null;
+            if (level.Package is not null)
+            {
+                try
+                {
+                    var link = BspModelReader.ReadLevelLink(level.Package);
+                    bsp = BspModelReader.ReadBspModel(level.Package, link.ModelExportRef);
+                }
+                catch (InvalidDataException) { }
+            }
+            var atm = new AtmosphereDirector(level, bsp);
+
+            int outdoorShorelineMistCount = level.PlacedEmitters.Count(em =>
+            {
+                if (em.InitiallyHidden || !(em.Tag?.Equals("Arc_KillFog", StringComparison.OrdinalIgnoreCase) ?? false))
+                    return false;
+                var z = atm.ResolveZoneAt(em.Position);
+                return z is not null && z.DistanceFogEnabled && z.FogEndMeters >= 200f &&
+                       string.IsNullOrWhiteSpace(z.ReverbName) &&
+                       z.FogColor.Gf < 0.20f && z.FogColor.Bf < 0.20f;
+            });
+
+            if (mapName == "0-Lighthouse.bsm")
+            {
+                int wetClothLuggage = level.Materials.Values.Count(m =>
+                    m.FullName.Contains("Luggage", StringComparison.OrdinalIgnoreCase) &&
+                    m.FullName.Contains("Wet", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(m.SurfaceType, "ThickCloth", StringComparison.OrdinalIgnoreCase));
+
+                bool hasHeroTowerEmission = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("Int_ToyCity.H_Diffuse_shader", StringComparison.OrdinalIgnoreCase) &&
+                    m.EmissionTextureRef > 0 && m.EmissiveMaskRef > 0 && m.EmissiveBrightness >= 1.5f);
+
+                bool hasMidTownCanyonBeam = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("MidTown_ShaderBeams", StringComparison.OrdinalIgnoreCase) &&
+                    m.ShaderKind == MaterialShaderKind.LightBeam &&
+                    m.EmissiveBrightness is > 0.85f and <= 1.5f);
+
+                bool hasWarmHangingLantern = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("HangingLamp_Shader", StringComparison.OrdinalIgnoreCase) &&
+                    m.EmissiveBrightness >= 5.0f && m.EmissiveColor.R > m.EmissiveColor.G && m.EmissiveColor.G > m.EmissiveColor.B);
+
+                bool hasFireCoreAdditive = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("FireCore_Shader", StringComparison.OrdinalIgnoreCase) &&
+                    m.AlbedoTextureRef > 0 && m.EmissionTextureRef > 0 && m.EmissiveBrightness >= 5.0f);
+
+                check("polish_r6_0_lighthouse_shoreline_mist_wet_cloth_hero_tower_and_canyon_beam",
+                    outdoorShorelineMistCount >= 6 && wetClothLuggage >= 3 &&
+                    hasHeroTowerEmission && hasMidTownCanyonBeam && hasWarmHangingLantern && hasFireCoreAdditive,
+                    $"shoreMist={outdoorShorelineMistCount}, wetCloth={wetClothLuggage}, hero={hasHeroTowerEmission}, canyonBeam={hasMidTownCanyonBeam}, lantern={hasWarmHangingLantern}, fireCore={hasFireCoreAdditive}");
+            }
+            else if (mapName == "1-Welcome.bsm")
+            {
+                int canyonFloorBeams = level.Materials.Values.Count(m =>
+                    m.ShaderKind == MaterialShaderKind.LightBeam &&
+                    m.EmissiveBrightness is > 0.85f and <= 1.5f);
+
+                check("polish_r6_1_welcome_zero_outdoor_shoreline_mist_and_canyon_floor_beams",
+                    outdoorShorelineMistCount == 0 && canyonFloorBeams == 0,
+                    $"shoreMist={outdoorShorelineMistCount}, canyonFloorBeams={canyonFloorBeams}");
+            }
+            else if (mapName == "1-Medical.bsm")
+            {
+                int boostedBeams = level.Materials.Values.Count(m =>
+                    m.ShaderKind == MaterialShaderKind.LightBeam &&
+                    m.EmissiveBrightness > 0.85f);
+
+                check("polish_r6_1_medical_zero_outdoor_shoreline_mist_and_unboosted_interior_beams",
+                    outdoorShorelineMistCount == 0 && boostedBeams == 0,
+                    $"shoreMist={outdoorShorelineMistCount}, boostedBeams={boostedBeams}");
             }
         }
     }

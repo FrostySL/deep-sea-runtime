@@ -45,7 +45,7 @@ void fragment() {
                         smoothstep(0.0, 0.12, UV.y) * smoothstep(1.0, 0.88, UV.y);
         tex_mask *= uv_edge;
     }
-    float edge_exp = 1.25;
+    float edge_exp = is_static_card ? 0.72 : 1.25;
     float edge_fade = pow(clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), edge_exp);
 
     // Subtle dust shimmer
