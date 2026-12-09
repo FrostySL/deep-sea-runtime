@@ -86,7 +86,7 @@ test('requires attribution when an incomplete draft becomes ready', async () => 
 
 function largePr() {
   const ex = example({ purpose: 'feature', issue: '#123', reviewOrder: 'Read the parser before the test fixture.' })
-  ex.pr.additions = 501
+  ex.pr.additions = 1001
   ex.pr.labels.push({ name: 'large-pr-approved' })
   ex.events.push({ event: 'labeled', id: 5, created_at: '2026-04-03T00:00:00Z', label: { name: 'large-pr-approved' }, actor: { id: 42 } })
   return ex

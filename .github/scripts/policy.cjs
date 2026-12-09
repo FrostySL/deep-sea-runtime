@@ -113,7 +113,7 @@ function inspectPolicy(pr, { base, head, template }, faults) {
     throw new Error('Incomplete pull request metadata.')
   }
 
-  const large = pr.additions + pr.deletions > 500 || pr.changed_files > 15
+  const large = pr.additions + pr.deletions > 1000 || pr.changed_files > 20
   const labels = new Set(pr.labels.map(l => l.name))
   if (labels.has('out-of-scope')) faults.add('A maintainer marked this change as outside the base-game scope.')
   if (labels.has('needs-evidence')) faults.add('A maintainer requested additional evidence.')
@@ -200,7 +200,7 @@ function inspectPolicy(pr, { base, head, template }, faults) {
   if (!purpose) faults.add('Complete Change purpose with exactly one of bugfix, feature or maintenance.')
   const requiresApproval = large
   if (large && !issue) {
-    faults.add('Link a repository issue for any PR over 500 changed lines or 15 files.')
+    faults.add('Link a repository issue for any PR over 1000 changed lines or 20 files.')
   }
   if (requiresApproval && !labels.has('large-pr-approved')) {
     faults.add('Ask a maintainer to confirm the agreed scope with the large-pr-approved label.')
