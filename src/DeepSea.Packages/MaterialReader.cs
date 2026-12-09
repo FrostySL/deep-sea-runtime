@@ -52,6 +52,10 @@ public sealed record ResolvedMaterial(
     public int DustTextureRef { get; init; }
     public float BackFadeDistance { get; init; }
     public float NearClipFadeDistance { get; init; }
+    public int SubsurfaceTextureRef { get; init; }
+    public int SubsurfaceMaskRef { get; init; }
+    public int SubsurfaceMaskChannel { get; init; }
+    public UnrealColor SubsurfaceColor { get; init; } = new(255, 255, 255, 255);
     public float DistortionStrength { get; init; }
     public string? SurfaceType { get; init; }
     public IReadOnlyList<MaterialSequenceFrame>? SequenceFrames { get; init; }
@@ -320,6 +324,10 @@ public static class MaterialReader
                 emMaskCh = emm.Channel;
             }
 
+            int subTex = ResolveTex(props.GetObjectRef("Subsurface", 0));
+            var (subMaskRef, subMaskCh) = ResolveMask("SubsurfaceMask");
+            var subColor = props.GetColor("SubsurfaceColor2x") ?? new UnrealColor(255, 255, 255, 255);
+
             int blendVal = props.GetInt("OutputBlending", 0);
             bool maskedFlag = props.GetBool("Masked", false) || props.GetBool("bMasked", false);
             var outputBlendMode = blendVal switch
@@ -467,6 +475,10 @@ public static class MaterialReader
                 DustTextureRef = dustTex,
                 BackFadeDistance = backFadeDistance,
                 NearClipFadeDistance = nearClipFadeDistance,
+                SubsurfaceTextureRef = subTex,
+                SubsurfaceMaskRef = subMaskRef,
+                SubsurfaceMaskChannel = subMaskCh,
+                SubsurfaceColor = subColor,
                 DistortionStrength = distortionStrength,
                 SurfaceType = surfaceType,
                 DiffuseUvAnimator = diffuseUvAnim,

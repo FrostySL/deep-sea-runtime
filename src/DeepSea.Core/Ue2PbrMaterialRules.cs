@@ -24,6 +24,17 @@ public readonly record struct LitParticleSurfaceParams(
     float NormalDepth,
     float SoftDepthMeters);
 
+public readonly record struct SubsurfaceMaterialParameters(
+    bool Enabled,
+    float ColorR,
+    float ColorG,
+    float ColorB,
+    float Strength);
+
+public readonly record struct WetFaunaSurfaceParameters(
+    float Roughness,
+    float Specular);
+
 public readonly record struct ColorCyclePair(
     UnrealColor ColorA,
     UnrealColor ColorB);
@@ -571,4 +582,76 @@ public static class Ue2PbrMaterialRules
         specularTextureRef != albedoTextureRef &&
         specularTextureRef != normalTextureRef &&
         !specularTextureIsDxt5n;
+
+    /// <summary>
+    /// Gates UE2 Subsurface transmission strictly on an explicit Subsurface texture while
+    /// rejecting architectural stone/marble materials and pathological pure-primary tints
+    /// (e.g. 1-Welcome marble_tile_01_Material SubsurfaceColor2x=(255,0,0)), enabling purely
+    /// light-driven backlit transmission on organic underwater fauna (GiantSquid, DeepSeaGrouper).
+    /// </summary>
+    public static SubsurfaceMaterialParameters ComputeSubsurfaceParameters(
+        int subsurfaceTextureRef,
+        UnrealColor subsurfaceColor,
+        bool isArchitecturalStoneOrTile)
+    {
+        if (subsurfaceTextureRef <= 0 || isArchitecturalStoneOrTile)
+            return new SubsurfaceMaterialParameters(false, 0f, 0f, 0f, 0f);
+
+        float r = Math.Clamp(subsurfaceColor.Rf, 0f, 1f);
+        float g = Math.Clamp(subsurfaceColor.Gf, 0f, 1f);
+        float b = Math.Clamp(subsurfaceColor.Bf, 0f, 1f);
+        float maxC = MathF.Max(r, MathF.Max(g, b));
+        float minC = MathF.Min(r, MathF.Min(g, b));
+        if (maxC <= 0.01f)
+            return new SubsurfaceMaterialParameters(false, 0f, 0f, 0f, 0f);
+
+        float saturation = (maxC - minC) / maxC;
+        if (saturation > 0.85f)
+            return new SubsurfaceMaterialParameters(false, 0f, 0f, 0f, 0f);
+
+        float strength = Math.Clamp(0.45f + maxC * 0.45f, 0.40f, 0.90f);
+        return new SubsurfaceMaterialParameters(true, r / maxC, g / maxC, b / maxC, strength);
+    }
+
+    /// <summary>
+    /// Identifies organic underwater fauna shaders (e.g. GiantSquid, Whale, DeepSeaGrouper, FishSchool)
+    /// that require wet dielectric roughness calibration rather than dry architectural concrete floors.
+    /// </summary>
+    public static bool IsWetSeaFaunaMaterial(
+        string? fullName,
+        bool hasValidatedSubsurface,
+        bool isStoneOrMetalOrCloth)
+    {
+        if (isStoneOrMetalOrCloth)
+            return false;
+        if (hasValidatedSubsurface)
+            return true;
+        if (string.IsNullOrWhiteSpace(fullName))
+            return false;
+        if (fullName.Contains("mask", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return fullName.Contains("squid", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("whale", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("grouper", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("wetfish", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("fishschool", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("shark", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Calibrates wet dielectric roughness and specular response for underwater sea fauna
+    /// from authored Glossiness and SpecularBrightness without turning skin metallic.
+    /// </summary>
+    public static WetFaunaSurfaceParameters ComputeWetSeaFaunaSurface(
+        float glossiness,
+        float specularBrightness)
+    {
+        float safeGloss = float.IsFinite(glossiness) && glossiness > 2f ? glossiness : 2f;
+        float safeSpec = float.IsFinite(specularBrightness) && specularBrightness > 0f ? specularBrightness : 0f;
+        float glossNorm = Math.Clamp(MathF.Log2(safeGloss) / 8.0f, 0f, 1f);
+        float specFactor = Math.Clamp(safeSpec / 2.5f, 0f, 1f);
+        float roughness = Math.Clamp(0.42f - glossNorm * 0.16f - specFactor * 0.06f, 0.22f, 0.44f);
+        float specular = Math.Clamp(0.28f + specFactor * 0.24f, 0.26f, 0.54f);
+        return new WetFaunaSurfaceParameters(roughness, specular);
+    }
 }

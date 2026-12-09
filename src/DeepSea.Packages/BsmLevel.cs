@@ -2022,7 +2022,9 @@ public static class BsmLevelLoader
                 EmissiveMaskRef = MapTexture(material.EmissiveMaskRef),
                 OpacityTextureRef = MapTexture(material.OpacityTextureRef),
                 RimTextureRef = MapTexture(material.RimTextureRef),
-                DustTextureRef = MapTexture(material.DustTextureRef)
+                DustTextureRef = MapTexture(material.DustTextureRef),
+                SubsurfaceTextureRef = MapTexture(material.SubsurfaceTextureRef),
+                SubsurfaceMaskRef = MapTexture(material.SubsurfaceMaskRef)
             };
             return id;
 
@@ -2107,7 +2109,9 @@ public static class BsmLevelLoader
                 EmissiveMaskRef = OriginalRef(material.EmissiveMaskRef),
                 OpacityTextureRef = OriginalRef(material.OpacityTextureRef),
                 RimTextureRef = OriginalRef(material.RimTextureRef),
-                DustTextureRef = OriginalRef(material.DustTextureRef)
+                DustTextureRef = OriginalRef(material.DustTextureRef),
+                SubsurfaceTextureRef = OriginalRef(material.SubsurfaceTextureRef),
+                SubsurfaceMaskRef = OriginalRef(material.SubsurfaceMaskRef)
             };
         }
 
@@ -2134,7 +2138,7 @@ public static class BsmLevelLoader
     [
         material.AlbedoTextureRef, material.NormalTextureRef, material.SpecularTextureRef, material.SpecularMaskRef,
         material.GlossMaskRef, material.EmissionTextureRef, material.EmissiveMaskRef, material.OpacityTextureRef, material.RimTextureRef,
-        material.DustTextureRef
+        material.DustTextureRef, material.SubsurfaceTextureRef, material.SubsurfaceMaskRef
     ];
 
     internal static float ReadYaw(PropertyBag properties)

@@ -9,6 +9,8 @@ uniform sampler2D gloss_mask_tex : filter_linear_mipmap_anisotropic, repeat_enab
 uniform sampler2D emissive_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D emissive_mask_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D rim_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D subsurface_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D subsurface_mask_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 
 uniform bool has_albedo = false;
 uniform bool has_normal = false;
@@ -19,15 +21,20 @@ uniform bool has_gloss_mask = false;
 uniform bool has_emissive = false;
 uniform bool has_emissive_mask = false;
 uniform bool has_rim = false;
+uniform bool has_subsurface = false;
+uniform bool has_subsurface_mask = false;
 
 uniform int spec_mask_ch = 1;
 uniform int gloss_mask_ch = 1;
 uniform int emissive_mask_ch = 1;
+uniform int subsurface_mask_ch = 1;
 
 uniform vec4 diffuse_color : source_color = vec4(1.0);
 uniform vec4 emissive_color : source_color = vec4(1.0);
 uniform float emissive_energy = 0.0;
 uniform float rim_energy = 0.0;
+uniform vec3 subsurface_color = vec3(1.0);
+uniform float subsurface_strength = 0.0;
 uniform float base_roughness = 0.78;
 uniform float glossiness = 16.0;
 uniform float base_metallic = 0.0;
@@ -212,7 +219,23 @@ void fragment() {
 }
 
 void light() {
-    float cNdotL = max(dot(NORMAL, LIGHT), 0.0);
+    float rawNdotL = dot(NORMAL, LIGHT);
+    float cNdotL = max(rawNdotL, 0.0);
+    vec2 uv_l = animate_uv(UV);
+
+    if (has_subsurface && subsurface_strength > 0.001) {
+        vec3 sss_tex = texture(subsurface_tex, uv_l).rgb;
+        float sss_m = has_subsurface_mask ? pick_ch(texture(subsurface_mask_tex, uv_l), subsurface_mask_ch) : 1.0;
+        // Purely light-driven wrap diffuse and backlit transmission for organic sea fauna
+        // (zero unlit/ambient emission so creatures stay naturally dark in shadow).
+        float wrap_ndotl = clamp((rawNdotL + 0.45) / 1.45, 0.0, 1.0);
+        vec3 back_dir = normalize(LIGHT + NORMAL * 0.35);
+        float back_dot = pow(clamp(dot(VIEW, -back_dir), 0.0, 1.0), 3.0);
+        float rim_trans = pow(1.0 - max(dot(NORMAL, VIEW), 0.0), 2.2) * (0.35 + 0.65 * back_dot);
+        float sss_term = (wrap_ndotl * 0.35 + back_dot * 0.75 + rim_trans * 0.45) * subsurface_strength * sss_m;
+        DIFFUSE_LIGHT += min(vec3(1.4), sss_tex * subsurface_color * sss_term * (1.0 / PI) * ATTENUATION * LIGHT_COLOR);
+    }
+
     if (cNdotL > 0.0001) {
         vec3 H = normalize(VIEW + LIGHT);
         float cNdotV = max(dot(NORMAL, VIEW), 0.0001);
@@ -226,7 +249,6 @@ void light() {
         DIFFUSE_LIGHT += (1.0 / PI) * fdV * fdL * cNdotL * ATTENUATION * LIGHT_COLOR;
 
         // Schlick-GGX specular with UE2 SpecularColor and chromatic SpecularColorMap tinting.
-        vec2 uv_l = animate_uv(UV);
         float spec_m = has_spec_mask ? clamp(pick_ch(texture(spec_mask_tex, uv_l), spec_mask_ch) * spec_mask_gain, 0.0, 1.0) : 1.0;
         float mat_spec = clamp(base_specular * spec_m, 0.02, 0.65);
         float alpha = max(0.002, ROUGHNESS * ROUGHNESS);

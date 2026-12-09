@@ -555,6 +555,13 @@ public sealed class GodotMaterialFactory
                               ContainsAny(leafName, "metal", "brass", "gold", "chrome", "steel", "pipe",
                                   "iron", "copper", "bronze", "bathysphere", "bouncer", "drill", "wrench",
                                   "pistol", "gunmetal", "shutter", "elevator", "grate", "grille", "railing", "gear"));
+        bool isArchitecturalStoneOrTile = isStoneSurfaceType || looksWetOrPolishedStone || looksRoughMasonryOrConcrete ||
+                                          ContainsAny(leafName, "marble", "tile", "stone", "granite", "travertine", "brick", "concrete");
+        var subsurface = DeepSea.Core.Ue2PbrMaterialRules.ComputeSubsurfaceParameters(
+            m.SubsurfaceTextureRef, m.SubsurfaceColor, isArchitecturalStoneOrTile);
+        bool looksWetSeaFauna = !looksCharacterOrSkin && !looksMetallic && !looksWetCloth &&
+                                DeepSea.Core.Ue2PbrMaterialRules.IsWetSeaFaunaMaterial(
+                                    m.FullName, subsurface.Enabled, isArchitecturalStoneOrTile || looksMatteTextileOrStone);
 
         if (isGlass)
         {
@@ -625,6 +632,13 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("base_roughness", Math.Clamp(0.62f + (1f - glossNorm) * 0.24f, 0.60f, 0.86f));
             mat.SetShaderParameter("base_metallic", 0.0f);
             mat.SetShaderParameter("base_specular", Math.Clamp(0.14f + specFactor * 0.14f, 0.12f, 0.28f));
+        }
+        else if (looksWetSeaFauna)
+        {
+            var fauna = DeepSea.Core.Ue2PbrMaterialRules.ComputeWetSeaFaunaSurface(m.Glossiness, m.SpecularBrightness);
+            mat.SetShaderParameter("base_roughness", fauna.Roughness);
+            mat.SetShaderParameter("base_metallic", 0.0f);
+            mat.SetShaderParameter("base_specular", fauna.Specular);
         }
         else
         {
@@ -718,6 +732,20 @@ public sealed class GodotMaterialFactory
 
         if (shader == _pbrOpaque || shader == _pbrOpaque2S)
         {
+            if (subsurface.Enabled &&
+                GetTexture(m.SubsurfaceTextureRef, level) is { } sssTex)
+            {
+                mat.SetShaderParameter("has_subsurface", true);
+                mat.SetShaderParameter("subsurface_tex", sssTex);
+                mat.SetShaderParameter("subsurface_color", new Vector3(subsurface.ColorR, subsurface.ColorG, subsurface.ColorB));
+                mat.SetShaderParameter("subsurface_strength", subsurface.Strength);
+                if (!IsDxt5nTexture(m.SubsurfaceMaskRef, level) && GetTexture(m.SubsurfaceMaskRef, level) is { } sssMask)
+                {
+                    mat.SetShaderParameter("has_subsurface_mask", true);
+                    mat.SetShaderParameter("subsurface_mask_tex", sssMask);
+                    mat.SetShaderParameter("subsurface_mask_ch", ResolveMaskChannel(m.SubsurfaceMaskRef, m.SubsurfaceMaskChannel, m.NormalTextureRef, level));
+                }
+            }
             if (hasBoundSpecMask)
             {
                 float maskGain = DeepSea.Core.Ue2PbrMaterialRules.ComputeSpecularMaskGain(m.SpecularBrightness);
