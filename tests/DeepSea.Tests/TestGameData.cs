@@ -2,8 +2,7 @@ using DeepSea.Packages;
 
 namespace DeepSea.Tests;
 
-internal sealed record TestGameData(string OriginalRoot, string? RemasteredRoot,
-    string? WelcomeAnimationManifest, string? MedicalAnimationManifest)
+internal sealed record TestGameData(string OriginalRoot, string? RemasteredRoot)
 {
     internal static TestGameData? ParseArguments(string[] args)
     {
@@ -62,18 +61,7 @@ internal sealed record TestGameData(string OriginalRoot, string? RemasteredRoot,
                 !Directory.EnumerateFiles(Path.Combine(remastered, bulk), "*.blk").Any())
                 throw new ArgumentException("DEEPSEA_REMASTERED_ROOT needs a Remastered texture catalog and bulk files.");
         }
-        return new(original, remastered,
-            ReadManifestOverride("DEEPSEA_WELCOME_ANIMATION_MANIFEST"),
-            ReadManifestOverride("DEEPSEA_MEDICAL_ANIMATION_MANIFEST"));
-    }
-
-    private static string? ReadManifestOverride(string variable)
-    {
-        string? manifest = Environment.GetEnvironmentVariable(variable);
-        if (string.IsNullOrWhiteSpace(manifest)) return null;
-        if (!File.Exists(manifest))
-            throw new ArgumentException($"{variable} must point to an existing animation manifest.");
-        return manifest;
+        return new(original, remastered);
     }
 
     private static void RequireFile(string root, string relative)

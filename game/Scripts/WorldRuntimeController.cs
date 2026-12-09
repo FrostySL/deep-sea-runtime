@@ -16,7 +16,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly Dictionary<int, ArrayMesh> _sharedStaticMeshes;
     private readonly Dictionary<int, ConcavePolygonShape3D> _sharedStaticShapes;
     private readonly Dictionary<int, ArrayMesh> _sharedSkeletalMeshes;
-    private readonly GltfRigLoader _rigLoader;
     private readonly GodotMaterialFactory _matFactory;
     private readonly AudioManager _audio;
     private readonly PlayerState _playerState;
@@ -184,7 +183,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Dictionary<int, ArrayMesh> sharedStaticMeshes,
         Dictionary<int, ConcavePolygonShape3D> sharedStaticShapes,
         Dictionary<int, ArrayMesh> sharedSkeletalMeshes,
-        GltfRigLoader rigLoader,
         GodotMaterialFactory matFactory,
         AudioManager audio,
         PlayerState playerState,
@@ -202,7 +200,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _sharedStaticMeshes = sharedStaticMeshes;
         _sharedStaticShapes = sharedStaticShapes;
         _sharedSkeletalMeshes = sharedSkeletalMeshes;
-        _rigLoader = rigLoader;
         _matFactory = matFactory;
         _audio = audio;
         _soundZones = new SoundZoneRuntime(level.SoundZones, audio);
@@ -289,13 +286,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         BuildDoors();
         _interactables = PickupSceneBuilder.BuildPlaced(level, _actorNodes, _dynamicColliderMetadata, _runtimeRoot);
-        _setpieceBuilder = new SetpieceSceneBuilder(level, _rigLoader, _matFactory, _runtimeRoot,
+        _setpieceBuilder = new SetpieceSceneBuilder(level, _matFactory, _runtimeRoot,
             _sharedStaticMeshes, _sharedSkeletalMeshes, RootMotionLibrary);
         SetpieceAttachmentCount = _setpieceBuilder.BuildPlaced(RegisterPlacedSetpiece);
         SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
         ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
         _aliveSpawner = new AliveSetpieceSpawner(
-            level, _rigLoader, _matFactory, RootMotionLibrary, Localization, PackageEmitters,
+            level, _matFactory, RootMotionLibrary, Localization, PackageEmitters,
             _sharedStaticMeshes, _sharedSkeletalMeshes, _sharedStaticShapes,
             _dynamicColliderMetadata, _interactables, _actors.AllocateDynamicRef,
             RegisterAliveNode, RegisterSetpieceState, AttachSpawnedLight, SetCollisionShapesDisabledRecursive);
@@ -333,7 +330,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _pickupInteraction = new PickupInteraction(_interactables, _actorNodes, _audio, _diaries, _playerState,
             InventoryDirector, Localization, ScriptRuntime, ShowToast);
         _setpiecePlayback = new SetpiecePlayback(_setpieces, CutsceneDirector, ScriptRuntime,
-            _rigLoader.Catalog, TryGetRootMotionTrack, _setpieceBuilder.TryEnableNativeClip, AdvanceSetpieceNativeRig);
+            TryGetRootMotionTrack, _setpieceBuilder.TryEnableNativeClip, AdvanceSetpieceNativeRig);
         _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
@@ -412,16 +409,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 _setpiecesByLabel.TryGetValue(seq.ActorLabel, out var byLabel))
                 targets.AddRange(byLabel);
 
-            // If an explicit world setpiece/door clip targets a dynamically-spawned rig not yet instantiated, spawn it cleanly.
-            if (targets.Count == 0 && !string.IsNullOrWhiteSpace(seq.ClipName) && !string.IsNullOrWhiteSpace(seq.ActorLabel) &&
-                _rigLoader.Catalog.TryResolveNamedClip(seq.ClipName) is { } namedClip &&
-                (namedClip.GlbRelativePath.StartsWith("Doors/", StringComparison.OrdinalIgnoreCase) ||
-                 namedClip.GlbRelativePath.StartsWith("Setpieces/", StringComparison.OrdinalIgnoreCase)))
-            {
-                if (TrySpawnDynamicSetpieceRig(seq.ActorLabel, namedClip.GlbRelativePath, seq.ActorLabel) is { } spawned)
-                    targets.Add(spawned);
-            }
-
             foreach (var sp in targets)
                 _setpiecePlayback.StartSequence(sp, seq);
         }
@@ -451,15 +438,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             return;
         }
 
-        string? glbRel = _rigLoader.Catalog.TryResolveGlbPathForMesh(req.ActorClassName)
-                      ?? _rigLoader.Catalog.TryResolveGlbPathForMesh(classLeaf)
-                      ?? _rigLoader.Catalog.TryResolveGlbPathForMesh(classLeaf.Replace("_", ""));
-        if (!string.IsNullOrWhiteSpace(glbRel))
-        {
-            TrySpawnDynamicSetpieceRig(label, glbRel, req.TargetActorLabel, classLeaf);
-            return;
-        }
-
         var anchor = new Node3D
         {
             Name = $"Reactive_{label}",
@@ -481,10 +459,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         };
         EffectsRenderer.OnEffectStarted(reactiveFx, pos, anchor);
     }
-
-    private SetpieceRigState? TrySpawnDynamicSetpieceRig(string label, string glbRel, string targetMarkerLabel, string? alias = null) =>
-        _setpieceBuilder.TrySpawnCached(label, glbRel, targetMarkerLabel, alias, lbl => ResolveMarkerTransform(lbl),
-            (name, node) => _actors.RegisterDynamicNode(name, node), RegisterSetpieceState);
 
     private void OnPickupSpawnRequested(PickupSpawnRequest req)
     {
@@ -899,7 +873,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void BuildDoors()
     {
-        var builder = new DoorSceneBuilder(_level, _rigLoader, _matFactory, _sharedStaticMeshes, _sharedSkeletalMeshes);
+        var builder = new DoorSceneBuilder(_level, _matFactory, _sharedStaticMeshes, _sharedSkeletalMeshes);
         foreach (var d in _level.Doors)
         {
             var door = builder.Build(d, _runtimeRoot);

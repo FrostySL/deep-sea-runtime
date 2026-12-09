@@ -7,14 +7,14 @@ Use English for code, comments, documentation, UI, logs, scripts, commit message
 ## Work in the owning project
 
 - Put binary decoding in `DeepSea.Packages` and game rules, script execution and persistent state in `DeepSea.Core`. Keep both projects independent of Godot.
-- Use `DeepSea.Game` to translate engine state into Godot scenes, input, audio and rendering. Keep diagnostics in `DeepSea.Inspector`, asset preparation in `DeepSea.AssetCooker` and regression checks in `DeepSea.Tests`.
+- Use `DeepSea.Game` to translate engine state into Godot scenes, input, audio and rendering. Keep diagnostics in `DeepSea.Inspector` and regression checks in `DeepSea.Tests`.
 - Keep edits to the world controller, Godot startup and script interpreter focused on the behavior under review. Trace the existing callers and save/load paths first. Put new readers, rules or adapter behavior in a focused component in its owning project. Avoid drive-by refactors and whole-file reformatting in these large files. [World controller](game/Scripts/WorldRuntimeController.cs) · [Godot startup](game/Scripts/DeepSeaApp.cs) · [Script interpreter](src/DeepSea.Core/LevelScriptRuntime.cs)
 
 ## Work from data
 
 Derive behavior from package structure, types, properties and references. Never select a runtime path using a single map name, actor instance name or export index. Apply the **Rule of 3 Maps** to map-facing changes. Exercise `0-Lighthouse.bsm`, `1-Welcome.bsm` and `1-Medical.bsm`, record an observation per map and identify any feature that needs another map for coverage.
 
-Use independent implementations and synthetic fixtures. Check the origin and license of any third-party code, tables or test data. Use game installations as read-only inputs. Keep game files, extracted assets, decompiler output, caches and private research out of commits, review attachments and AI prompts. Use the supported installation and cache variables. [Data paths](README.md)
+Use independent implementations and synthetic fixtures. Check the origin and license of any third-party code, tables or test data. Use game installations as read-only inputs. Keep game files, extracted assets, decompiler output, caches and private research out of commits, review attachments and AI prompts. Use the supported installation variables. [Data paths](README.md)
 
 ## Before submitting a pull request
 

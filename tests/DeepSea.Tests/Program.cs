@@ -205,9 +205,7 @@ internal static class Program
         GamePathsTests.Run(Check);
         InstallPreflightTests.Run(Check);
         CutsceneScriptTests.RunUnit(Check);
-        Wave2AnimCookerTests.Run(Check);
         Wave2PlaythroughTests.RunUnit(Check);
-        Wave3SetpieceRigsTests.RunUnit(Check);
         Wave3EffectsEventsTests.RunUnit(Check);
         Wave3EmbeddedSoundTests.RunUnit(Check);
         Wave4SceneDataTests.RunUnit(Check);
@@ -244,7 +242,6 @@ internal static class Program
             CutsceneScriptTests.RunGameData(data.OriginalRoot, Check);
             Wave2DoorsShadersTests.RunGameData(data.OriginalRoot, data.RemasteredRoot, Check);
             Wave2PlaythroughTests.RunGameData(data.OriginalRoot, Check);
-            Wave3SetpieceRigsTests.RunGameData(data, Check);
             Wave3EffectsEventsTests.RunGameData(data.OriginalRoot, Check);
             Wave3EmbeddedSoundTests.RunGameData(data.OriginalRoot, Check);
             Wave4SceneDataTests.RunGameData(data.OriginalRoot, Check);

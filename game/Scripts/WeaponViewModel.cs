@@ -6,7 +6,7 @@ namespace DeepSea.Game;
 
 /// <summary>
 /// Displays the active weapon or plasmid and animates the transition between them.
-/// Uses the cached hand rig and its weapon sockets when available.
+/// Uses the native installed player-hands rig and its weapon sockets when available.
 /// </summary>
 public partial class WeaponViewModel : Node3D
 {
@@ -19,33 +19,20 @@ public partial class WeaponViewModel : Node3D
     private OmniLight3D _plasmidLight = null!;
     private MeshInstance3D _lightningBeam = null!;
 
-    // Authentic BioShock first-person animated hands rig (NEWPlayerHands.glb — 131 clips, 47 bones!)
-    private Node3D? _fpRigContainer;
-    private AnimationPlayer? _fpAnimPlayer;
-    private Node3D? _socketWrenchHolder;
-    private Node3D? _socketPistolHolder;
-    private Node3D? _socketAttachmentHolder;
-    private Node3D? _nativeAttachmentMount;
-    private GltfRigLoader.RigInstance? _fpRig;
-    private (MeshInstance3D Mesh, bool Visible)[] _cachedHandMeshes = [];
-    private bool _cachedEquippedDischarge;
-    private bool _cachedHandsHiddenForDischarge;
     private ScriptedHandMesh? _scriptedHandMesh;
     private NativeScriptedHands? _nativeHands;
     private NativeRigPlayer? _nativeGameplayHands;
-    private bool _usingCachedGameplayHands;
     private Node3D? _nativeWrenchHolder;
     private Node3D? _nativePistolHolder;
     private EquippedElectroBoltIdle? _equippedIdle;
     private (FirstPersonVisualEffectBinding Binding, BsmLevelData Level, GodotMaterialFactory Materials)? _equippedDischarge;
-    private GltfRigLoader? _rigLoader;
     private PlayerState? _playerState;
     private ActiveWeaponKind _activeWeapon = ActiveWeaponKind.Wrench;
     private HandControlProfile _handProfile = new();
     private ActiveHandMode _lastRenderedHand = ActiveHandMode.Weapon;
     private HandSwapPhase _lastPhase = HandSwapPhase.Ready;
 
-    // Procedural scripted-hand fallback for cutscenes (works with or without cooked NEWPlayerHands.glb).
+    // Procedural scripted-hand fallback for cutscenes when a clip is unavailable on the native rig.
     private Node3D _cutscenePivot = null!;
     private Node3D _cutsceneLeftArm = null!;
     private Node3D _cutsceneRightArm = null!;
@@ -72,7 +59,7 @@ public partial class WeaponViewModel : Node3D
     public event Action<ActiveSequenceActor>? HandSequenceCompleted;
     public event Action? EquippedElectroBoltReleased;
     internal bool IsEquippedElectroBoltCasting => _equippedIdle?.IsCasting == true;
-    public bool HasAnimatedHands => _nativeGameplayHands is not null || _fpAnimPlayer is not null;
+    public bool HasAnimatedHands => _nativeGameplayHands is not null;
     public bool IsInScriptedHandCutscene =>
         _scriptedHandSequenceActive || _activeHandSequence is not null || _activeAttachment is not null || _proceduralCutsceneClip is not null;
 
@@ -106,56 +93,6 @@ public partial class WeaponViewModel : Node3D
         _lastRenderedHand = profile.ActiveHand;
         _lastPhase = profile.Phase;
         SyncHandVisibility();
-    }
-
-    /// <summary>Loads Jack's authentic NEWPlayerHands.glb skeletal rig + Hand_DIFF/NORM textures from the animation cache.</summary>
-    public void InitializeAnimatedHands(GltfRigLoader rigLoader, BsmLevelData? level, GodotMaterialFactory? matFactory)
-    {
-        _rigLoader = rigLoader;
-        if (_fpRigContainer is not null)
-            return; // Keep loaded hands rig across map switches!
-
-        var idleWrench = rigLoader.Catalog.TryResolveWeaponClip(ActiveWeaponKind.Wrench, WeaponAnimIntent.Idle);
-        if (idleWrench is null) return;
-
-        var rig = rigLoader.InstantiateForClip(idleWrench, level, matFactory, normalizeMeters: true, applySdkFlip: false);
-        if (rig?.Player is null) return;
-
-        // Align SDK GLB (-X forward, +Y up, -Z right) cleanly to Godot Camera (-Z forward, +Y up, +X right)
-        _fpRigContainer = new Node3D
-        {
-            Name = "PlayerHands",
-            Position = new Vector3(0.03f, -0.10f, 0.06f),
-            Basis = new Basis(new Vector3(0f, 0f, 1f), new Vector3(0f, 1f, 0f), new Vector3(-1f, 0f, 0f))
-        };
-        DisableShadowsRecursive(rig.Root);
-        _fpRigContainer.AddChild(rig.Root);
-        AddChild(_fpRigContainer);
-
-        _fpAnimPlayer = rig.Player;
-        _fpRig = rig;
-        _cachedHandMeshes = rig.Root.FindChildren("*", "MeshInstance3D", recursive: true, owned: false)
-            .OfType<MeshInstance3D>().Select(mesh => (mesh, mesh.Visible)).ToArray();
-
-        // Attach Wrench, Pistol & scripted cutscene attachment holders directly to Jack's hand bones/sockets!
-        _socketWrenchHolder = new Node3D { Name = "SocketWrench" };
-        _socketPistolHolder = new Node3D { Name = "SocketPistol", Visible = false };
-        _socketAttachmentHolder = new Node3D { Name = "SocketScriptedAttachment", Visible = false };
-        if (rig.Skeleton is not null)
-        {
-            if (!GltfRigLoader.AttachToBone(rig.Skeleton, new[] { "SOCKET_Wrench", "Bip01 R Hand" }, _socketWrenchHolder))
-                _fpRigContainer.AddChild(_socketWrenchHolder);
-            if (!GltfRigLoader.AttachToBone(rig.Skeleton, new[] { "SOCKET_Pistol", "Bip01 R Hand" }, _socketPistolHolder))
-                _fpRigContainer.AddChild(_socketPistolHolder);
-            if (!GltfRigLoader.AttachToBone(rig.Skeleton, new[] { "SOCKET_Pistol", "SOCKET_Wrench", "Bip01 R Hand" }, _socketAttachmentHolder))
-                _fpRigContainer.AddChild(_socketAttachmentHolder);
-        }
-
-        // Hide placeholder procedural hands when authentic animated BioShock hands are active
-        _rightPivot.Visible = false;
-        _leftPivot.Visible = false;
-        SyncHandVisibility();
-        PlayIdleAnimation();
     }
 
     private void BuildRightHand()
@@ -274,14 +211,6 @@ public partial class WeaponViewModel : Node3D
         _nativeHands?.SetAttachment(attachment, _scriptedHandMesh);
         _cutscenePlunger = null;
         RemovePropChildren(_cutsceneAttachmentHolder);
-        if (_socketAttachmentHolder is not null)
-            RemovePropChildren(_socketAttachmentHolder);
-        if (_nativeAttachmentMount is not null)
-        {
-            _nativeAttachmentMount.GetParent().RemoveChild(_nativeAttachmentMount);
-            _nativeAttachmentMount.QueueFree();
-            _nativeAttachmentMount = null;
-        }
 
         if (attachment is null) return;
 
@@ -289,10 +218,6 @@ public partial class WeaponViewModel : Node3D
             _cutsceneAttachmentHolder.AddChild(held);
         else
             BuildAttachmentProp(_cutsceneAttachmentHolder, attachment.AttachmentClassName, scale: 1f, capturePlunger: true);
-        if (_socketAttachmentHolder is null) return;
-
-        if (!TryAttachNativePropToSocket(attachment))
-            BuildAttachmentProp(_socketAttachmentHolder, attachment.AttachmentClassName, scale: 100f, capturePlunger: false);
     }
 
     internal void SetScriptedHandMesh(ScriptedHandMesh mesh)
@@ -305,7 +230,6 @@ public partial class WeaponViewModel : Node3D
         Action<AnimationEffectNotify>? notifySound = null)
     {
         ClearElectroBoltPresentation();
-        _usingCachedGameplayHands = false;
         _equippedDischarge = level.EquippedElectroBoltDischarge is { } binding ? (binding, level, materials) : null;
         if (_equippedIdle is not null)
         {
@@ -345,24 +269,12 @@ public partial class WeaponViewModel : Node3D
             .AddChild(_nativePistolHolder);
         _rightPivot.Visible = false;
         _leftPivot.Visible = false;
-        if (_fpRigContainer is not null) _fpRigContainer.Visible = false;
 
         if (level.EquippedElectroBoltIdleClip is { } idleClip)
         {
             _equippedIdle = new EquippedElectroBoltIdle(idleClip, level.EquippedElectroBoltCast, source, level, materials);
             AddChild(_equippedIdle.Root);
         }
-    }
-
-    private bool TryAttachNativePropToSocket(ScriptedHandAttachment attachment)
-    {
-        if (_fpRig is null || _scriptedHandMesh?.Instantiate(attachment, procedural: false) is not { } prop)
-            return false;
-        _nativeAttachmentMount = GltfRigLoader.AttachNodeToSocket(_fpRig, attachment.AttachmentBone, prop,
-            System.Numerics.Vector3.Zero, default, "ScriptedHandMount");
-        if (_nativeAttachmentMount is not null) return true;
-        prop.Free();
-        return false;
     }
 
     private static void RemovePropChildren(Node3D holder)
@@ -382,9 +294,6 @@ public partial class WeaponViewModel : Node3D
 
         if (attachmentClassName.Contains("Hypo", StringComparison.OrdinalIgnoreCase))
         {
-            if (holder == _socketAttachmentHolder)
-                root.Position = new Vector3(-11.22449f, 0.40076f, 1.38721f);
-
             var vialMat = new StandardMaterial3D
             {
                 AlbedoColor = new Color(0.92f, 0.18f, 0.14f),
@@ -476,17 +385,13 @@ public partial class WeaponViewModel : Node3D
     {
         if (wrenchMesh is not null && wrenchMesh.GetSurfaceCount() > 0)
         {
-            PopulateWeaponNode(_wrenchMesh, wrenchMesh, isWrench: true, isSocket: false);
-            if (_socketWrenchHolder is not null)
-                PopulateWeaponNode(_socketWrenchHolder, wrenchMesh, isWrench: true, isSocket: true);
+            PopulateWeaponNode(_wrenchMesh, wrenchMesh, isWrench: true);
             if (_nativeWrenchHolder is not null)
                 PopulateNativeWeaponNode(_nativeWrenchHolder, wrenchMesh, isWrench: true);
         }
         if (pistolMesh is not null && pistolMesh.GetSurfaceCount() > 0)
         {
-            PopulateWeaponNode(_pistolMesh, pistolMesh, isWrench: false, isSocket: false);
-            if (_socketPistolHolder is not null)
-                PopulateWeaponNode(_socketPistolHolder, pistolMesh, isWrench: false, isSocket: true);
+            PopulateWeaponNode(_pistolMesh, pistolMesh, isWrench: false);
             if (_nativePistolHolder is not null)
                 PopulateNativeWeaponNode(_nativePistolHolder, pistolMesh, isWrench: false);
         }
@@ -520,25 +425,19 @@ public partial class WeaponViewModel : Node3D
         holder.AddChild(mi);
     }
 
-    private static void PopulateWeaponNode(Node3D holder, ArrayMesh mesh, bool isWrench, bool isSocket)
+    private static void PopulateWeaponNode(Node3D holder, ArrayMesh mesh, bool isWrench)
     {
         foreach (Node c in holder.GetChildren()) c.QueueFree();
         var aabb = mesh.GetAabb();
         float maxDim = MathF.Max(0.05f, MathF.Max(aabb.Size.X, MathF.Max(aabb.Size.Y, aabb.Size.Z)));
-        float scale = isSocket
-            ? (isWrench ? 50f / maxDim : 32f / maxDim) // Socket bone is inside 0.01-scaled cm skeleton!
-            : (isWrench ? 0.38f / maxDim : 0.34f / maxDim);
+        float scale = isWrench ? 0.38f / maxDim : 0.34f / maxDim;
         bool hasTex = mesh.SurfaceGetMaterial(0) is ShaderMaterial sm && sm.GetShaderParameter("has_albedo").AsBool();
         var mi = new MeshInstance3D
         {
             Mesh = mesh,
             Scale = new Vector3(scale, scale, scale),
-            Position = isSocket
-                ? (isWrench ? new Vector3(-10.5f, -3.5f, 2.2f) : new Vector3(-4.5f, 5.5f, 1.8f))
-                : (isWrench ? new Vector3(0.06f, -0.05f, -0.04f) : -aabb.GetCenter() * scale + new Vector3(0f, 0.03f, -0.06f)),
-            RotationDegrees = isSocket
-                ? (isWrench ? new Vector3(0f, 0f, 90f) : new Vector3(0f, -8f, 16f))
-                : (isWrench ? new Vector3(14f, -24f, 96f) : new Vector3(0f, 90f, 0f)),
+            Position = isWrench ? new Vector3(0.06f, -0.05f, -0.04f) : -aabb.GetCenter() * scale + new Vector3(0f, 0.03f, -0.06f),
+            RotationDegrees = isWrench ? new Vector3(14f, -24f, 96f) : new Vector3(0f, 90f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
         if (!hasTex)
@@ -590,7 +489,6 @@ public partial class WeaponViewModel : Node3D
     {
         CancelEquippedElectroBolt();
         EquippedElectroBoltEffect.ClearBelow(this);
-        _cachedEquippedDischarge = false;
         _castTimer = 0f;
         _boltBeamTimer = 0f;
         _lightningBeam.Hide();
@@ -609,17 +507,11 @@ public partial class WeaponViewModel : Node3D
                 _equippedIdle.FindSocket(idleSocket) is { } idleMount &&
                 EquippedElectroBoltEffect.TryPlay(discharge.Binding, discharge.Level, discharge.Materials, idleMount))
                 return;
-            if (!_usingCachedGameplayHands && _nativeGameplayHands is { } nativeHands &&
+            if (_nativeGameplayHands is { } nativeHands &&
                 discharge.Binding.AttachmentBone is { } nativeSocket &&
                 nativeHands.FindSocket(nativeSocket) is { } nativeMount &&
                 EquippedElectroBoltEffect.TryPlay(discharge.Binding, discharge.Level, discharge.Materials, nativeMount))
                 return;
-            if (_fpRig is { } rig && EquippedElectroBoltEffect.TryPlay(discharge.Binding, discharge.Level, discharge.Materials, rig))
-            {
-                _cachedEquippedDischarge = true;
-                SyncHandVisibility();
-                return;
-            }
         }
         if (_equippedIdle?.IsPlaying == true) SyncHandVisibility();
 
@@ -685,44 +577,8 @@ public partial class WeaponViewModel : Node3D
             return true;
         }
         _nativeHands?.Stop();
-        var clip = _rigLoader?.Catalog.TryResolveNamedClip(effectiveClip);
-        bool usedFallbackAnimatedClip = false;
-        if (HasAnimatedHands && clip is null && sourceDuration is null && !string.IsNullOrWhiteSpace(clipName))
-        {
-            if (effectiveClip.Contains("Flourish", StringComparison.OrdinalIgnoreCase) ||
-                effectiveClip.Contains("Plasmid", StringComparison.OrdinalIgnoreCase) ||
-                effectiveClip.Contains("Bolt", StringComparison.OrdinalIgnoreCase) ||
-                effectiveClip.Contains("Incinerat", StringComparison.OrdinalIgnoreCase) ||
-                effectiveClip.Contains("Telekinesis", StringComparison.OrdinalIgnoreCase))
-            {
-                clip = _rigLoader?.Catalog.TryResolvePlasmidClip(effectiveClip, PlasmidAnimIntent.Draw)
-                    ?? _rigLoader?.Catalog.TryResolvePlasmidClip("Electro Bolt", PlasmidAnimIntent.Idle);
-                usedFallbackAnimatedClip = clip is not null;
-            }
-        }
 
-        if (HasAnimatedHands && !string.IsNullOrWhiteSpace(clipName) &&
-            GltfRigLoader.PlayClip(_fpAnimPlayer, clip?.Name ?? clipName, loop: loop, blendSeconds: 0.1f, forceRestart: true, speedScale: rate))
-        {
-            _proceduralCutsceneClip = null;
-            _holdCutscenePose = holdFinalPose && !loop;
-            _activeHandSequence = sequence;
-            float baseDur = sourceDuration ??
-                (clip?.DurationSeconds > 0.1f ? clip.DurationSeconds : EstimateCutsceneClipDuration(effectiveClip));
-            if (usedFallbackAnimatedClip)
-                baseDur = MathF.Max(baseDur, EstimateCutsceneClipDuration(effectiveClip));
-            _oneShotAnimTimer = loop ? 0f : baseDur / rate;
-            if (effectiveClip.Contains("Bolt", StringComparison.OrdinalIgnoreCase) ||
-                effectiveClip.Contains("Flourish", StringComparison.OrdinalIgnoreCase))
-            {
-                _plasmidLight.LightColor = new Color(0.35f, 0.85f, 1.0f);
-                _plasmidLight.LightEnergy = 1.6f;
-            }
-            SyncHandVisibility();
-            return true;
-        }
-
-        // Procedural cutscene hand fallback so public builds without cooked GLB hands animate & complete cleanly.
+        // Procedural cutscene hand fallback when the clip is unavailable on the native hands rig.
         _proceduralCutsceneClip = effectiveClip;
         _proceduralCutsceneElapsed = 0f;
         _proceduralCutsceneDuration = (sourceDuration ?? EstimateCutsceneClipDuration(effectiveClip)) / rate;
@@ -751,7 +607,6 @@ public partial class WeaponViewModel : Node3D
         _proceduralCutsceneElapsed = 0f;
         _oneShotAnimTimer = 0f;
         _cutsceneGlowLight.LightEnergy = 0f;
-        if (_fpAnimPlayer is not null) _fpAnimPlayer.SpeedScale = 1f;
         SyncHandVisibility();
         if (HasAnimatedHands && !IsInScriptedHandCutscene) PlayIdleAnimation();
     }
@@ -804,10 +659,7 @@ public partial class WeaponViewModel : Node3D
                 }
                 SyncHandVisibility();
                 if (HasAnimatedHands && !IsInScriptedHandCutscene && !_holdCutscenePose)
-                {
-                    if (_fpAnimPlayer is not null) _fpAnimPlayer.SpeedScale = 1f;
                     PlayIdleAnimation();
-                }
             }
         }
 
@@ -824,8 +676,6 @@ public partial class WeaponViewModel : Node3D
 
         if (_nativeGameplayHands is not null)
             _nativeGameplayHands.Root.Position = new Vector3(0.02f + bobX * 0.5f, -0.03f + bobY * 0.5f - swapDip * 0.35f, 0.03f);
-        if (_fpRigContainer is not null)
-            _fpRigContainer.Position = new Vector3(0.03f + bobX * 0.5f, -0.10f + bobY * 0.5f - swapDip * 0.35f, 0.06f);
 
         var rightPos = new Vector3(0.30f + bobX, -0.26f + bobY - swapDip, -0.48f);
         var rightRot = Vector3.Zero;
@@ -870,10 +720,7 @@ public partial class WeaponViewModel : Node3D
         {
             _castTimer = MathF.Max(0f, _castTimer - dt);
             if (_castTimer == 0f)
-            {
-                _cachedEquippedDischarge = false;
                 SyncHandVisibility();
-            }
             float c = MathF.Sin((1f - _castTimer / 0.35f) * MathF.PI);
             leftPos += new Vector3(c * 0.10f, c * 0.12f, -c * 0.18f);
             _plasmidLight.LightEnergy = 0.6f + c * 4.5f;
@@ -951,45 +798,25 @@ public partial class WeaponViewModel : Node3D
         _playerState?.HasElectroBolt == true && _handProfile.ActiveHand == ActiveHandMode.Plasmid &&
         _handProfile.Phase == HandSwapPhase.Ready;
 
-    private void HideCachedHandsForDischarge(bool hide)
-    {
-        if (hide == _cachedHandsHiddenForDischarge) return;
-        _cachedHandsHiddenForDischarge = hide;
-        for (int i = 0; i < _cachedHandMeshes.Length; i++)
-        {
-            var (mesh, visible) = _cachedHandMeshes[i];
-            if (hide) _cachedHandMeshes[i] = (mesh, mesh.Visible);
-            mesh.Visible = !hide && visible;
-        }
-    }
-
     private void SyncHandVisibility()
     {
         bool equippedIdle = _equippedIdle?.SetActive(CanUseEquippedElectroBolt() &&
             (IsEquippedElectroBoltCasting || (_castTimer <= 0f && _oneShotAnimTimer <= 0f))) == true;
-        HideCachedHandsForDischarge(equippedIdle && _cachedEquippedDischarge);
         bool useNative = _nativeHands?.IsPlaying == true && IsInScriptedHandCutscene;
         if (_nativeHands is not null) _nativeHands.Root.Visible = useNative;
         if (IsInScriptedHandCutscene)
         {
             bool showScriptedPose = _activeHandSequence is not null || _proceduralCutsceneClip is not null ||
                 _activeAttachment is not null || _holdCutscenePose;
-            bool useProceduralCutscene = _proceduralCutsceneClip is not null || _fpAnimPlayer is null;
             _rightPivot.Visible = false;
             _leftPivot.Visible = false;
-            _cutscenePivot.Visible = showScriptedPose && !useNative && useProceduralCutscene;
+            _cutscenePivot.Visible = showScriptedPose && !useNative;
             if (_nativeGameplayHands is not null) _nativeGameplayHands.Root.Visible = false;
-            if (_fpRigContainer is not null)
-                _fpRigContainer.Visible = showScriptedPose && !useNative && !useProceduralCutscene;
-            if (_socketWrenchHolder is not null) _socketWrenchHolder.Visible = false;
-            if (_socketPistolHolder is not null) _socketPistolHolder.Visible = false;
-            if (_socketAttachmentHolder is not null) _socketAttachmentHolder.Visible = !useProceduralCutscene && _activeAttachment is not null;
             return;
         }
 
         _cutscenePivot.Visible = false;
         _cutsceneGlowLight.LightEnergy = 0f;
-        if (_socketAttachmentHolder is not null) _socketAttachmentHolder.Visible = false;
 
         bool hasCurrentWeapon = _playerState is null || _playerState.HasWeapon(_activeWeapon);
         bool hasAnyPlasmid = _playerState is null || _playerState.HasAnyPlasmid;
@@ -999,29 +826,17 @@ public partial class WeaponViewModel : Node3D
         _wrenchMesh.Visible = weaponActive && _activeWeapon == ActiveWeaponKind.Wrench;
         _pistolMesh.Visible = weaponActive && _activeWeapon == ActiveWeaponKind.Pistol;
 
-        bool useNativeGameplay = _nativeGameplayHands is not null && !_usingCachedGameplayHands;
+        bool useNativeGameplay = _nativeGameplayHands is not null;
         if (_nativeGameplayHands is not null)
-            _nativeGameplayHands.Root.Visible = useNativeGameplay && (weaponActive || (plasmidActive && !equippedIdle));
+            _nativeGameplayHands.Root.Visible = weaponActive || (plasmidActive && !equippedIdle);
         if (useNativeGameplay)
         {
             _rightPivot.Visible = false;
             _leftPivot.Visible = false;
-            if (_fpRigContainer is not null) _fpRigContainer.Visible = false;
             if (_nativeWrenchHolder is not null)
                 _nativeWrenchHolder.Visible = weaponActive && _activeWeapon == ActiveWeaponKind.Wrench;
             if (_nativePistolHolder is not null)
                 _nativePistolHolder.Visible = weaponActive && _activeWeapon == ActiveWeaponKind.Pistol;
-        }
-        else if (_fpAnimPlayer is not null)
-        {
-            _rightPivot.Visible = false;
-            _leftPivot.Visible = false;
-            if (_fpRigContainer is not null)
-                _fpRigContainer.Visible = weaponActive || plasmidActive && (!equippedIdle || _cachedEquippedDischarge);
-            if (_socketWrenchHolder is not null)
-                _socketWrenchHolder.Visible = weaponActive && _activeWeapon == ActiveWeaponKind.Wrench;
-            if (_socketPistolHolder is not null)
-                _socketPistolHolder.Visible = weaponActive && _activeWeapon == ActiveWeaponKind.Pistol;
         }
         else
         {
@@ -1057,13 +872,11 @@ public partial class WeaponViewModel : Node3D
             if (clip is not null && native.Play(clip.Name, loop, blendSeconds, forceRestart, allowPartial: false))
             {
                 durationSeconds = clip.DurationSeconds;
-                SetCachedGameplayHandsActive(false);
                 return true;
             }
         }
 
-        return TryPlayCachedGameplayClip(_rigLoader?.Catalog.TryResolveWeaponClip(weapon, intent),
-            loop, blendSeconds, forceRestart, out durationSeconds);
+        return false;
     }
 
     private bool PlayGameplayPlasmidAnim(
@@ -1081,38 +894,10 @@ public partial class WeaponViewModel : Node3D
             if (clip is not null && native.Play(clip.Name, loop, blendSeconds, forceRestart, allowPartial: false))
             {
                 durationSeconds = clip.DurationSeconds;
-                SetCachedGameplayHandsActive(false);
                 return true;
             }
         }
 
-        return TryPlayCachedGameplayClip(_rigLoader?.Catalog.TryResolvePlasmidClip(plasmidName, intent),
-            loop, blendSeconds, forceRestart, out durationSeconds);
-    }
-
-    private bool TryPlayCachedGameplayClip(
-        AnimationClip? clip, bool loop, float blendSeconds, bool forceRestart, out float durationSeconds)
-    {
-        durationSeconds = 0f;
-        if (clip is null || !GltfRigLoader.PlayClip(_fpAnimPlayer, clip.Name, loop, blendSeconds, forceRestart))
-            return false;
-
-        durationSeconds = clip.DurationSeconds;
-        SetCachedGameplayHandsActive(true);
-        return true;
-    }
-
-    private void SetCachedGameplayHandsActive(bool active)
-    {
-        if (active == _usingCachedGameplayHands) return;
-        _usingCachedGameplayHands = active;
-        SyncHandVisibility();
-    }
-
-    private static void DisableShadowsRecursive(Node node)
-    {
-        if (node is GeometryInstance3D gi)
-            gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-        foreach (Node c in node.GetChildren()) DisableShadowsRecursive(c);
+        return false;
     }
 }

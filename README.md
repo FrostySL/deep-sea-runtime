@@ -7,7 +7,7 @@
 
 Deep Sea Runtime is an independent open-source C# engine rewrite for the original BioShock (2007) PC campaign. It reads maps, scripts, textures and sound directly from your own installation and renders scenes with Godot's Forward+ renderer, physically based materials, volumetric fog and animated water.
 
-> **Work in progress:** Campaign support is under active development. The opening of `1-Welcome.bsm`—from the Bathysphere arrival through opening the first tunnel door with Electro Bolt—is playable in the [**Welcome Showcase – Windows Preview**](https://github.com/FrostySL/deep-sea-runtime/releases/tag/welcome-preview-2026-12-04) using your own BioShock (2007) PC installation and an empty animation cache. `0-Lighthouse.bsm`, `1-Welcome.bsm` and `1-Medical.bsm` load and render with both original textures and the optional Remastered high-resolution texture overlay, while several gameplay systems and controls remain early prototypes. See [Testing Guide & Known Issues (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113) to try it or help test.
+> **Work in progress:** Campaign support is under active development. The opening of `1-Welcome.bsm`—from the Bathysphere arrival through opening the first tunnel door with Electro Bolt—is playable in the [**Welcome Showcase – Windows Preview**](https://github.com/FrostySL/deep-sea-runtime/releases/tag/welcome-preview-2026-12-04) using your own BioShock (2007) PC installation. `0-Lighthouse.bsm`, `1-Welcome.bsm` and `1-Medical.bsm` load and render with both original textures and the optional Remastered high-resolution texture overlay, while several gameplay systems and controls remain early prototypes. See [Testing Guide & Known Issues (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113) to try it or help test.
 
 ![Kashmir Restaurant Art-Deco Doors and Clock rendered in Deep Sea Runtime (1-Welcome.bsm)](https://github.com/user-attachments/assets/42c780c2-1207-4ebf-b412-e0223f1e0755)
 
@@ -32,7 +32,7 @@ Deep Sea Runtime is an independent open-source C# engine rewrite for the origina
 | Forward+ PBR, atmosphere & animated water | Implemented | Automatic UE2.5-to-PBR translation, ZoneInfo fog/atmosphere, volumetric fog and refraction water. |
 | Audio, saves & core scripting foundation | Implemented | `FSB3` / embedded audio decoding, JSON quicksave/quickload (`user://saves/`), generic VengeanceScript execution and AI pathing core. |
 | Weapon & plasmid controls, HUD & menus | Prototype / Placeholder | Temporary hand-switching (`Right-click` / `Q`), starter weapon hotkeys (`1`/`2`) and minimal HUD are drafts until original weapon/plasmid wheel, inventory and UI parity are implemented. |
-| Character & viewmodel animations | In progress | Native Havok 4.1 skeletal decoding and empty-cache playback drive the Welcome preview route directly from the installed 2007 game (#76); broader campaign playback coverage remains tracked in #3. |
+| Character & viewmodel animations | In progress | Native Havok 4.1 skeletal decoding plays animations directly from the installed 2007 game (#76); broader campaign playback coverage remains tracked in #3. |
 | Full campaign progression & AI parity | In progress | `1-Welcome.bsm` is playable through opening the first tunnel door; campaign progress is tracked across [level milestones](https://github.com/FrostySL/deep-sea-runtime/milestones) and [testing guide #113](https://github.com/FrostySL/deep-sea-runtime/issues/113). |
 
 ## Game files and project scope
@@ -43,7 +43,7 @@ Deep Sea Runtime is written from scratch in C# and Godot by reading the original
 
 **Mainline targets the base game only.** Faithful movement, combat, plasmids, scripts, AI, sound and saves are in scope, as are rendering improvements that preserve campaign behavior. Immersive controls, dual-wield combat, custom modes, custom campaigns and gameplay overhauls belong in separate GPLv3 forks.
 
-Authored skeletal animations are decoded natively from the installed BioShock (2007) game data on the supported Welcome preview route without a pre-built clip cache (#76). The optional local asset cooker remains available for indexed GLB clips, and procedural motion still acts as a fallback where native playback is not yet covered (#3).
+Authored skeletal animations are decoded natively from the installed BioShock (2007) game data (#76), with procedural motion acting as a fallback where native playback is not yet covered (#3).
 
 ## Try the Windows x64 preview (no dev tools needed)
 
@@ -51,7 +51,7 @@ Download `DeepSeaRuntime-windows-x64.zip` and its `.sha256` checksum from [**Wel
 
 ## Quick start on Windows x64
 
-Use PowerShell 7 and the **.NET 10 LTS SDK** (`10.0.x`). PR captures require PowerShell 7.2 or later. All six projects target `net10.0`. The tested combination is SDK `10.0.103` and Godot `4.7.2 .NET`, with CLR `10.0.3` in both editor and player. Use a GPU and driver that support Forward+ for the editor and player. **D3D12 is the Windows default** and Vulkan is optional.
+Use PowerShell 7 and the **.NET 10 LTS SDK** (`10.0.x`). PR captures require PowerShell 7.2 or later. All five projects target `net10.0`. The tested combination is SDK `10.0.103` and Godot `4.7.2 .NET`, with CLR `10.0.3` in both editor and player. Use a GPU and driver that support Forward+ for the editor and player. **D3D12 is the Windows default** and Vulkan is optional.
 
 Run these commands from the repository root. Bootstrap downloads the pinned Godot .NET editor if needed and checks the archive's SHA-256 before extraction. The build compiles the Debug solution and imports the Godot project. The unit suite can also run on its own with the SDK and PowerShell, without Godot or a game installation.
 
@@ -63,7 +63,7 @@ Run these commands from the repository root. Bootstrap downloads the pinned Godo
 
 ### Linux x64
 
-The same scripts run natively on Linux x64 with [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/install-other-linux) (`pwsh`), the .NET 10 SDK, `curl` and a Vulkan driver. Bootstrap downloads the pinned Linux build of Godot 4.7.2 .NET (`engineLinux` in [toolchain.json](toolchain.json)) and checks its SHA-256. **Vulkan is the Linux default** and `-Driver d3d12` is rejected. Steam installations under `$XDG_DATA_HOME/Steam` (default `~/.local/share/Steam`), `~/.steam/steam` and Flatpak Steam (`~/.var/app/com.valvesoftware.Steam/.local/share/Steam`) are discovered automatically. Otherwise, set `DEEPSEA_ORIGINAL_ROOT`. The cache defaults to `$XDG_DATA_HOME/DeepSeaRuntime/cache`. Linux paths are case-sensitive, so `DEEPSEA_ORIGINAL_ROOT` must name the folder that contains `Content/Maps` with exactly that spelling. The window check (`verify-window.ps1`) and Windows packaging remain Windows-only.
+The same scripts run natively on Linux x64 with [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/install-other-linux) (`pwsh`), the .NET 10 SDK, `curl` and a Vulkan driver. Bootstrap downloads the pinned Linux build of Godot 4.7.2 .NET (`engineLinux` in [toolchain.json](toolchain.json)) and checks its SHA-256. **Vulkan is the Linux default** and `-Driver d3d12` is rejected. Steam installations under `$XDG_DATA_HOME/Steam` (default `~/.local/share/Steam`), `~/.steam/steam` and Flatpak Steam (`~/.var/app/com.valvesoftware.Steam/.local/share/Steam`) are discovered automatically. Otherwise, set `DEEPSEA_ORIGINAL_ROOT`. Linux paths are case-sensitive, so `DEEPSEA_ORIGINAL_ROOT` must name the folder that contains `Content/Maps` with exactly that spelling. The window check (`verify-window.ps1`) and Windows packaging remain Windows-only.
 
 ```sh
 pwsh ./scripts/bootstrap.ps1
@@ -80,7 +80,6 @@ The command-line tools also discover Steam installations automatically. To selec
 | --- | --- |
 | `DEEPSEA_ORIGINAL_ROOT` | Original PC installation for the campaign and data-backed checks. |
 | `DEEPSEA_REMASTERED_ROOT` | Optional Remastered installation containing `ContentBaked/pc/BulkContent` for the texture overlay. |
-| `DEEPSEA_CACHE_ROOT` | Writable directory for generated data, separate from either installation. Defaults to `%LOCALAPPDATA%\DeepSeaRuntime\cache` on Windows and `$XDG_DATA_HOME/DeepSeaRuntime/cache` (default `~/.local/share/...`) on Linux. |
 
 ```powershell
 $env:DEEPSEA_ORIGINAL_ROOT = Read-Host 'Original game installation folder'
@@ -153,7 +152,7 @@ These bindings are temporary inspection and testing helpers for engine developme
 
 ## Architecture
 
-[DeepSea.sln](DeepSea.sln) contains six projects.
+[DeepSea.sln](DeepSea.sln) contains five projects.
 
 | Project | Responsibility |
 | --- | --- |
@@ -161,7 +160,6 @@ These bindings are temporary inspection and testing helpers for engine developme
 | [DeepSea.Core](src/DeepSea.Core/DeepSea.Core.csproj) | Godot-independent campaign rules, including VengeanceScript execution, combat, AI and persistent state. |
 | [DeepSea.Game](game/DeepSea.Game.csproj) | Godot adapter for scene construction, materials, player input, audio and the HUD. |
 | [DeepSea.Inspector](tools/DeepSea.Inspector/DeepSea.Inspector.csproj) | Command-line inspection of local campaign maps and cross-map diagnostics. |
-| [DeepSea.AssetCooker](tools/DeepSea.AssetCooker/DeepSea.AssetCooker.csproj) | Builds animation manifests from local rigs and clips and trims GLB files. |
 | [DeepSea.Tests](tests/DeepSea.Tests/DeepSea.Tests.csproj) | Console runner for synthetic tests and integration checks against local game data. |
 
 ## License and forks

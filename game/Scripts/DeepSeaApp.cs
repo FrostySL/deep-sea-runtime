@@ -50,7 +50,6 @@ public partial class DeepSeaApp : Node3D
     private ConfigIniArchive? _config;
     private BulkTextureCatalog? _origBulk;
     private BulkTextureCatalog? _remBulk;
-    private GltfRigLoader _rigLoader = null!;
     private IReadOnlyList<string> _availableMaps = Array.Empty<string>();
     private GodotLevelBuilder.BuiltLevel? _builtLevel;
     private BsmLevelData? _currentLevelData;
@@ -97,7 +96,6 @@ public partial class DeepSeaApp : Node3D
         _worldRuntime?.EffectsRenderer.Clear();
         _playtestAdapter?.Detach();
         _playtestAdapter = null;
-        _rigLoader?.ClearCaches();
         _bugReportScreenshot?.Dispose();
         _bugReportScreenshot = null;
         _builtLevel = null;
@@ -161,8 +159,6 @@ public partial class DeepSeaApp : Node3D
             string remBdc = Path.Combine(_remasteredRoot, "ContentBaked", "pc", "BulkContent", "Catalog.bdc");
             if (File.Exists(remBdc)) _remBulk = new BulkTextureCatalog(remBdc);
         }
-
-        _rigLoader = new GltfRigLoader();
 
         // Load real BioShock weapon/plasmid configs from ConfigINI.IBF
         var initialLoadout = _starterLoadout ? PlayerLoadoutPreset.SandboxStarter : PlayerLoadoutPreset.CampaignEmpty;
@@ -352,7 +348,7 @@ public partial class DeepSeaApp : Node3D
         _worldRuntime = new WorldRuntimeController(
             data, _builtLevel.Root, _builtLevel.ActorNodes,
             _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
-            _rigLoader, _builtLevel.MaterialFactory,
+            _builtLevel.MaterialFactory,
             _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player, _config, _builtLevel);
         _worldRuntime.LevelChangeRequested += nextMap =>
         {
@@ -376,7 +372,7 @@ public partial class DeepSeaApp : Node3D
 
         _enemyManager = new EnemyManager(
             data, _builtLevel.Root, _builtLevel.SharedStaticMeshes, _builtLevel.SharedSkeletalMeshes,
-            _builtLevel.MaterialFactory, _rigLoader, _audio, _playerState, ShowToast, OnPlayerDamaged,
+            _builtLevel.MaterialFactory, _audio, _playerState, ShowToast, OnPlayerDamaged,
             _worldRuntime.TryGetRootMotionTrack);
         _enemyManager.SequenceCompleted += seq => _worldRuntime?.CutsceneDirector.CompleteSequence(seq);
         _enemyManager.MovementGoalReached += (lbl, goal) => _worldRuntime?.NotifyMovementGoalReached(lbl, goal);
@@ -478,7 +474,7 @@ public partial class DeepSeaApp : Node3D
         };
         var effects = _worldRuntime.EffectsDirector;
         var motion = _worldRuntime.RootMotionLibrary;
-        effects.VisualEffectStarted += effect => _player.StartCameraEffect(effect, motion, _rigLoader, effects);
+        effects.VisualEffectStarted += effect => _player.StartCameraEffect(effect, motion, effects);
         effects.VisualEffectStopped += _player.StopCameraEffect;
         effects.VisualEffectStarted += _enemyManager.OnFacingEmissionStarted;
         effects.VisualEffectStopped += _enemyManager.OnFacingEmissionStopped;
@@ -513,7 +509,6 @@ public partial class DeepSeaApp : Node3D
             }
         };
 
-        _player.ViewModel.InitializeAnimatedHands(_rigLoader, data, _builtLevel.MaterialFactory);
         _player.ViewModel.SetScriptedHandMesh(new ScriptedHandMesh(data, _builtLevel));
         _player.ViewModel.InitializeNativeHands(data, _builtLevel.MaterialFactory, effects.HandleHandSoundNotify);
         _player.ViewModel.ApplyOriginalWeaponMeshes(_builtLevel.WrenchMesh, _builtLevel.PistolMesh);
@@ -632,7 +627,6 @@ public partial class DeepSeaApp : Node3D
                     _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space,
                         isHudHidden: _worldRuntime.ChoreographyDirector.IsHudHidden || !_gameplayHudVisible);
                     _worldRuntime.SecurityCameras.Update(dtStep, space);
-                    _enemyManager.AdvanceActiveAnimations(dtStep);
                 }
             }
         }
@@ -679,7 +673,7 @@ public partial class DeepSeaApp : Node3D
         GD.Print($"[Deep Sea Runtime] Loaded {_currentStats.MapName} in {_currentStats.LoadMilliseconds:F0} ms (Scene/VRAM build {_lastBuildMs:F0} ms) | " +
                  $"Meshes={_builtLevel.RenderedMeshInstances} | Lights={_builtLevel.PlacedLights} (shadows={_builtLevel.ShadowedLights}) | " +
                  $"Doors={_worldRuntime.DoorCount} (Anim={_worldRuntime.AnimatedDoorCount}, Att={_worldRuntime.DoorAttachmentCount}) Setpieces={_worldRuntime.AnimatedSetpieceCount} (Att={_worldRuntime.SetpieceAttachmentCount}, Alive={_worldRuntime.AliveSpawnCount}) Movers={_worldRuntime.MoverCount} Inter={_worldRuntime.InteractableCount} " +
-                 $"Enemies={_enemyManager.TotalCount} (Anim={_enemyManager.AnimatedCount}, Att={_enemyManager.MountedAttachmentCount}) AnimClips={_rigLoader.Catalog.Count} RootMotion={_worldRuntime.RootMotionLibrary.Clips.Count} " +
+                 $"Enemies={_enemyManager.TotalCount} (Anim={_enemyManager.AnimatedCount}, Att={_enemyManager.MountedAttachmentCount}) RootMotion={_worldRuntime.RootMotionLibrary.Clips.Count} " +
                  $"FX={_worldRuntime.EffectsCatalog.SoundEffects.Count}/{_worldRuntime.EffectsCatalog.VisualEffects.Count}/{_worldRuntime.EffectsCatalog.ModEffects.Count} Scripts={data.ScriptGraph.Scripts.Count} (Fired={_worldRuntime.FiredScriptActions}) | " +
                  $"Textures={_currentStats.TextureCount} (Remastered HiRes={_currentStats.RemasteredTextureCount})");
         UpdateHud();
@@ -1242,7 +1236,7 @@ public partial class DeepSeaApp : Node3D
         double steadyFps = _steadyFrameCount > 0 ? _steadyFrameCount / _steadyDeltaSum : engineFps;
         return new BugReportCaptureContext(level, builtLevel, _player, _playerState, _handProfile, GetViewport(),
             GetWorld3D().DirectSpaceState, _currentMap, LightingModeLabel, steadyFps, engineFps, _remBulk is not null,
-            _rigLoader.Catalog.Count, AudioServer.GetDriverName().Equals("Dummy", StringComparison.OrdinalIgnoreCase),
+            AudioServer.GetDriverName().Equals("Dummy", StringComparison.OrdinalIgnoreCase),
             !_gameplayHudVisible, _originalRoot, _remasteredRoot, _bugReportDirOverride, builtLevel.ColliderMetadata,
             id => world.TryResolveDynamicCollider(id) ?? enemies?.TryResolveEnemyCollider(id), worldData,
             () => world.CaptureSave(_currentMap, position, _player.Yaw, _player.Pitch, enemies?.GetDefeatedIds()),
@@ -1826,7 +1820,7 @@ public partial class DeepSeaApp : Node3D
         _telemetryLabel.Text =
             $"Deep Sea Runtime (Forward+ {driverName}) | Map: {_currentStats.MapName} | FPS: {displayFps:F0} (Load {_currentStats.LoadMilliseconds:F0}ms + GPU {_lastBuildMs:F0}ms)\n" +
             $"Mode: {modeLabel} | Enemies: {_enemyManager?.AliveCount ?? 0}/{_enemyManager?.TotalCount ?? 0} (Anim {_enemyManager?.AnimatedCount ?? 0}) | Doors: {_worldRuntime?.DoorCount ?? 0} ({_worldRuntime?.AuthenticMeshDoorCount ?? 0} real) | Scripts: {_worldRuntime?.FiredScriptActions ?? 0}\n" +
-            $"Meshes: {_builtLevel.RenderedMeshInstances} | Lights: {_builtLevel.PlacedLights} | Setpieces: {_worldRuntime?.AnimatedSetpieceCount ?? 0} | VFX: {_worldRuntime?.EffectsRenderer.ActiveVisualCount ?? 0} | Clips: {_rigLoader.Catalog.Count}\n" +
+            $"Meshes: {_builtLevel.RenderedMeshInstances} | Lights: {_builtLevel.PlacedLights} | Setpieces: {_worldRuntime?.AnimatedSetpieceCount ?? 0} | VFX: {_worldRuntime?.EffectsRenderer.ActiveVisualCount ?? 0}\n" +
             $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | Light: {LightingModeLabel} | {mouseHint}  [F2] Maps  [F4] Light  [F6] Rooms  [F8/F9] Save  [F10] Bug  [F11] Intro  [N] Noclip\n" +
             $"HP {_playerState.Health:F0}  [H] MedKits: {_playerState.MedKits}  |  EVE {_playerState.Eve:F0}  [V] Hypos: {_playerState.EveHypos}  |  ${_playerState.Dollars}  ADAM {_playerState.Adam}\n" +
             $"{handLine}  |  {audioLine}  [M] Mute  [J] Next  [F3] Telemetry";

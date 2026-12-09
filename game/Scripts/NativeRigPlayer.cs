@@ -6,7 +6,7 @@ namespace DeepSea.Game;
 
 /// <summary>
 /// Plays installed BioShock Havok skeletal animations directly in memory without baking Godot
-/// Animation tracks or requiring a pre-cooked GLB cache.
+/// Animation tracks or external converted files.
 /// </summary>
 internal sealed class NativeRigPlayer
 {

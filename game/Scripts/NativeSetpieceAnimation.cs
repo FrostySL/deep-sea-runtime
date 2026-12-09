@@ -3,7 +3,7 @@ using Godot;
 
 namespace DeepSea.Game;
 
-/// <summary>Plays exact installed clips on a setpiece's native mesh when a cooked clip is unavailable.</summary>
+/// <summary>Plays installed Havok clips directly on a setpiece's native skeletal mesh.</summary>
 internal sealed class NativeSetpieceAnimation
 {
     private readonly HavokLocalRig _rig;
@@ -90,6 +90,56 @@ internal sealed class NativeSetpieceAnimation
             }
         }
         _library.AddAnimation(name, animation);
+    }
+
+    public static bool PlayClip(
+        AnimationPlayer? player,
+        string? clipName,
+        bool loop,
+        float blendSeconds = 0.14f,
+        bool forceRestart = false,
+        float speedScale = 1f)
+    {
+        if (player is null || string.IsNullOrWhiteSpace(clipName)) return false;
+        string? resolved = ResolveAnimName(player, clipName);
+        if (resolved is null) return false;
+
+        var anim = player.GetAnimation(resolved);
+        if (anim is not null)
+            anim.LoopMode = loop ? Animation.LoopModeEnum.Linear : Animation.LoopModeEnum.None;
+
+        player.SpeedScale = float.IsFinite(speedScale) && speedScale > 0.01f ? speedScale : 1f;
+
+        if (!forceRestart && player.CurrentAnimation == resolved && player.IsPlaying())
+            return true;
+
+        if (forceRestart)
+            player.Stop();
+        player.Play(resolved, customBlend: blendSeconds);
+        return true;
+    }
+
+    public static string? ResolveAnimName(AnimationPlayer player, string wanted, bool allowPartial = true)
+    {
+        if (player.HasAnimation(wanted)) return wanted;
+        foreach (string name in player.GetAnimationList())
+        {
+            if (name.Equals(wanted, StringComparison.OrdinalIgnoreCase)) return name;
+            int slash = name.LastIndexOf('/');
+            string leaf = slash >= 0 ? name[(slash + 1)..] : name;
+            if (leaf.Equals(wanted, StringComparison.OrdinalIgnoreCase)) return name;
+        }
+        if (!allowPartial) return null;
+
+        foreach (string name in player.GetAnimationList())
+        {
+            int slash = name.LastIndexOf('/');
+            string leaf = slash >= 0 ? name[(slash + 1)..] : name;
+            if (leaf.StartsWith(wanted, StringComparison.OrdinalIgnoreCase) ||
+                leaf.Contains(wanted, StringComparison.OrdinalIgnoreCase))
+                return name;
+        }
+        return null;
     }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);

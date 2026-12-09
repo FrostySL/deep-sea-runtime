@@ -99,30 +99,29 @@ internal static class Wave7BugReportTests
     private static void CheckPathSanitizer(Action<string, bool, string?> check)
     {
         var options = new BugReportSanitizerOptions(@"Z:\fixture\install", @"z:\fixture\install\Overlay Library",
-            "/fixture/cache", "/fixture/user", ["/fixture/extra"]);
+            "/fixture/user", ["/fixture/extra"]);
         const string explicitPaths = """
-            z:/Fixture/INSTALL/1-Welcome.bsm Z:/Fixture/Install/overlay library/fx.utx /FIXTURE\cache/cache.json
+            z:/Fixture/INSTALL/1-Welcome.bsm Z:/Fixture/Install/overlay library/fx.utx
             /fixture/user/snapshot.json /Fixture/Extra/extra.txt
             """;
         string explicitResult = BugReportPathSanitizer.SanitizeText(explicitPaths, options);
         check("wave7_bug_report_sanitizer_replaces_longest_explicit_root_first",
             explicitResult.Contains("<original-root>/1-Welcome.bsm", StringComparison.Ordinal) &&
             explicitResult.Contains("<remastered-root>/fx.utx", StringComparison.Ordinal) &&
-            explicitResult.Contains("<cache-root>/cache.json", StringComparison.Ordinal) &&
             explicitResult.Contains("<user-data>/snapshot.json", StringComparison.Ordinal) &&
             explicitResult.Contains("<redacted-path>/extra.txt", StringComparison.Ordinal), explicitResult);
 
-        string[] variables = ["DEEPSEA_ORIGINAL_ROOT", "DEEPSEA_REMASTERED_ROOT", "DEEPSEA_CACHE_ROOT"];
+        string[] variables = ["DEEPSEA_ORIGINAL_ROOT", "DEEPSEA_REMASTERED_ROOT"];
         string?[] saved = variables.Select(Environment.GetEnvironmentVariable).ToArray();
         try
         {
-            string[] roots = ["/fixture/env-original", "/fixture/env-remastered", "/fixture/env-cache"];
+            string[] roots = ["/fixture/env-original", "/fixture/env-remastered"];
             for (int i = 0; i < variables.Length; i++)
                 Environment.SetEnvironmentVariable(variables[i], roots[i]);
 
             string envResult = BugReportPathSanitizer.SanitizeText(string.Join(' ', roots.Select(root => root + "/sample.bin")), options);
             check("wave7_bug_report_sanitizer_reads_environment_roots",
-                envResult == "<original-root>/sample.bin <remastered-root>/sample.bin <cache-root>/sample.bin", envResult);
+                envResult == "<original-root>/sample.bin <remastered-root>/sample.bin", envResult);
         }
         finally
         {
@@ -159,13 +158,13 @@ internal static class Wave7BugReportTests
         if (!string.IsNullOrWhiteSpace(userProfile))
         {
             string privateUnderProfile = Path.Combine(userProfile, "PrivateSubdir", "secret-notes.txt");
-            string cacheUnderProfile = Path.Combine(userProfile, "DeepSeaSyntheticCache");
-            string cacheFile = Path.Combine(cacheUnderProfile, "clip.json");
-            var profileOptions = new BugReportSanitizerOptions(CacheRoot: cacheUnderProfile);
+            string userDataUnderProfile = Path.Combine(userProfile, "DeepSeaSyntheticUserData");
+            string userDataFile = Path.Combine(userDataUnderProfile, "report.json");
+            var profileOptions = new BugReportSanitizerOptions(UserDataRoot: userDataUnderProfile);
             string profileSanitized = BugReportPathSanitizer.SanitizeText(
-                $"Leaked {privateUnderProfile} vs cache {cacheFile}", profileOptions);
+                $"Leaked {privateUnderProfile} vs user {userDataFile}", profileOptions);
             check("wave7_bug_report_sanitizer_redacts_current_user_profile_subpaths",
-                profileSanitized.Contains("Leaked <redacted-path> vs cache <cache-root>", StringComparison.Ordinal) &&
+                profileSanitized.Contains("Leaked <redacted-path> vs user <user-data>", StringComparison.Ordinal) &&
                 !profileSanitized.Contains("PrivateSubdir", StringComparison.OrdinalIgnoreCase) &&
                 !profileSanitized.Contains("secret-notes.txt", StringComparison.OrdinalIgnoreCase), profileSanitized);
         }
@@ -370,7 +369,7 @@ internal static class Wave7BugReportTests
         @"..\bad:folder",
         new($"Fixture title {marker}", BugReportCategory.VisualLightingMaterial, BugReportSeverity.Major, $"Fixture observed {marker}", true),
         new($"abc123 {marker}", marker, marker, marker, marker, $"Fixture GPU {marker}", 1920, 1080, 59, 60,
-            marker, true, 10, 4, marker, 12, marker, true),
+            marker, true, 10, 4, marker, marker, true),
         new(string.Join('\\', PrivateProfileRoot, "1-Welcome.bsm"), 1.25f, -2.5f, 3.75f, 4.5f, -5.25f, true, false, false,
             0, 0, 0, marker, $"--map 1-Welcome.bsm --texture-mode remastered-overlay {marker}"),
         new(true, 3, 0, 0, 3, 0, 1, 0, marker, marker, marker, 10, marker, MaterialName, marker, marker, marker),

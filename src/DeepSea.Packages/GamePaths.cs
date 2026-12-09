@@ -2,7 +2,7 @@ using Microsoft.Win32;
 
 namespace DeepSea.Packages;
 
-/// <summary>Resolves installation roots for reading game data and a separate per-user cache.</summary>
+/// <summary>Resolves installation roots for reading original and optional Remastered game data.</summary>
 public static class GamePaths
 {
     private static readonly Lazy<string?> SteamOriginal = new(() => FindSteamInstall("7670"));
@@ -10,8 +10,6 @@ public static class GamePaths
 
     public static string? OriginalRoot => FindOriginalRoot();
     public static string? RemasteredRoot => FindRemasteredRoot();
-    public static string CacheRoot => ConfiguredRoot(null, "DEEPSEA_CACHE_ROOT")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), "DeepSeaRuntime", "cache");
 
     public static string? FindOriginalRoot(string? explicitRoot = null) =>
         ConfiguredRoot(explicitRoot, "DEEPSEA_ORIGINAL_ROOT") ?? SteamOriginal.Value;

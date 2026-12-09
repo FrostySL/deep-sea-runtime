@@ -12,7 +12,6 @@ internal sealed class SetpieceRigState
     public string ClassName { get; }
     public string MeshHint { get; }
     public Node3D Root { get; }
-    public GltfRigLoader.RigInstance? Rig { get; }
     public HavokSkeleton? NativeSkeleton { get; }
     public AnimationPlayer? Player { get; set; }
     public NativeRigPlayer? NativeRig { get; set; }
@@ -43,14 +42,14 @@ internal sealed class SetpieceRigState
 
     public SetpieceRigState(
         int actorExportRef, string label, string className, string meshHint, Node3D root,
-        GltfRigLoader.RigInstance? rig, AnimationPlayer? player,
+        AnimationPlayer? player,
         Basis baseBasis, float baseYawRadians, bool isChildAttachment,
         bool isAmbientLoop,
         IReadOnlyList<ScriptedSequenceStep>? scriptedSteps = null,
         HavokSkeleton? nativeSkeleton = null)
     {
         ActorExportRef = actorExportRef; Label = label; ClassName = className; MeshHint = meshHint;
-        Root = root; Rig = rig; NativeSkeleton = nativeSkeleton; Player = player;
+        Root = root; NativeSkeleton = nativeSkeleton; Player = player;
         BaseBasis = baseBasis; BaseYawRadians = baseYawRadians;
         SpawnPosition = new System.Numerics.Vector3(root.Position.X, root.Position.Y, root.Position.Z);
         IsChildAttachment = isChildAttachment;
@@ -91,14 +90,14 @@ internal sealed class SetpieceRigState
                         collider.Disabled = pose is not null && IsOpeningClip(nativeClip);
             return;
         }
-        if (Player is null || GltfRigLoader.ResolveAnimName(Player, requested, allowPartial: false) is null)
+        if (Player is null || NativeSetpieceAnimation.ResolveAnimName(Player, requested, allowPartial: false) is null)
             enableNativeClip(this, requested);
 
         HeldPose = null;
         ActiveSequence = null;
         ActiveRootMotion = null;
         if (Player is not { } player ||
-            GltfRigLoader.ResolveAnimName(player, requested, allowPartial: false) is not { } clip)
+            NativeSetpieceAnimation.ResolveAnimName(player, requested, allowPartial: false) is not { } clip)
             return;
 
         ParkPose(player, clip, pose?.PositionSeconds ?? 0);
