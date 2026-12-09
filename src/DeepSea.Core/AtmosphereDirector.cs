@@ -106,6 +106,21 @@ public sealed class AtmosphereDirector
         return Math.Clamp(0.65f + 0.16f * MathF.Log2(multH), 0.65f, 1.55f);
     }
 
+    /// <summary>
+    /// Maps a UE2 sRGB ZoneInfo FogColor into Godot sRGB-input linear ACES fog color for
+    /// deep-sea vistas so ocean haze preserves authored turquoise-green hue (G &gt;= B) at
+    /// mid-tone luminance instead of collapsing murky dark green or desaturating blue-cyan.
+    /// </summary>
+    public static Vector3 ComputeDeepSeaVistaFogColor(UnrealColor fogColor)
+    {
+        float fogPeak = MathF.Max(0.01f, MathF.Max(fogColor.Rf, MathF.Max(fogColor.Gf, fogColor.Bf)));
+        float targetPeak = Math.Clamp(fogPeak * 1.14f, 0.40f, 0.48f);
+        float rRatio = Math.Clamp((fogColor.Rf / fogPeak) * 1.32f, 0.52f, 0.68f);
+        float gRatio = Math.Clamp(fogColor.Gf / fogPeak, 0.92f, 1.0f);
+        float bRatio = Math.Clamp((fogColor.Bf / fogPeak) * 0.98f, 0.86f, 0.97f);
+        return new Vector3(targetPeak * rRatio, targetPeak * gRatio, targetPeak * bRatio);
+    }
+
     public ZoneAtmosphereProfile? ResolveZoneAt(Vector3 godotPos)
     {
         if (TryResolveBspZone(godotPos) is { } bspZone)
@@ -116,6 +131,25 @@ public sealed class AtmosphereDirector
 
     public int ResolveZoneNumberAt(Vector3 godotPos) =>
         ResolveZoneAt(godotPos)?.ZoneNumber ?? -1;
+
+    /// <summary>
+    /// Immediately snaps blended atmosphere state to the zone containing <paramref name="cameraGodotPos"/>
+    /// (used after discrete teleports or landmark warps so stale origin-zone fog/ambient never lingers).
+    /// </summary>
+    public void SnapToPosition(Vector3 cameraGodotPos)
+    {
+        ZoneAtmosphereProfile? target = ResolveZoneAt(cameraGodotPos);
+        if (target is null)
+            return;
+
+        bool zoneChanged = ActiveZone is null ||
+                           ActiveZone.ExportRef != target.ExportRef ||
+                           ActiveZoneNumber != target.ZoneNumber;
+        _initialized = true;
+        ApplyZoneImmediate(target);
+        if (zoneChanged)
+            ActiveZoneChanged?.Invoke(target);
+    }
 
     public void Update(float dt, Vector3 cameraGodotPos)
     {

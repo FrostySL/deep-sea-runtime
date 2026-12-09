@@ -2064,16 +2064,40 @@ internal static class LighthousePolishTests
 
         float compactLanternAtten = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(2.56f);
         float midVistaAtten = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(10f);
+        float mediumSignVistaAtten = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(20f);
         float farVistaAtten = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(28f);
         float omniVistaEnergy = Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot: false);
+        float spotVistaEnergy = Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot: true);
         var doorGlass = Ue2PbrMaterialRules.ComputeGlassParameters(0f, selfChannelGlassMask: true);
 
+        var vistaFog = AtmosphereDirector.ComputeDeepSeaVistaFogColor(new UnrealColor(45, 102, 95, 255));
+        bool vistaFogOk = vistaFog.Y >= vistaFog.Z &&
+                          vistaFog.Y is >= 0.40f and <= 0.50f &&
+                          vistaFog.X is >= 0.22f and <= 0.32f &&
+                          vistaFog.Z is >= 0.36f and <= 0.46f;
+
+        // Verify SnapToPosition immediately adopts target zone atmosphere without lingering origin-zone lerp.
+        var originZone = new ZoneAtmosphereProfile(1, "ZoneOrigin", 1, new Vector3(0, 0, 0),
+            new UnrealColor(0, 0, 0, 255), new UnrealColor(9, 20, 23, 255), 0f, 400f, 1f, true, "");
+        var dockZone = new ZoneAtmosphereProfile(2, "ZoneDock", 4, new Vector3(-16, -3, -48),
+            new UnrealColor(28, 42, 50, 255), new UnrealColor(128, 128, 128, 255), 30f, 80f, 0f, false, "ReverbType_BathRoom");
+        var snapDir = new AtmosphereDirector([originZone, dockZone]);
+        snapDir.Update(0.1f, new Vector3(0, 0, 0));
+        snapDir.SnapToPosition(new Vector3(-16, -3, -48));
+        bool snapOk = snapDir.ActiveZoneNumber == 4 &&
+                      MathF.Abs(snapDir.AmbientColor.X - 28f / 255f) < 0.005f &&
+                      MathF.Abs(snapDir.AmbientColor.Z - 50f / 255f) < 0.005f &&
+                      MathF.Abs(snapDir.AmbientEnergyScale - 0.35f) < 0.01f;
+
         check("polish_r5_compact_outdoor_fixture_attenuation_and_self_channel_glass",
-            compactLanternAtten >= 1.60f && midVistaAtten < 1.0f && farVistaAtten < midVistaAtten &&
-            omniVistaEnergy >= 1.85f &&
-            doorGlass.Backlight == 0f && doorGlass.GrimePower >= 2.2f &&
-            doorGlass.Fresnel >= 0.50f && doorGlass.Specular >= 0.70f && doorGlass.OpacityScale >= 0.30f,
-            $"atten=({compactLanternAtten:F2},{midVistaAtten:F2},{farVistaAtten:F2}), energy={omniVistaEnergy:F2}, glass(fr={doorGlass.Fresnel:F2},sp={doorGlass.Specular:F2},op={doorGlass.OpacityScale:F2},gp={doorGlass.GrimePower:F2})");
+            compactLanternAtten >= 1.60f && midVistaAtten < 1.0f &&
+            mediumSignVistaAtten < midVistaAtten && farVistaAtten < mediumSignVistaAtten &&
+            omniVistaEnergy >= 1.85f && spotVistaEnergy >= 1.50f &&
+            vistaFogOk && snapOk &&
+            doorGlass.Backlight == 0f && doorGlass.GrimePower >= 2.4f &&
+            doorGlass.Roughness >= 0.14f && doorGlass.Fresnel >= 0.42f &&
+            doorGlass.Specular >= 0.50f && doorGlass.OpacityScale is >= 0.18f and <= 0.26f,
+            $"atten=({compactLanternAtten:F2},{midVistaAtten:F2},{mediumSignVistaAtten:F2},{farVistaAtten:F2}), energy=({omniVistaEnergy:F2},{spotVistaEnergy:F2}), vistaFog=({vistaFog.X:F2},{vistaFog.Y:F2},{vistaFog.Z:F2}), snap={snapOk}, glass(r={doorGlass.Roughness:F2},fr={doorGlass.Fresnel:F2},sp={doorGlass.Specular:F2},op={doorGlass.OpacityScale:F2},gp={doorGlass.GrimePower:F2})");
     }
 
     private static void CheckThreeMapsReviewRound5Dxt5nNormalMapsAndMaterials(string originalRoot, Action<string, bool, string?> check)

@@ -108,7 +108,8 @@ void fragment() {
     bool is_tinted_highgloss_metal = base_metallic >= 0.44 && specular_tint_strength >= 0.5 && specular_energy_boost >= 1.8;
     if (specular_tint_strength > 0.001) {
         if (is_tinted_highgloss_metal) {
-            vec3 warm_metal = max(ALBEDO * 5.2, vec3(0.16, 0.12, 0.065)) * mix(vec3(1.0), specular_color_tint, 0.72);
+            vec3 tint_floor = mix(vec3(0.14), vec3(0.16) * specular_color_tint, 0.65);
+            vec3 warm_metal = max(ALBEDO * 5.2, tint_floor) * mix(vec3(1.0), specular_color_tint, 0.72);
             ALBEDO = mix(ALBEDO, warm_metal, clamp(spec_m * specular_tint_strength * 0.85, 0.0, 0.85));
         } else {
             ALBEDO *= mix(vec3(1.0), specular_color_tint, clamp(spec_m * specular_tint_strength * 0.28, 0.0, 0.26));
@@ -140,12 +141,12 @@ void fragment() {
         em += texture(rim_tex, anim_uv).rgb * fresnel * rim_energy;
     }
     float frag_dist = length(VERTEX);
-    if (frag_dist > 135.0) {
-        float far_fade = smoothstep(135.0, 380.0, frag_dist);
+    if (frag_dist > 185.0) {
+        float far_fade = smoothstep(185.0, 365.0, frag_dist);
         float em_pk = max(em.r, max(em.g, em.b));
         if (em_pk > 0.001) {
-            float ldr_cap = mix(em_pk, min(em_pk, 0.65), far_fade);
-            em *= (ldr_cap / em_pk) * mix(1.0, 0.38, far_fade);
+            float ldr_cap = mix(em_pk, min(em_pk, 0.36), far_fade);
+            em *= (ldr_cap / em_pk) * mix(1.0, 0.16, far_fade);
         }
     }
     EMISSION = em;

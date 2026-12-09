@@ -107,12 +107,12 @@ void fragment() {
         em += texture(rim_tex, UV).rgb * fresnel * rim_energy;
     }
     float frag_dist = length(VERTEX);
-    if (frag_dist > 135.0) {
-        float far_fade = smoothstep(135.0, 380.0, frag_dist);
+    if (frag_dist > 185.0) {
+        float far_fade = smoothstep(185.0, 365.0, frag_dist);
         float em_pk = max(em.r, max(em.g, em.b));
         if (em_pk > 0.001) {
-            float ldr_cap = mix(em_pk, min(em_pk, 0.65), far_fade);
-            em *= (ldr_cap / em_pk) * mix(1.0, 0.38, far_fade);
+            float ldr_cap = mix(em_pk, min(em_pk, 0.36), far_fade);
+            em *= (ldr_cap / em_pk) * mix(1.0, 0.16, far_fade);
         }
     }
     EMISSION = em;

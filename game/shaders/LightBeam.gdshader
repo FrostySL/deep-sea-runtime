@@ -35,7 +35,16 @@ vec2 animate_uv(vec2 base_uv) {
 
 void fragment() {
     vec2 anim_uv = animate_uv(UV);
-    float tex_mask = has_beam_tex ? texture(beam_tex, anim_uv).r : 1.0;
+    float raw_mask = has_beam_tex ? texture(beam_tex, anim_uv).r : 1.0;
+    // Threshold DXT1 dark-edge compression floor (~0.04) cleanly to 0.0 so large flat additive
+    // mist cards never show hard geometric quad edges against deep-sea vista fog.
+    float tex_mask = has_beam_tex ? smoothstep(0.06, 0.95, raw_mask) : 1.0;
+    bool is_static_card = dot(uv_pan_speed, uv_pan_speed) < 0.000001 && abs(uv_rotate_speed) < 0.0001;
+    if (is_static_card) {
+        float uv_edge = smoothstep(0.0, 0.14, UV.x) * smoothstep(1.0, 0.86, UV.x) *
+                        smoothstep(0.0, 0.12, UV.y) * smoothstep(1.0, 0.88, UV.y);
+        tex_mask *= uv_edge;
+    }
     float edge_exp = 1.25;
     float edge_fade = pow(clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), edge_exp);
 

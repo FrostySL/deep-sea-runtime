@@ -374,7 +374,7 @@ public sealed class GodotMaterialFactory
         float beamEnergy = m.EmissiveBrightness <= 1.5f
             ? Math.Clamp(m.EmissiveBrightness * 0.48f, 0.14f, 0.58f)
             : (m.EmissiveBrightness >= 2.5f
-                ? Math.Clamp(0.22f + MathF.Log2(m.EmissiveBrightness) * 0.045f, 0.22f, 0.34f)
+                ? Math.Clamp(0.24f + MathF.Log2(m.EmissiveBrightness) * 0.042f, 0.24f, 0.34f)
                 : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.66f));
         mat.SetShaderParameter("beam_energy", beamEnergy);
         ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true);

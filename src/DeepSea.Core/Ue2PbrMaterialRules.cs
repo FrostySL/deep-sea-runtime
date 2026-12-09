@@ -302,12 +302,12 @@ public static class Ue2PbrMaterialRules
         if (selfChannelGlassMask)
         {
             return new GlassSurfaceParameters(
-                Roughness: 0.06f,
+                Roughness: 0.16f,
                 Metallic: 0.04f,
-                Specular: 0.78f,
-                OpacityScale: 0.34f,
-                Fresnel: 0.58f,
-                GrimePower: 2.25f,
+                Specular: 0.58f,
+                OpacityScale: 0.22f,
+                Fresnel: 0.46f,
+                GrimePower: 2.55f,
                 Backlight: 0.0f,
                 TintR: 0.74f,
                 TintG: 0.88f,
@@ -344,13 +344,13 @@ public static class Ue2PbrMaterialRules
     /// distant 3D signs and underwater skybridge interiors without affecting indoor rooms.
     /// </summary>
     public static float ComputeLongVistaOmniAttenuation(float rangeMeters) =>
-        rangeMeters >= 24f ? 0.48f : (rangeMeters >= 8f ? 0.62f : (rangeMeters >= 5.5f ? 1.15f : 1.75f));
+        rangeMeters >= 24f ? 0.45f : (rangeMeters >= 15f ? 0.50f : (rangeMeters >= 8f ? 0.62f : (rangeMeters >= 5.5f ? 1.15f : 1.75f)));
 
     public static float ComputeLongVistaSpotAttenuation(float rangeMeters, bool hasProjector = false) =>
         hasProjector ? 0.62f : (rangeMeters >= 24f ? 0.45f : 0.52f);
 
     public static float ComputeLongVistaEnergyMultiplier(bool isSpot) =>
-        isSpot ? 1.45f : 1.90f;
+        isSpot ? 1.65f : 2.05f;
 
     /// <summary>
     /// Computes Godot CpuParticles3D Explosiveness for one-shot UE2 emitters.

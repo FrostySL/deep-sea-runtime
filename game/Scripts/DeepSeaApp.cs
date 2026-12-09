@@ -663,6 +663,10 @@ public partial class DeepSeaApp : Node3D
             float yawRad = _overrideCameraYawDeg is float yd ? Mathf.DegToRad(yd) : _player.Yaw;
             float pitchRad = _overrideCameraPitchDeg is float pd ? Mathf.DegToRad(pd) : 0f;
             _player.Teleport(camOverride, yawRad, pitchRad);
+            var camGp = _player.Camera.GlobalPosition;
+            _worldRuntime.AtmosphereDirector.SnapToPosition(new System.Numerics.Vector3(camGp.X, camGp.Y, camGp.Z));
+            if (_lightingMode != 2)
+                _worldRuntime.ApplyCurrentAtmosphere();
             _waterPostFx?.Reset();
         }
         else if (_overrideCameraYawDeg is not null || _overrideCameraPitchDeg is not null)
@@ -1432,7 +1436,7 @@ public partial class DeepSeaApp : Node3D
             if (_projectorFovBlend > 0.001f &&
                 _worldRuntime.TryGetProjectorFraming(
                     _player.Camera.GlobalPosition, -_player.GlobalBasis.Z, _player.GlobalBasis.X,
-                    out float screenRoll, out float screenYawBias, out _))
+                    out float screenRoll, out float screenYawBias))
             {
                 projectorRoll = screenRoll * _projectorFovBlend;
                 projectorYaw = screenYawBias * _projectorFovBlend;
@@ -1444,7 +1448,7 @@ public partial class DeepSeaApp : Node3D
             _player.ApplyCameraFeedback(
                 camFeedbackOffset,
                 fb.ShakeRollRadians * shakeScale + projectorRoll,
-                extraPitchRadians: _projectorFovBlend * 0.034f,
+                extraPitchRadians: _projectorFovBlend * 0.046f,
                 extraYawRadians: projectorYaw);
             _blurOverlay.Color = new Color(0.10f, 0.28f, 0.34f, Math.Clamp(fb.ScreenBlurIntensity * 0.42f, 0f, 0.42f));
             float baseFov = Mathf.Lerp(62f, 51.0f, _projectorFovBlend);

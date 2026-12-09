@@ -5158,12 +5158,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Vector3 levelCamForward,
         Vector3 levelCamRight,
         out float rollRadians,
-        out float yawBiasRadians,
-        out float pitchBiasRadians)
+        out float yawBiasRadians)
     {
         rollRadians = 0f;
         yawBiasRadians = 0f;
-        pitchBiasRadians = 0f;
         if (_projectorBindings.Count == 0)
             return false;
 
@@ -5182,9 +5180,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             if (rightAlign >= 0.70f)
                 rollRadians = Math.Clamp(MathF.Atan2(screenRight.Y, rightAlign), -0.18f, 0.18f);
 
-            // Compute exact horizontal & vertical alignment toward the projected 4:3 surface
-            // center (SurfaceSlot vertices) when the player faces the screen, fading smoothly to
-            // zero if the player looks away with mouse look.
+            // Compute exact horizontal alignment toward the projected 4:3 surface center
+            // (SurfaceSlot vertices) when the player faces the screen, fading smoothly to zero
+            // if the player looks away with mouse look.
             Vector3 slideCenter = binding.Instance.GlobalTransform * binding.SurfaceLocalCenter;
             Vector3 toSlide = slideCenter - eyeWorldPos;
             Vector3 toSlideHoriz = new Vector3(toSlide.X, 0f, toSlide.Z);
@@ -5197,9 +5195,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 {
                     float facingWeight = Math.Clamp((fwdDot - 0.65f) / 0.20f, 0f, 1f);
                     float rawYaw = -MathF.Atan2(horizDir.Dot(levelCamRight), fwdDot);
-                    float rawPitch = MathF.Atan2(toSlide.Y, horizLen);
                     yawBiasRadians = Math.Clamp(rawYaw, -0.35f, 0.35f) * facingWeight;
-                    pitchBiasRadians = Math.Clamp(rawPitch, -0.22f, 0.22f) * facingWeight;
                 }
             }
             return true;

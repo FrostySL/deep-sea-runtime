@@ -559,10 +559,10 @@ public static class GodotLevelBuilder
 
             sharedCoastalFogMat ??= new FogMaterial
             {
-                Albedo = new Color(0.36f, 0.43f, 0.52f),
-                Emission = new Color(0.018f, 0.025f, 0.034f),
-                Density = 0.032f,
-                EdgeFade = 0.64f
+                Albedo = new Color(0.46f, 0.54f, 0.64f),
+                Emission = new Color(0.036f, 0.046f, 0.060f),
+                Density = 0.046f,
+                EdgeFade = 0.22f
             };
 
             float waterTopY = vol.Position.Y + vol.HalfExtents.Y;
@@ -570,8 +570,8 @@ public static class GodotLevelBuilder
             {
                 Name = $"CoastalFog_{vol.Name}",
                 Shape = RenderingServer.FogVolumeShape.Box,
-                Size = new Vector3(vol.HalfExtents.X * 2f, 4.2f, vol.HalfExtents.Z * 2f),
-                Position = new Vector3(vol.Position.X, waterTopY + 1.35f, vol.Position.Z),
+                Size = new Vector3(vol.HalfExtents.X * 2f, 4.6f, vol.HalfExtents.Z * 2f),
+                Position = new Vector3(vol.Position.X, waterTopY + 0.55f, vol.Position.Z),
                 Material = sharedCoastalFogMat
             };
             coastalFogRoot.AddChild(fogVol);
@@ -1050,7 +1050,7 @@ public static class GodotLevelBuilder
             // retain readable masonry & exterior hull fill without altering indoor reverb zones
             // (whose scale is already >= 0.94) or pitch-black rooms.
             if (ambientEnergyScale < 0.50f && (ambientColor.R + ambientColor.G + ambientColor.B) >= 60)
-                baseEnergy = MathF.Max(baseEnergy, 0.55f);
+                baseEnergy = MathF.Max(baseEnergy, 1.35f);
             environment.AmbientLightEnergy = baseEnergy;
         }
         environment.VolumetricFogAlbedo = clampedFog;
@@ -1140,40 +1140,39 @@ public static class GodotLevelBuilder
         else if (isDeepSeaVista)
         {
             skyZone?.SetUnderwaterFog(0f, Colors.Black);
-            // Keep deep-sea city haze richer turquoise-green (G > B) matching UE2 ZoneInfo FogColor
-            // instead of over-bright blue-shifted cyan so central hero skyscrapers retain strong contrast.
-            var vistaFog = new Color(
-                Math.Clamp(fogColor.Rf * 0.76f, 0.08f, 0.16f),
-                Math.Clamp(fogColor.Gf * 0.86f, 0.25f, 0.36f),
-                Math.Clamp(fogColor.Bf * 0.80f, 0.22f, 0.33f));
+            // Map UE2 sRGB ZoneInfo FogColor into Godot linear-space ACES fog so deep-sea ocean
+            // haze preserves the authored turquoise-green hue (G >= B) at authentic mid-tone
+            // luminance instead of collapsing dark green or washing out blue-shifted cyan.
+            var vistaRgb = AtmosphereDirector.ComputeDeepSeaVistaFogColor(fogColor);
+            var vistaFog = new Color(vistaRgb.X, vistaRgb.Y, vistaRgb.Z);
             if (!suppressOutdoorAmbient && (ambientColor.R + ambientColor.G + ambientColor.B) < 24)
             {
                 // Deep-sea city vistas author zero interior ambient and rely on soft submerged
-                // teal ocean scattering so foreground 3D signs, sculptures and towers read cleanly.
-                environment.AmbientLightColor = new Color(0.30f, 0.47f, 0.43f);
-                environment.AmbientLightEnergy = 0.88f;
+                // turquoise ocean scattering so foreground 3D signs, sculptures and towers read cleanly.
+                environment.AmbientLightColor = new Color(0.40f, 0.54f, 0.50f);
+                environment.AmbientLightEnergy = 1.05f;
             }
-            // Match open ocean background seamlessly to depth fog AND apply volumetric fog equally to
-            // sky/background (VolumetricFogSkyAffect = 1.0) so distant cavern walls vs open backdrop
-            // never show a hard vertical extinction seam.
+            // Match open ocean background seamlessly to per-pixel depth fog and disable coarse
+            // 160-wide volumetric fog froxels in deep-sea vistas so distant BSP cavern enclosure
+            // walls dissolve cleanly into uniform turquoise mist with zero vertical froxel banding.
             environment.BackgroundColor = vistaFog;
             environment.VolumetricFogAlbedo = vistaFog;
-            environment.VolumetricFogEmission = new Color(vistaFog.R * 0.10f, vistaFog.G * 0.12f, vistaFog.B * 0.11f);
-            environment.VolumetricFogEmissionEnergy = 0.09f;
-            environment.VolumetricFogDensity = 0.0010f;
+            environment.VolumetricFogEmission = Colors.Black;
+            environment.VolumetricFogEmissionEnergy = 0.0f;
+            environment.VolumetricFogDensity = 0.0f;
             environment.VolumetricFogLength = 185f;
-            environment.VolumetricFogSkyAffect = 1.0f;
+            environment.VolumetricFogSkyAffect = 0.0f;
             environment.FogEnabled = true;
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
             environment.FogLightColor = vistaFog;
             environment.FogLightEnergy = 1.0f;
-            // Balanced deep-sea vista extinction keeps lush turquoise-green haze, preserves central
-            // hero skyscraper silhouettes at ~380..450m, and reaches near-complete (99%) extinction
-            // at the far fog plane so distant hulls and windows dissolve cleanly together.
-            environment.FogDensity = 0.99f;
-            environment.FogDepthBegin = MathF.Max(42.0f, safeStart);
-            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.33f, 540f, 660f);
-            environment.FogDepthCurve = 1.25f;
+            // Balanced deep-sea vista extinction keeps lush turquoise-green haze, gives strong
+            // central hero skyscraper silhouette contrast (~30-35% darker than mist at ~355m), and
+            // reaches full (100%) extinction at ~485m so distant hulls and windows dissolve together.
+            environment.FogDensity = 1.0f;
+            environment.FogDepthBegin = MathF.Max(35.0f, safeStart);
+            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.242f, 470f, 495f);
+            environment.FogDepthCurve = 1.45f;
             environment.FogSkyAffect = 1.0f;
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.DeepSeaVista);
         }
@@ -1238,11 +1237,11 @@ public static class GodotLevelBuilder
         }
         else if (mode == ReflectionSkyMode.DeepSeaVista)
         {
-            skyMat.SkyTopColor = new Color(0.12f, 0.30f, 0.26f);
-            skyMat.SkyHorizonColor = new Color(0.18f, 0.40f, 0.35f);
-            skyMat.GroundHorizonColor = new Color(0.10f, 0.24f, 0.21f);
-            skyMat.GroundBottomColor = new Color(0.03f, 0.09f, 0.07f);
-            skyMat.EnergyMultiplier = 0.98f;
+            skyMat.SkyTopColor = new Color(0.18f, 0.36f, 0.33f);
+            skyMat.SkyHorizonColor = new Color(0.28f, 0.48f, 0.44f);
+            skyMat.GroundHorizonColor = new Color(0.14f, 0.28f, 0.25f);
+            skyMat.GroundBottomColor = new Color(0.04f, 0.11f, 0.09f);
+            skyMat.EnergyMultiplier = 1.25f;
         }
         else
         {
