@@ -121,17 +121,21 @@ Local candidates identify the source by the full local commit ID. For a distribu
 
 ## Controls
 
-### Gameplay controls (prototype / placeholder)
+### Gameplay controls
 
-Several player-facing bindings and interactions below are **temporary drafts or placeholders** (for example, plasmid-hand switching via `Right-click` / `Q` and starter weapon keys `1` / `2`) and do not yet represent final original-game input or weapon/plasmid wheel parity.
+Weapon and plasmid selection follows the original PC defaults (`DefUser.ini`). Only the base-game model is supported: one hand is raised at a time, no dual-wield.
 
 | Input | Action | Notes |
 | --- | --- | --- |
 | `WASD`, mouse | Walk and look. Left-click the game window to capture the mouse. | Base movement |
 | `Space`, `Ctrl` or `C` | Jump (`Space`), crouch (`Ctrl` or `C`). | Base movement |
-| `Left mouse button` | Use the active weapon or cast the active plasmid. | Prototype |
-| `Right mouse button`, `Q` | Switch between weapon and plasmid (`Q` selects the plasmid hand). | **Placeholder** (temporary stand-in for original hand/plasmid switching) |
-| `1`, `2`, `R` | Equip wrench, equip pistol, reload. | **Placeholder** (starter subset before full weapon/plasmid wheel) |
+| `Left mouse button` | Use the active weapon or cast the active plasmid. | Base game |
+| `Right mouse button` | Switch between the weapon hand and the plasmid hand. | Base game |
+| `Mouse wheel` | Wheel down selects the next weapon or plasmid of the raised hand, wheel up the previous one (wraps around). | Base game |
+| `1`-`8` | Equip the weapon in that slot (`1` wrench, `2` pistol); raises the weapon hand. Empty slots do nothing. | Base game |
+| `Shift`+`F1`-`F6` | Equip the plasmid in that slot; raises the plasmid hand. Plain `F1`-`F6` are original plasmid keys but stay free for the developer shortcuts for now. | Differs from original (`F1`-`F6`) |
+| `Shift` (hold) | Show the weapon and plasmid list with the selected items marked. | Simple list, not the full wheel artwork |
+| `R` | Reload. | Base game |
 | `E` | Interact with world objects or loot a defeated enemy. | Prototype |
 | `H`, `V` | Use a first aid kit or an EVE hypo. | Prototype |
 | `F8`, `F9` | Quicksave or quickload (`user://saves/`). | Implemented |

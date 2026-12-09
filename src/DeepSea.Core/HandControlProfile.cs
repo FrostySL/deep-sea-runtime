@@ -3,6 +3,15 @@ namespace DeepSea.Core;
 public enum ActiveHandMode { Weapon, Plasmid }
 public enum HandSwapPhase { Ready, Holster, Draw }
 
+/// <summary>Slot-based selection the hand profile drives (implemented by <see cref="PlayerState"/>).</summary>
+public interface IHandLoadout
+{
+    bool CycleWeapon(int direction);
+    bool CyclePlasmid(int direction);
+    bool TrySelectWeaponSlot(int slot);
+    bool TrySelectPlasmidSlot(int slot);
+}
+
 public sealed class HandControlProfile
 {
     public const float SwapSeconds = 0.22f;
@@ -20,6 +29,44 @@ public sealed class HandControlProfile
     public event Action? SwapStarted;
     public event Action? FireWeaponRequested;
     public event Action? CastPlasmidRequested;
+    /// <summary>Raised when the selected weapon or plasmid changed (wheel, number key or F-key).</summary>
+    public event Action<ActiveHandMode>? SelectionChanged;
+    private IHandLoadout? _loadout;
+
+    public void SetLoadout(IHandLoadout loadout) => _loadout = loadout ?? throw new ArgumentNullException(nameof(loadout));
+
+    /// <summary>Mouse wheel: step to the next (+1) or previous (-1) item of the hand that is currently active.</summary>
+    public bool Scroll(int direction)
+    {
+        if (_loadout is null || Phase != HandSwapPhase.Ready || !CanUseActiveHand) return false;
+        bool changed = ActiveHand == ActiveHandMode.Weapon ? _loadout.CycleWeapon(direction) : _loadout.CyclePlasmid(direction);
+        if (changed) SelectionChanged?.Invoke(ActiveHand);
+        return changed;
+    }
+
+    /// <summary>Number keys 1-8: choose a weapon slot; raises the weapon hand if the plasmid hand was up.</summary>
+    public bool EquipWeaponSlot(int slot) => EquipSlot(ActiveHandMode.Weapon, slot);
+
+    /// <summary>F1-F6: choose a plasmid slot; raises the plasmid hand if the weapon hand was up.</summary>
+    public bool EquipPlasmidSlot(int slot) => EquipSlot(ActiveHandMode.Plasmid, slot);
+
+    private bool EquipSlot(ActiveHandMode hand, int slot)
+    {
+        if (_loadout is null) return false;
+        bool selected = hand == ActiveHandMode.Weapon ? _loadout.TrySelectWeaponSlot(slot) : _loadout.TrySelectPlasmidSlot(slot);
+        if (!selected) return false;
+        SelectionChanged?.Invoke(hand);
+        // During the holster half of a swap ActiveHand still names the hand being lowered.
+        ActiveHandMode raisedHand = Phase == HandSwapPhase.Holster
+            ? (ActiveHand == ActiveHandMode.Weapon ? ActiveHandMode.Plasmid : ActiveHandMode.Weapon)
+            : ActiveHand;
+        if (raisedHand != hand)
+        {
+            if (Phase == HandSwapPhase.Ready && CanUse(ActiveHand)) PressSecondary();
+            else ForceActiveHand(hand);
+        }
+        return true;
+    }
 
     public void SetAvailability(Func<bool> canUseWeapon, Func<bool> canUsePlasmid)
     {
