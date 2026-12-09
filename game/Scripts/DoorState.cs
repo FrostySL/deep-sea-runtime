@@ -20,19 +20,17 @@ internal sealed class DoorState
     private readonly CollisionShape3D _collider;
     private readonly StandardMaterial3D _statusMaterial;
     private readonly Vector3 _slideOffset;
-    private readonly AnimationPlayer? _animPlayer;
     private readonly NativeRigPlayer? _nativeRig;
     private readonly string? _openClipName;
     private readonly string? _closeClipName;
     private readonly List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)> _splitLeaves;
 
-    private bool UsesSkeletalAnim =>
-        (_nativeRig is not null || _animPlayer is not null) && !string.IsNullOrEmpty(_openClipName);
+    private bool UsesSkeletalAnim => _nativeRig is not null && !string.IsNullOrEmpty(_openClipName);
 
     public DoorState(
         LevelDoor data, Node3D root, Node3D panel, CollisionShape3D collider,
         StandardMaterial3D statusMat, Vector3 localCenter, Vector3 slideOffset,
-        AnimationPlayer? animPlayer, string? openClipName, string? closeClipName,
+        string? openClipName, string? closeClipName,
         List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)> splitLeaves,
         NativeRigPlayer? nativeRig, ScriptedDoorPlayback? scriptedPlayback)
     {
@@ -45,7 +43,6 @@ internal sealed class DoorState
         _collider = collider;
         _statusMaterial = statusMat;
         _slideOffset = slideOffset;
-        _animPlayer = animPlayer;
         _nativeRig = nativeRig;
         _openClipName = openClipName;
         _closeClipName = closeClipName;
@@ -116,15 +113,6 @@ internal sealed class DoorState
             else if (!string.IsNullOrEmpty(_openClipName))
                 nativeDoor.PlayBackwards(_openClipName, blendSeconds: 0.08f, allowPartial: false);
         }
-        else if (UsesSkeletalAnim && _animPlayer is not null)
-        {
-            if (open)
-                GltfRigLoader.PlayClip(_animPlayer, _openClipName, loop: false, blendSeconds: 0.08f, forceRestart: true);
-            else if (!string.IsNullOrEmpty(_closeClipName))
-                GltfRigLoader.PlayClip(_animPlayer, _closeClipName, loop: false, blendSeconds: 0.08f, forceRestart: true);
-            else if (!string.IsNullOrEmpty(_openClipName))
-                _animPlayer.PlayBackwards(_openClipName);
-        }
         return true;
     }
 
@@ -137,13 +125,6 @@ internal sealed class DoorState
         {
             double targetTime = open && nativeDoor.Rig.TryReadClip(_openClipName, out var clip) ? clip.DurationSeconds : 0.0;
             nativeDoor.Park(_openClipName, targetTime, allowPartial: false);
-        }
-        else if (_animPlayer is not null && !string.IsNullOrEmpty(_openClipName))
-        {
-            var animation = _animPlayer.GetAnimation(_openClipName);
-            _animPlayer.Play(_openClipName, customBlend: 0f);
-            _animPlayer.Seek(open && animation is not null ? animation.Length : 0.0, update: true);
-            _animPlayer.Pause();
         }
         else
         {

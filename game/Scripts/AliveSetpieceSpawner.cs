@@ -7,7 +7,6 @@ namespace DeepSea.Game;
 /// <summary>Builds and attaches the visual actors spawned by a setpiece's Alive and Spawned effects.</summary>
 internal sealed class AliveSetpieceSpawner(
     BsmLevelData level,
-    GltfRigLoader rigLoader,
     GodotMaterialFactory materialFactory,
     RootMotionLibrary motionLibrary,
     LocalizationReader localization,
@@ -144,7 +143,7 @@ internal sealed class AliveSetpieceSpawner(
 
                 motionLibrary.TryGetSkeleton(meshHint, out var aliveNativeSkeleton);
                 var childState = new SetpieceRigState(
-                    dynRef, label, binding.EffectClassName, meshHint, childNative.Root, null, null,
+                    dynRef, label, binding.EffectClassName, meshHint, childNative.Root, null,
                     Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: isAmbientAlive,
                     nativeSkeleton: aliveNativeSkeleton)
                 {
@@ -159,42 +158,6 @@ internal sealed class AliveSetpieceSpawner(
                 AttachAliveSpawnsRecursive(childState, bindingsBySource, depth + 1);
                 childNative.SyncBoneAttachments();
                 parent.NativeRig?.SyncBoneAttachments();
-                continue;
-            }
-
-            string? glbRel = rigLoader.Catalog.TryResolveGlbPathForMesh(meshHint)
-                          ?? rigLoader.Catalog.TryResolveGlbPathForMesh(binding.EffectClassName);
-
-            if (!string.IsNullOrWhiteSpace(glbRel))
-            {
-                string fullPath = Path.Combine(rigLoader.CacheRoot, glbRel.Replace('/', Path.DirectorySeparatorChar));
-                var childRig = rigLoader.InstantiateGlb(fullPath, level, materialFactory, normalizeMeters: true, applySdkFlip: true);
-                if (childRig is null) continue;
-
-                childRig.Root.Name = $"AliveRig_{label}";
-                string? defaultClip = attachedRigPose ?? rigLoader.Catalog.TryResolveActorClip(meshHint, null)?.Name
-                                   ?? (childRig.ClipNames.Count > 0 ? childRig.ClipNames[0] : null);
-                if (childRig.Player is not null && !string.IsNullOrEmpty(defaultClip) &&
-                    GltfRigLoader.ResolveAnimName(childRig.Player, defaultClip,
-                        allowPartial: attachedRigPose is null) is { } resolved)
-                {
-                    SetpieceRigState.ParkPose(childRig.Player, resolved);
-                }
-
-                AttachAliveChildNode(parent, binding, childRig.Root, $"Alive_{label}", label);
-
-                int dynRef = registerNode(label, binding.EffectClassName, childRig.Root);
-
-                var childState = new SetpieceRigState(
-                    dynRef, label, binding.EffectClassName, meshHint, childRig.Root, childRig, childRig.Player,
-                    Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: false)
-                {
-                    StartingPoseAnimation = attachedRigPose
-                };
-                registerSetpiece(childState, [label, binding.SpawnedLabel, binding.EffectClassName]);
-                _spawnCount++;
-
-                AttachAliveSpawnsRecursive(childState, bindingsBySource, depth + 1);
                 continue;
             }
 
@@ -287,7 +250,7 @@ internal sealed class AliveSetpieceSpawner(
             if (childNativeSkeleton is null)
                 motionLibrary.TryGetSkeleton(binding.EffectClassName, out childNativeSkeleton);
             var fallbackChildState = new SetpieceRigState(
-                propRef, label, binding.EffectClassName, meshHint, holder, null, childAnimation?.Player,
+                propRef, label, binding.EffectClassName, meshHint, holder, childAnimation?.Player,
                 Basis.Identity, 0f, isChildAttachment: true, isAmbientLoop: false,
                 nativeSkeleton: childNativeSkeleton)
             {
@@ -341,15 +304,6 @@ internal sealed class AliveSetpieceSpawner(
         if (binding.AttachToSource && parent.NativeAnimation is { } native && binding.AttachmentBone is { } bone &&
             native.TryAttachToBone(bone, childNode, SetpieceSceneBuilder.ComposeNativeBoneTransform(null, null, binding.LocationOffsetMeters, binding.RotationOffset)))
             return;
-        if (binding.AttachToSource && parent.Rig is not null && !string.IsNullOrWhiteSpace(binding.AttachmentBone))
-        {
-            if (GltfRigLoader.AttachNodeToSocket(
-                    parent.Rig, binding.AttachmentBone, childNode,
-                    binding.LocationOffsetMeters, binding.RotationOffset, holderName) is not null)
-            {
-                return;
-            }
-        }
 
         childNode.Transform = SetpieceSceneBuilder.ComposeNativeBoneTransform(
             binding.AttachToSource ? parent.NativeSkeleton : null,

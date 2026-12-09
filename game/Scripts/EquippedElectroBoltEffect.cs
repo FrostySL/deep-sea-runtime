@@ -10,21 +10,6 @@ internal sealed partial class EquippedElectroBoltEffect : Node3D
     private readonly List<FirstPersonEmitterPlayback> _emitters = [];
 
     public static bool TryPlay(FirstPersonVisualEffectBinding binding, BsmLevelData level,
-        GodotMaterialFactory materials, GltfRigLoader.RigInstance rig)
-    {
-        if (binding.AttachmentBone is not { } socket || Create(binding, level, materials) is not { } effect)
-            return false;
-        if (GltfRigLoader.AttachNodeToSocket(rig, socket, effect, binding.LocationOffsetMeters,
-                binding.RotationOffset, out var attachmentRoot, "EquippedElectroBoltMount") is null)
-        {
-            effect.Free();
-            return false;
-        }
-        effect._mount = attachmentRoot;
-        return true;
-    }
-
-    public static bool TryPlay(FirstPersonVisualEffectBinding binding, BsmLevelData level,
         GodotMaterialFactory materials, Node3D socket)
     {
         if (Create(binding, level, materials) is not { } effect) return false;

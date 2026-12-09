@@ -208,7 +208,6 @@ public sealed record BugReportSystemInfo(
     int TextureCount,
     int RemasteredTextureCount,
     string LightingPreset,
-    int AnimClipCount,
     string AnimationSourceMode,
     bool SilentAudio);
 
@@ -297,7 +296,6 @@ public sealed record BugReportSnapshot(
 public sealed record BugReportSanitizerOptions(
     string? OriginalRoot = null,
     string? RemasteredRoot = null,
-    string? CacheRoot = null,
     string? UserDataRoot = null,
     IReadOnlyList<string>? ExtraRoots = null);
 
@@ -488,7 +486,6 @@ public static class BugReportPathSanitizer
             {
                 (options?.OriginalRoot, "<original-root>"),
                 (options?.RemasteredRoot, "<remastered-root>"),
-                (options?.CacheRoot, "<cache-root>"),
                 (options?.UserDataRoot, "<user-data>"),
             };
             if (options?.ExtraRoots is { } extraRoots)
@@ -500,7 +497,6 @@ public static class BugReportPathSanitizer
             [
                 (Environment.GetEnvironmentVariable("DEEPSEA_ORIGINAL_ROOT"), "<original-root>"),
                 (Environment.GetEnvironmentVariable("DEEPSEA_REMASTERED_ROOT"), "<remastered-root>"),
-                (Environment.GetEnvironmentVariable("DEEPSEA_CACHE_ROOT"), "<cache-root>"),
             ], patterns);
 
             if (patterns.Count > 0)
@@ -624,7 +620,6 @@ public static class BugReportMarkdownBuilder
             FormattableString.Invariant($"{system.TextureCount} / {system.RemasteredTextureCount}"));
         Field("Lighting preset", system.LightingPreset);
         Field("Animation source mode", system.AnimationSourceMode);
-        Field("Animation clip count", system.AnimClipCount);
         Field("Silent audio", system.SilentAudio);
 
         markdown.Append("\n## Reproduction Context\n\n");

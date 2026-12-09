@@ -6,7 +6,7 @@ namespace DeepSea.Game;
 /// <summary>Plays and advances setpiece animations, scripted steps, and root motion.</summary>
 internal sealed class SetpiecePlayback(
     IReadOnlyList<SetpieceRigState> setpieces, CutsceneDirector cutscenes, LevelScriptRuntime scripts,
-    AnimationCatalog animations, Func<string?, RootMotionTrack?> findRootMotion,
+    Func<string?, RootMotionTrack?> findRootMotion,
     Action<SetpieceRigState, string> enableNativeClip,
     Action<SetpieceRigState, NativeRigPlayer, float> advanceNativeRig)
 {
@@ -80,7 +80,7 @@ internal sealed class SetpiecePlayback(
         }
 
         if (sp.NativeClipSource is not null && !string.IsNullOrWhiteSpace(seq.ClipName) &&
-            (sp.Player is null || GltfRigLoader.ResolveAnimName(sp.Player, seq.ClipName, allowPartial: false) is null))
+            (sp.Player is null || NativeSetpieceAnimation.ResolveAnimName(sp.Player, seq.ClipName, allowPartial: false) is null))
             enableNativeClip(sp, seq.ClipName);
 
         if (sp.Player is null)
@@ -114,18 +114,15 @@ internal sealed class SetpiecePlayback(
             return;
         }
 
-        string? clipCandidate = sp.UseExactClipNames ? seq.ClipName :
-            animations.TryResolveActorClip(sp.MeshHint, seq.ClipName)?.Name ?? seq.ClipName;
-        // Strictly verify compatibility with the target rig before playing
-        string? resolved = !string.IsNullOrWhiteSpace(clipCandidate)
-            ? GltfRigLoader.ResolveAnimName(sp.Player, clipCandidate, allowPartial: !sp.UseExactClipNames)
+        string? resolved = !string.IsNullOrWhiteSpace(seq.ClipName)
+            ? NativeSetpieceAnimation.ResolveAnimName(sp.Player, seq.ClipName, allowPartial: !sp.UseExactClipNames)
             : null;
         if (resolved is null) return;
 
         sp.Root.Visible = true;
         sp.Player.Active = true;
         sp.ScriptedStepIndex = -1;
-        GltfRigLoader.PlayClip(sp.Player, resolved, loop: seq.Loop,
+        NativeSetpieceAnimation.PlayClip(sp.Player, resolved, loop: seq.Loop,
             blendSeconds: seq.TweenSeconds ?? 0.1f, forceRestart: true, speedScale: seq.AnimationRate);
         if (sp.NativeAnimation is not null)
             sp.Player.Seek(0, update: true);
@@ -301,11 +298,11 @@ internal sealed class SetpiecePlayback(
             }
         }
         else if (sp.Player is not null && !string.IsNullOrWhiteSpace(step.AnimationName) &&
-            GltfRigLoader.ResolveAnimName(sp.Player, step.AnimationName) is { } resolved)
+            NativeSetpieceAnimation.ResolveAnimName(sp.Player, step.AnimationName) is { } resolved)
         {
             sp.Player.Active = true;
             sp.ScriptedWaitRemaining = step.WaitSeconds;
-            GltfRigLoader.PlayClip(sp.Player, resolved, loop: step.Loop,
+            NativeSetpieceAnimation.PlayClip(sp.Player, resolved, loop: step.Loop,
                 blendSeconds: 0.08f, forceRestart: true, speedScale: step.Rate);
             if (!sp.IsChildAttachment &&
                 (findRootMotion(step.AnimationName) ?? findRootMotion(resolved)) is { } stepTrack)

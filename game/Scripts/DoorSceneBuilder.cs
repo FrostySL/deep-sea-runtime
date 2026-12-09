@@ -7,7 +7,6 @@ namespace DeepSea.Game;
 /// <summary>Builds a placed door's Godot scene from its authored mesh and animation data.</summary>
 internal sealed class DoorSceneBuilder(
     BsmLevelData level,
-    GltfRigLoader rigLoader,
     GodotMaterialFactory materialFactory,
     IReadOnlyDictionary<int, ArrayMesh> staticMeshes,
     IReadOnlyDictionary<int, ArrayMesh> skeletalMeshes)
@@ -15,7 +14,7 @@ internal sealed class DoorSceneBuilder(
     private sealed record RigBuild(
         Vector3 BoxCenter, Vector3 BoxSize, Vector3 SlideOffset,
         List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)> SplitLeaves,
-        NativeRigPlayer? NativeRig, AnimationPlayer? AnimationPlayer,
+        NativeRigPlayer? NativeRig,
         string? OpenClipName, string? CloseClipName, int AttachmentCount);
 
     private readonly StandardMaterial3D _frameMaterial = new StandardMaterial3D { AlbedoColor = new Color(0.24f, 0.22f, 0.19f), Metallic = 0.65f, Roughness = 0.42f };
@@ -162,7 +161,7 @@ internal sealed class DoorSceneBuilder(
 
         bool usesScriptedDoorPlayback = (isLoadRoomDoor || d.ScriptedSequenceSteps.Count > 0) && rig?.NativeRig is not null;
         var state = new DoorState(d, root, panel, col, statusMat, boxCenter, slideOffset,
-            rig?.AnimationPlayer, rig?.OpenClipName, rig?.CloseClipName, rig?.SplitLeaves ?? [], rig?.NativeRig,
+            rig?.OpenClipName, rig?.CloseClipName, rig?.SplitLeaves ?? [], rig?.NativeRig,
             usesScriptedDoorPlayback ? new ScriptedDoorPlayback(rig!.NativeRig!, d.ScriptedSequenceSteps, rig.CloseClipName) : null);
         if (!isLoadRoomDoor && d.ScriptedSequenceSteps.Count > 0 && !d.BlocksPlayers && !d.CanBeUsed &&
             rig?.OpenClipName is not null && rig.OpenClipName.EndsWith("Open", StringComparison.OrdinalIgnoreCase))
@@ -180,21 +179,7 @@ internal sealed class DoorSceneBuilder(
                 allowMeshless: !isLoadRoomDoor && d.Attachments.Count > 0, castShadows: true, resolveRagdollPair: true,
                 name: $"NativeDoor_{d.Label}")
             : null;
-        if (nativeRig is not null)
-            return BuildNativeRig(d, panel, nativeRig, isLoadRoomDoor);
-        if (isLoadRoomDoor) return null;
-
-        string? meshHint = doorLevelMesh is not null ? doorLevelMesh.Name :
-            (d.StaticMeshRef > 0 && level.StaticMeshes.TryGetValue(d.StaticMeshRef, out var mesh) ? mesh.Name : d.ClassName);
-        var openClip = rigLoader.Catalog.TryResolveDoorClip(d.OpenAnimationName, meshHint);
-        var closeClip = rigLoader.Catalog.TryResolveDoorClip(d.CloseAnimationName, meshHint);
-        var fallbackGlbPath = openClip is null ? FindDoorGlbPath(meshHint, d.ClassName) : null;
-        var gltfRig = openClip is not null
-            ? rigLoader.InstantiateForClip(openClip, level, materialFactory, normalizeMeters: true, applySdkFlip: true)
-            : fallbackGlbPath is not null
-                ? rigLoader.InstantiateGlb(fallbackGlbPath, level, materialFactory, normalizeMeters: true, applySdkFlip: true)
-                : null;
-        return gltfRig is null ? null : BuildGltfRig(d, panel, gltfRig, openClip, closeClip);
+        return nativeRig is not null ? BuildNativeRig(d, panel, nativeRig, isLoadRoomDoor) : null;
     }
 
     private RigBuild BuildNativeRig(LevelDoor d, Node3D panel, NativeRigPlayer createdDoor, bool isLoadRoomDoor)
@@ -245,81 +230,8 @@ internal sealed class DoorSceneBuilder(
         }
 
         var (center, size, offset) = GetRigGeometry(d, createdDoor.MinY, createdDoor.MaxY, leafBounds, mountedLeafNodes.Count);
-        return new RigBuild(center, size, offset, splitLeaves, createdDoor, null,
+        return new RigBuild(center, size, offset, splitLeaves, createdDoor,
             nativeOpen?.Name, nativeOpen is not null ? nativeClose?.Name : null, mountedLeafNodes.Count);
-    }
-
-    private RigBuild BuildGltfRig(
-        LevelDoor d, Node3D panel, GltfRigLoader.RigInstance doorRig, AnimationClip? openClip, AnimationClip? closeClip)
-    {
-        AnimationPlayer? doorAnimPlayer = null;
-        string? openClipName = null;
-        string? closeClipName = null;
-        var splitLeaves = new List<(Node3D Node, Vector3 ClosedPos, Vector3 SlideDelta)>();
-        var preExistingMeshes = new List<MeshInstance3D>();
-        CollectMeshes(doorRig.Root, preExistingMeshes);
-
-        Aabb? leafBounds = null;
-        var mountedLeafNodes = new List<(string Socket, Node3D Holder)>();
-
-        foreach (var att in d.Attachments)
-        {
-            if (FindAttachmentMesh(att) is not { } attMesh) continue;
-
-            var holder = GltfRigLoader.AttachMeshToSocket(
-                doorRig, att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"DoorLeaf_{att.SocketName}");
-            if (holder is not null)
-            {
-                mountedLeafNodes.Add((att.SocketName, holder));
-                var bounds = attMesh.GetAabb();
-                leafBounds = leafBounds?.Merge(bounds) ?? bounds;
-            }
-        }
-
-        // Hide skeleton-only dummy bars (e.g. Med_DoorAnim 2cm rod) when real door leaves are mounted
-        if (mountedLeafNodes.Count > 0)
-        {
-            foreach (var mi in preExistingMeshes)
-            {
-                if (mi.Mesh is null) continue;
-                var sz = mi.Mesh.GetAabb().Size * doorRig.AppliedScale;
-                int tinyAxes = (sz.X < 0.14f ? 1 : 0) + (sz.Y < 0.14f ? 1 : 0) + (sz.Z < 0.14f ? 1 : 0);
-                if (tinyAxes >= 2) mi.Visible = false;
-            }
-        }
-
-        panel.AddChild(doorRig.Root);
-
-        if (doorRig.Player is not null && openClip is not null &&
-            GltfRigLoader.ResolveAnimName(doorRig.Player, openClip.Name) is { } resolvedOpen)
-        {
-            doorAnimPlayer = doorRig.Player;
-            openClipName = resolvedOpen;
-            if (closeClip is not null && GltfRigLoader.ResolveAnimName(doorRig.Player, closeClip.Name) is { } resolvedClose)
-                closeClipName = resolvedClose;
-
-            // Park the door cleanly in frame 0 (closed) of its authentic open animation
-            var anim = doorAnimPlayer.GetAnimation(resolvedOpen);
-            if (anim is not null) anim.LoopMode = Animation.LoopModeEnum.None;
-            doorAnimPlayer.Play(resolvedOpen, customBlend: 0f);
-            doorAnimPlayer.Seek(0.0, update: true);
-            doorAnimPlayer.Pause();
-        }
-        else if (mountedLeafNodes.Count >= 2)
-        {
-            // Multi-leaf socket-only door (e.g. SlidingStoreDoors): slide left & right leaves apart smoothly!
-            float invScale = doorRig.AppliedScale > 1e-4f ? 1f / doorRig.AppliedScale : 1f;
-            foreach (var (socket, holder) in mountedLeafNodes)
-            {
-                float sign = socket.Contains("Right", StringComparison.OrdinalIgnoreCase) ? -1f : 1f;
-                splitLeaves.Add((holder, holder.Position, new Vector3(0f, 0f, sign * 0.95f * invScale)));
-            }
-        }
-
-
-        var (center, size, offset) = GetRigGeometry(d, doorRig.MinY, doorRig.MaxY, leafBounds, mountedLeafNodes.Count);
-        return new RigBuild(center, size, offset, splitLeaves, null, doorAnimPlayer,
-            openClipName, closeClipName, mountedLeafNodes.Count);
     }
 
     private static (Vector3 Center, Vector3 Size, Vector3 SlideOffset) GetRigGeometry(
@@ -352,33 +264,6 @@ internal sealed class DoorSceneBuilder(
         attachment.StaticMeshRef > 0 && staticMeshes.TryGetValue(attachment.StaticMeshRef, out var staticMesh)
             ? staticMesh
             : (attachment.SkeletalMeshRef > 0 ? skeletalMeshes.GetValueOrDefault(attachment.SkeletalMeshRef) : null);
-
-    private string? FindDoorGlbPath(string? meshHint, string className)
-    {
-        string doorsDir = Path.Combine(rigLoader.CacheRoot, "Doors");
-        if (!Directory.Exists(doorsDir)) return null;
-
-        static string Norm(string s) => string.Concat(s.Where(char.IsLetterOrDigit)).ToLowerInvariant();
-        string hintNorm = Norm(meshHint ?? "");
-        string clsNorm = Norm(className);
-
-        foreach (string file in Directory.EnumerateFiles(doorsDir, "*.glb"))
-        {
-            string stem = Norm(Path.GetFileNameWithoutExtension(file));
-            if (stem.Length < 4) continue;
-            if ((!string.IsNullOrEmpty(hintNorm) && (hintNorm.Contains(stem) || stem.Contains(hintNorm))) ||
-                (!string.IsNullOrEmpty(clsNorm) && (clsNorm.Contains(stem) || stem.Contains(clsNorm.Replace("doors", "door")))))
-                return file;
-        }
-        return null;
-    }
-
-    private static void CollectMeshes(Node node, List<MeshInstance3D> output)
-    {
-        if (node is MeshInstance3D mi) output.Add(mi);
-        foreach (Node child in node.GetChildren())
-            CollectMeshes(child, output);
-    }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 }

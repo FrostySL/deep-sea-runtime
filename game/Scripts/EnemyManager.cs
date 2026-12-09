@@ -5,8 +5,8 @@ using Godot;
 namespace DeepSea.Game;
 
 /// <summary>
-/// Connects enemy AI and campaign events to placed actors, using manifest-bound GLB rigs
-/// when available and the map's skeletal meshes otherwise.
+/// Connects enemy AI and campaign events to placed actors using native skeletal rigs
+/// and meshes decoded directly from installed packages.
 /// </summary>
 public sealed class EnemyManager
 {
@@ -21,13 +21,11 @@ public sealed class EnemyManager
         public bool IsScriptedActor { get; }
         public Node3D Root { get; }
         public Node3D ModelPivot { get; }
-        public AnimationPlayer? AnimPlayer { get; set; }
         public NativeRigPlayer? NativeRig { get; set; }
         public Skeleton3D? AnimationSkeleton { get; set; }
-        public GltfRigLoader.RigInstance? Rig { get; init; }
         public MeshInstance3D? NativeMesh { get; init; }
         public int NativeMeshRef { get; init; }
-        public bool HasSkeletalAnimations => NativeRig is not null || AnimPlayer is not null;
+        public bool HasSkeletalAnimations => NativeRig is not null;
         public int VariantSeed { get; }
         public StaticBody3D HitBody { get; }
         public CollisionShape3D HitCollider { get; }
@@ -63,13 +61,13 @@ public sealed class EnemyManager
 
         public EnemyVisual(
             EnemyAiUnit unit, int actorExportRef, string actorName, string label, string pawnClassName, string? attachTag, bool isScriptedActor,
-            Node3D root, Node3D pivot, AnimationPlayer? animPlayer, int variantSeed,
+            Node3D root, Node3D pivot, int variantSeed,
             StaticBody3D hitBody, CollisionShape3D hitCollider, OmniLight3D shockLight, OmniLight3D? visorLight, Label3D hpLabel)
         {
             Unit = unit; ActorExportRef = actorExportRef; ActorName = actorName; Label = label;
             PawnClassName = pawnClassName; AttachTag = attachTag; IsScriptedActor = isScriptedActor;
             Root = root; ModelPivot = pivot;
-            AnimPlayer = animPlayer; VariantSeed = variantSeed;
+            VariantSeed = variantSeed;
             HitBody = hitBody; HitCollider = hitCollider; ShockLight = shockLight; VisorLight = visorLight; HpLabel = hpLabel;
         }
     }
@@ -79,7 +77,6 @@ public sealed class EnemyManager
     private readonly Dictionary<int, ArrayMesh> _sharedSkelMeshes;
     private readonly GodotMaterialFactory _matFactory;
     private readonly PathNodeNavGraph _navGraph;
-    private readonly GltfRigLoader _rigLoader;
     private readonly AudioManager _audio;
     private readonly PlayerState _playerState;
     private readonly Action<string> _toast;
@@ -109,7 +106,6 @@ public sealed class EnemyManager
         Dictionary<int, ArrayMesh> sharedStaticMeshes,
         Dictionary<int, ArrayMesh> sharedSkelMeshes,
         GodotMaterialFactory matFactory,
-        GltfRigLoader rigLoader,
         AudioManager audio,
         PlayerState playerState,
         Action<string> toast,
@@ -120,7 +116,6 @@ public sealed class EnemyManager
         _sharedStaticMeshes = sharedStaticMeshes;
         _sharedSkelMeshes = sharedSkelMeshes;
         _matFactory = matFactory;
-        _rigLoader = rigLoader;
         _audio = audio;
         _playerState = playerState;
         _toast = toast;
@@ -236,13 +231,11 @@ public sealed class EnemyManager
             _ => 1.78f
         };
 
-        int variantSeed = ResolveVariantSeed(archetype, meshPackageName, spawnSeed);
-        AnimationPlayer? animPlayer = null;
+        int variantSeed = spawnSeed;
         NativeRigPlayer? nativeRig = null;
         Skeleton3D? animationSkeleton = null;
         OmniLight3D? visorLight = null;
         SecurityBotMuzzlePlayback? botMuzzle = null;
-        GltfRigLoader.RigInstance? visualRig = null;
         MeshInstance3D? nativeMesh = null;
 
         PackageObjectReference? resolvedMeshSource = meshReference;
@@ -285,52 +278,6 @@ public sealed class EnemyManager
                     OmniAttenuation = 1.4f
                 };
                 if (createdNative.FindSocket("eyes") is { } eyesNode)
-                    eyesNode.AddChild(visorLight);
-                else
-                {
-                    visorLight.Position = new Vector3(0f, height * 0.78f, -0.35f);
-                    pivot.AddChild(visorLight);
-                }
-            }
-        }
-        else if (cameraBot is null &&
-            _rigLoader.Catalog.TryResolveEnemyVariantClip(archetype, EnemyAnimIntent.Idle, variantSeed) is { } idleClip &&
-            _rigLoader.InstantiateForClip(idleClip, level, matFactory) is { } rig)
-        {
-            // Keep authentic 1:1 native BioShock meter scale (GltfRigLoader already normalizes cm -> m:
-            // Splicers 1.68-1.73m, Big Daddy Bouncer 1.86m, Gatherer 1.01m) so enemies match setpieces & doors!
-            rig.Root.Position = new Vector3(0f, -rig.MinY, 0f);
-            // SDK-flipped BioShock GLBs face local +X, whereas EnemyVisual.Root faces Godot -Z (rotate +90° around +Y).
-            rig.Root.Rotation = new Vector3(0f, MathF.PI * 0.5f, 0f);
-            pivot.AddChild(rig.Root);
-            visualRig = rig;
-            animPlayer = rig.Player;
-            animationSkeleton = rig.Skeleton;
-            GltfRigLoader.PlayClip(animPlayer, idleClip.Name, loop: true, blendSeconds: 0f);
-            height = Math.Clamp(rig.MaxY - rig.MinY, 1.0f, 2.4f);
-
-            foreach (var att in attachments)
-            {
-                ArrayMesh? attMesh = att.StaticMeshRef > 0 && sharedStaticMeshes.TryGetValue(att.StaticMeshRef, out var sm)
-                    ? sm
-                    : (att.SkeletalMeshRef > 0 && sharedSkelMeshes.TryGetValue(att.SkeletalMeshRef, out var sk) ? sk : null);
-                if (attMesh is null) continue;
-                if (GltfRigLoader.AttachMeshToSocket(rig, att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset) is not null)
-                    MountedAttachmentCount++;
-            }
-
-            if (archetype == EnemyArchetype.BigDaddy)
-            {
-                visorLight = new OmniLight3D
-                {
-                    Name = "BouncerVisorGlow",
-                    LightColor = new Color(1.0f, 0.72f, 0.20f),
-                    LightEnergy = 1.8f,
-                    OmniRange = 2.6f,
-                    OmniAttenuation = 1.4f
-                };
-                var eyesNode = GltfRigLoader.FindNode3DExact(rig.Root, "SOCKET_eyes");
-                if (eyesNode is not null)
                     eyesNode.AddChild(visorLight);
                 else
                 {
@@ -409,9 +356,8 @@ public sealed class EnemyManager
 
         _enemiesRoot.AddChild(root);
         var vis = new EnemyVisual(unit, actorExportRef, actorName, label, pawnClassName, attachTag, isScriptedActor,
-            root, pivot, animPlayer, variantSeed, hitBody, hitCol, shockLight, visorLight, hpLabel)
+            root, pivot, variantSeed, hitBody, hitCol, shockLight, visorLight, hpLabel)
         {
-            Rig = visualRig,
             NativeRig = nativeRig,
             AnimationSkeleton = animationSkeleton,
             NativeMesh = nativeMesh,
@@ -683,54 +629,6 @@ public sealed class EnemyManager
         }
     }
 
-    public void AdvanceActiveAnimations(float dt)
-    {
-        foreach (var e in _enemies)
-            if ((e.Root.Visible || e.ActiveSequence is not null) && e.AnimPlayer is not null && e.AnimPlayer.Active && e.AnimPlayer.IsPlaying())
-                e.AnimPlayer.Advance(dt);
-    }
-
-    private int ResolveVariantSeed(EnemyArchetype archetype, string? meshPackageName, int fallbackSeed)
-    {
-        if (archetype != EnemyArchetype.Splicer || string.IsNullOrWhiteSpace(meshPackageName))
-            return fallbackSeed;
-
-        string hint = meshPackageName.Replace("Aggressor", "", StringComparison.OrdinalIgnoreCase).Trim();
-        if (string.IsNullOrEmpty(hint)) return fallbackSeed;
-
-        string[] aliases = hint.Contains("Crawler", StringComparison.OrdinalIgnoreCase) ||
-                           hint.Contains("Spider", StringComparison.OrdinalIgnoreCase) ||
-                           hint.Contains("BabyJane", StringComparison.OrdinalIgnoreCase)
-            ? new[] { hint, "Rosebud", "BabyJane", "Crawler" }
-            : new[] { hint };
-
-        foreach (string alias in aliases)
-        {
-            for (int candidate = 0; candidate < 8; candidate++)
-            {
-                var clip = _rigLoader.Catalog.TryResolveEnemyVariantClip(archetype, EnemyAnimIntent.Idle, candidate);
-                if (clip is not null && clip.GlbRelativePath.Contains(alias, StringComparison.OrdinalIgnoreCase))
-                    return candidate;
-            }
-        }
-        return fallbackSeed;
-    }
-
-    private void SwapEnemyRig(EnemyVisual target, AnimationClip clip)
-    {
-        var newRig = _rigLoader.InstantiateForClip(clip, _level, _matFactory);
-        if (newRig is null) return;
-
-        foreach (Node oldChild in target.ModelPivot.GetChildren())
-            oldChild.QueueFree();
-
-        newRig.Root.Position = new Vector3(0f, -newRig.MinY, 0f);
-        newRig.Root.Rotation = new Vector3(0f, MathF.PI * 0.5f, 0f);
-        target.ModelPivot.AddChild(newRig.Root);
-        target.AnimPlayer = newRig.Player;
-        target.AnimationSkeleton = newRig.Skeleton;
-    }
-
     public void OnSequenceStarted(ActiveSequenceActor seq)
     {
         if (string.IsNullOrWhiteSpace(seq.ClipName)) return;
@@ -767,24 +665,9 @@ public sealed class EnemyManager
             return;
         }
 
-        var resolved = _rigLoader.Catalog.TryResolveNamedClip(seq.ClipName);
-        string clipToPlay = resolved?.Name ?? seq.ClipName;
-
-        // If the story clip belongs to a different cooked character rig (e.g. Crawler/Rosebud for CR_S_WelcomeAmbush), swap rig cleanly!
-        if ((target.AnimPlayer is null || GltfRigLoader.ResolveAnimName(target.AnimPlayer, clipToPlay) is null) &&
-            resolved is not null)
-        {
-            SwapEnemyRig(target, resolved);
-        }
-
-        var track = _tryGetRootMotionTrack?.Invoke(seq.ClipName) ?? _tryGetRootMotionTrack?.Invoke(clipToPlay);
+        var track = _tryGetRootMotionTrack?.Invoke(seq.ClipName);
         var motion = target.Unit.StartSequenceMotion(seq, track, target.PawnPhysics);
-        if (target.AnimPlayer is { } player)
-            player.Active = true;
-        bool playingClip = GltfRigLoader.PlayClip(target.AnimPlayer, clipToPlay, loop: seq.Loop,
-            blendSeconds: seq.TweenSeconds ?? 0.12f, forceRestart: true, speedScale: seq.AnimationRate);
-        if (!playingClip && motion is null) return;
-        if (!playingClip) target.AnimPlayer?.Stop();
+        if (motion is null) return;
 
         // Preserve explicit ActionHideOrShowActor hiding (e.g. HiddenThug2 starts CR_S_WelcomeAmbush 50ms before HideActor=False!).
         if (!target.HiddenByScript)
@@ -794,7 +677,7 @@ public sealed class EnemyManager
         }
         target.Unit.ScriptedLock = true;
         target.HoldCutscenePose = false;
-        target.CutsceneOverrideClip = clipToPlay;
+        target.CutsceneOverrideClip = seq.ClipName;
         target.ActiveSequence = seq;
         target.ActiveRootMotion = motion;
     }
@@ -855,12 +738,6 @@ public sealed class EnemyManager
         if (effect.AttachmentBone is not { Length: > 0 } socketName) return null;
         if (target.NativeRig is { } nativeRig)
             return nativeRig.AttachNodeToSocket(socketName, light, System.Numerics.Vector3.Zero, default, "FacingLightMount");
-        if (target.Rig is { } rig)
-        {
-            GltfRigLoader.AttachNodeToSocket(rig, socketName, light, System.Numerics.Vector3.Zero, default,
-                out var attachmentRoot);
-            return attachmentRoot;
-        }
         if (target.NativeMesh is not { } nativeMesh || SecurityBotSkeletons is not { } skeletons) return null;
 
         var mesh = _level.PlacementMetadata.FirstOrDefault(actor => actor.Actor.Index == target.ActorExportRef)
@@ -906,7 +783,7 @@ public sealed class EnemyManager
                         hiddenNative.Active = true;
                         hiddenNative.Advance(dt);
                     }
-                    bool hiddenPlaying = e.NativeRig?.IsPlaying == true || e.AnimPlayer?.IsPlaying() == true;
+                    bool hiddenPlaying = e.NativeRig?.IsPlaying == true;
                     if (!hiddenSeq.Loop && !hiddenPlaying &&
                         (e.ActiveRootMotion is null || e.ActiveRootMotion.IsFinished))
                     {
@@ -929,26 +806,17 @@ public sealed class EnemyManager
                     corpse.ApplyPose();
                     e.HpLabel.GlobalPosition = corpse.SearchPosition + Vector3.Up * 0.22f;
                 }
-                else if (e.HasSkeletalAnimations)
+                else if (e.NativeRig is { } nr)
                 {
                     if (!e.DeathClipPlayed)
                     {
                         e.DeathClipPlayed = true;
-                        bool playedDeath = false;
-                        if (e.NativeRig is { } nr)
-                        {
-                            var death = NativeAnimationResolver.ResolveEnemyClip(nr.Rig.Clips, u.Archetype, EnemyAnimIntent.Death, e.PawnClassName);
-                            playedDeath = nr.Play(death?.Name, loop: false, blendSeconds: 0.12f, forceRestart: true);
-                        }
-                        else
-                        {
-                            var deathClip = _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, EnemyAnimIntent.Death, e.VariantSeed);
-                            playedDeath = GltfRigLoader.PlayClip(e.AnimPlayer, deathClip?.Name, loop: false, blendSeconds: 0.12f, forceRestart: true);
-                        }
+                        var death = NativeAnimationResolver.ResolveEnemyClip(nr.Rig.Clips, u.Archetype, EnemyAnimIntent.Death, e.PawnClassName);
+                        bool playedDeath = nr.Play(death?.Name, loop: false, blendSeconds: 0.12f, forceRestart: true);
                         if (!playedDeath)
                             e.ModelPivot.RotationDegrees = e.ModelPivot.RotationDegrees.MoveToward(new Vector3(88f, 0f, 0f), dt * 240f);
                     }
-                    e.NativeRig?.Advance(dt);
+                    nr.Advance(dt);
                 }
                 else
                 {
@@ -978,9 +846,7 @@ public sealed class EnemyManager
                     seqNative.Active = true;
                     seqNative.Advance(dt);
                 }
-                if (e.AnimPlayer is not null && !e.AnimPlayer.Active)
-                    e.AnimPlayer.Active = true;
-                bool activePlaying = e.NativeRig?.IsPlaying == true || e.AnimPlayer?.IsPlaying() == true;
+                bool activePlaying = e.NativeRig?.IsPlaying == true;
                 if (!activeSeq.Loop && !activePlaying &&
                     (e.ActiveRootMotion is null || e.ActiveRootMotion.IsFinished))
                 {
@@ -999,8 +865,6 @@ public sealed class EnemyManager
                                      (!e.HoldCutscenePose && (dist < 28f || u.HasScriptedMoveGoal || (u.IsPassiveScriptedAi && dist < 85f)));
             if (e.NativeRig is not null)
                 e.NativeRig.Active = shouldSkinAnimate;
-            if (e.AnimPlayer is not null && e.AnimPlayer.Active != shouldSkinAnimate)
-                e.AnimPlayer.Active = shouldSkinAnimate;
             if (e.CutsceneOverrideClip is null && !e.HoldCutscenePose && !u.HasScriptedMoveGoal && dist > 42f) continue;
 
             if (e.CutsceneOverrideClip is not null || e.HoldCutscenePose)
@@ -1071,8 +935,8 @@ public sealed class EnemyManager
                 _onPlayerDamaged(step.AttackDamage);
             }
 
-            // Drive real BioShock skeletal animations (or procedural fallback for SecurityBot/uncooked rigs)
-            if (e.HasSkeletalAnimations && e.CutsceneOverrideClip is null)
+            // Drive native BioShock skeletal animations (or procedural fallback for SecurityBot/static rigs)
+            if (e.NativeRig is { } nativeEnemy && e.CutsceneOverrideClip is null)
             {
                 e.ShockLight.LightEnergy = u.IsShocked ? 3.2f + 2.5f * MathF.Sin(time * 42f) : 0f;
                 EnemyAnimIntent intent = u.IsShocked ? EnemyAnimIntent.Shocked
@@ -1082,19 +946,10 @@ public sealed class EnemyManager
                     : moved ? EnemyAnimIntent.Walk
                     : EnemyAnimIntent.Idle;
                 bool loop = intent is EnemyAnimIntent.Idle or EnemyAnimIntent.Walk or EnemyAnimIntent.Chase or EnemyAnimIntent.Shocked;
-                if (e.NativeRig is { } nr)
-                {
-                    var clip = NativeAnimationResolver.ResolveEnemyClip(nr.Rig.Clips, u.Archetype, intent, e.PawnClassName)
-                            ?? NativeAnimationResolver.ResolveEnemyClip(nr.Rig.Clips, u.Archetype, EnemyAnimIntent.Idle, e.PawnClassName);
-                    nr.Play(clip?.Name, loop: loop, blendSeconds: 0.14f);
-                    nr.Advance(dt);
-                }
-                else
-                {
-                    var clip = _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, intent, e.VariantSeed)
-                            ?? _rigLoader.Catalog.TryResolveEnemyVariantClip(u.Archetype, EnemyAnimIntent.Idle, e.VariantSeed);
-                    GltfRigLoader.PlayClip(e.AnimPlayer, clip?.Name, loop: loop, blendSeconds: 0.14f);
-                }
+                var clip = NativeAnimationResolver.ResolveEnemyClip(nativeEnemy.Rig.Clips, u.Archetype, intent, e.PawnClassName)
+                        ?? NativeAnimationResolver.ResolveEnemyClip(nativeEnemy.Rig.Clips, u.Archetype, EnemyAnimIntent.Idle, e.PawnClassName);
+                nativeEnemy.Play(clip?.Name, loop: loop, blendSeconds: 0.14f);
+                nativeEnemy.Advance(dt);
             }
             else if (!e.HasSkeletalAnimations)
             {
@@ -1162,7 +1017,6 @@ public sealed class EnemyManager
         enemy.DeathClipPlayed = true;
         enemy.ActiveRootMotion = null;
         if (enemy.NativeRig is { } nativeAnim) { nativeAnim.Pause(); nativeAnim.Active = false; }
-        if (enemy.AnimPlayer is { } animation) animation.Active = false;
     }
 
     public bool TryHitEnemy(Rid hitRid, Vector3 hitPos, float baseDamage, bool isShock, bool isWrench)

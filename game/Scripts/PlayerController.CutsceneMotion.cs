@@ -46,15 +46,15 @@ public partial class PlayerController
         LastFloorRid = null;
     }
 
-    public void StartCameraEffect(ActiveVisualEffect effect, RootMotionLibrary library, GltfRigLoader loader,
+    public void StartCameraEffect(ActiveVisualEffect effect, RootMotionLibrary library,
         WorldEffectsDirector effects)
     {
         if (effect.CameraAnimation is not { } settings ||
             !effect.ActorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase)) return;
         IPlayerCameraAnimation? clip = null;
-        if (_allowCutsceneMotion || _allowCameraAnimationMotion)
-            clip = library.TryGetCameraClip(settings.ClipName, out var native)
-                ? new PackageCameraAnimation(native) : CookedCameraAnimation.TryLoad(loader, settings.ClipName);
+        if ((_allowCutsceneMotion || _allowCameraAnimationMotion) &&
+            library.TryGetCameraClip(settings.ClipName, out var native))
+            clip = new PackageCameraAnimation(native);
         if (clip is null ||
             (!settings.Loop && effect.ElapsedSeconds >= clip.DurationSeconds))
         {

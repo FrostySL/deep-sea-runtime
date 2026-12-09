@@ -20,7 +20,7 @@ public sealed record BugReportCaptureContext(
     BsmLevelData LevelData, GodotLevelBuilder.BuiltLevel BuiltLevel, PlayerController Player,
     PlayerState PlayerState, HandControlProfile HandProfile, Viewport Viewport,
     PhysicsDirectSpaceState3D SpaceState, string MapName, string LightingPresetLabel,
-    double SteadyFps, double EngineFps, bool RemasteredOverlayEnabled, int AnimClipCount,
+    double SteadyFps, double EngineFps, bool RemasteredOverlayEnabled,
     bool SilentAudio, bool IsHudHidden, string OriginalRoot, string? RemasteredRoot,
     string? BugReportBaseDirOverride, IReadOnlyDictionary<ulong, RaycastColliderMetadata> StaticColliderMetadata,
     Func<ulong, RaycastColliderMetadata?> DynamicColliderResolver, BugReportWorldSnapshotData WorldData,
@@ -130,10 +130,8 @@ public static class BugReportCollector
             RenderingServer.GetVideoAdapterName(), frameSize.X, frameSize.Y,
             ctx.SteadyFps, ctx.EngineFps, ctx.RemasteredOverlayEnabled ? "Remastered HiRes Overlay" : "Original (2007)",
             ctx.RemasteredOverlayEnabled, ctx.LevelData.Stats.TextureCount, ctx.LevelData.Stats.RemasteredTextureCount,
-            ctx.LightingPresetLabel, ctx.AnimClipCount,
-            ctx.NativeAnimationsActive
-                ? (ctx.AnimClipCount > 0 ? "Native Installed Packages + Local Clip Cache" : "Native Installed Packages")
-                : (ctx.AnimClipCount > 0 ? "Local Clip Cache" : "Procedural Fallback"),
+            ctx.LightingPresetLabel,
+            ctx.NativeAnimationsActive ? "Native Installed Packages" : "Procedural Fallback",
             ctx.SilentAudio);
 
         PlayerController player = ctx.Player;
@@ -169,7 +167,7 @@ public static class BugReportCollector
     }
 
     public static BugReportSanitizerOptions CreateSanitizerOptions(BugReportCaptureContext ctx) => new(
-        ctx.OriginalRoot, ctx.RemasteredRoot, GamePaths.CacheRoot, ProjectSettings.GlobalizePath("user://"),
+        ctx.OriginalRoot, ctx.RemasteredRoot, ProjectSettings.GlobalizePath("user://"),
         [ResolveBaseReportsDirectory(ctx.BugReportBaseDirOverride)]);
 
     public static BugReportWriteResult WriteReportBundle(
