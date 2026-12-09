@@ -284,5 +284,36 @@ public sealed class AtmosphereDirector
 
     private static Vector3 ToLinearRgb(UnrealColor c) => new(c.Rf, c.Gf, c.Bf);
 
+    /// <summary>
+    /// Computes pure depth-fog transmittance parameters (Begin, End, Density, Curve) for
+    /// fog_disabled additive particle shaders so dense underwater fog attenuates above-water
+    /// flames smoothly without in-scattering fog color onto transparent black DXT1 quad borders.
+    /// </summary>
+    public static Vector4 ComputeAdditiveFogParams(
+        bool fogEnabled,
+        float fogDepthBegin,
+        float fogDepthEnd,
+        float fogDensity,
+        float fogDepthCurve)
+    {
+        if (!fogEnabled || !float.IsFinite(fogDensity) || fogDensity <= 0f)
+            return new Vector4(0f, 100f, 0f, 1f);
+
+        float begin = float.IsFinite(fogDepthBegin) && fogDepthBegin >= 0f ? fogDepthBegin : 0f;
+        float end = float.IsFinite(fogDepthEnd) && fogDepthEnd > begin + 0.01f ? fogDepthEnd : begin + 0.01f;
+        float density = Math.Clamp(fogDensity, 0f, 1f);
+        float curve = float.IsFinite(fogDepthCurve) && fogDepthCurve >= 0.05f ? fogDepthCurve : 1f;
+        return new Vector4(begin, end, density, curve);
+    }
+
+    public static float ComputeAdditiveFogTransmittance(Vector4 fogParams, float distanceMeters)
+    {
+        if (!float.IsFinite(distanceMeters) || fogParams.Z <= 0f)
+            return 1f;
+        float span = MathF.Max(fogParams.Y - fogParams.X, 0.001f);
+        float t = Math.Clamp((distanceMeters - fogParams.X) / span, 0f, 1f);
+        return Math.Clamp(1f - MathF.Pow(t, MathF.Max(fogParams.W, 0.05f)) * Math.Clamp(fogParams.Z, 0f, 1f), 0f, 1f);
+    }
+
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
 }

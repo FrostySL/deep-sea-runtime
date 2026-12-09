@@ -62,25 +62,27 @@ vec2 animate_uv(vec2 base_uv) {
     return uv + uv_pan_speed * TIME;
 }
 
-vec3 compress_neon_hdr(vec3 raw_em) {
+vec3 compress_neon_hdr(vec3 raw_em, float energy_hint) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
     if (peak <= 0.65) return raw_em;
     vec3 chroma = raw_em / peak;
     float min_ch = min(chroma.r, min(chroma.g, chroma.b));
     float sat = clamp(1.0 - min_ch, 0.0, 1.0);
     // Hue-exact linear chroma preservation counters ACES Filmic highlight desaturation on colored
-    // neon tubes (including bright-core yellow/pink/cyan tubes) while keeping warm-white lamps bright.
+    // neon tubes (including bright-core yellow/pink/cyan tubes) while keeping high-EmissiveBrightness
+    // warm incandescent fixtures (e.g. coastal/stair lanterns) glowing with golden HDR bloom.
     float color_w = smoothstep(0.14, 0.34, sat);
     vec3 pure_hue = (chroma - vec3(min_ch)) / max(1.0 - min_ch, 0.001);
     float desat_undo = color_w * clamp((peak - 0.65) * 0.72, 0.0, 0.95);
-    float warm_incand = smoothstep(1.35, 2.80, peak)
-        * smoothstep(0.10, 0.24, chroma.g)
-        * (1.0 - smoothstep(0.62, 0.92, chroma.b))
+    float warm_incand = smoothstep(3.50, 5.00, energy_hint)
+        * smoothstep(0.85, 1.45, peak)
+        * smoothstep(0.42, 0.65, chroma.g)
+        * (1.0 - smoothstep(0.68, 0.88, chroma.b))
         * smoothstep(0.92, 0.99, chroma.r);
-    vec3 vivid_chroma = mix(mix(chroma, pure_hue, desat_undo), chroma, warm_incand * 0.55);
-    float max_peak = mix(mix(2.25, 1.38, smoothstep(0.28, 0.52, sat)), 6.40, warm_incand);
+    vec3 vivid_chroma = mix(mix(chroma, pure_hue, desat_undo), chroma, warm_incand * 0.65);
+    float max_peak = mix(mix(2.25, 1.38, smoothstep(0.28, 0.52, sat)), 8.20, warm_incand);
     float neon_peak = 0.65 + log(1.0 + (peak - 0.65) * 0.55) * 0.64;
-    float lamp_peak = 0.65 + log(1.0 + (peak - 0.65) * 2.20) * 2.45;
+    float lamp_peak = 0.65 + log(1.0 + (peak - 0.65) * 5.40) * 3.30;
     float compressed_peak = mix(neon_peak, lamp_peak, warm_incand);
     return vivid_chroma * min(compressed_peak, max_peak);
 }
@@ -134,8 +136,10 @@ void fragment() {
         ? mix(color_cycle_a.rgb, color_cycle_b.rgb, 0.5 + 0.5 * sin(TIME * color_cycle_freq * 6.2831853))
         : vec3(1.0);
     if (has_emissive && emissive_energy > 0.001) {
-        vec3 raw_em = texture(emissive_tex, anim_uv).rgb * emissive_color.rgb * emissive_energy * em_m * emissive_override_tint * emissive_override_multiplier * cycle_tint;
-        vec3 comp_em = compress_neon_hdr(raw_em);
+        // Gentle negative LOD bias preserves crisp distant skyscraper window detail from
+        // mipmap averaging without over-sharpening or affecting close-up signs.
+        vec3 raw_em = texture(emissive_tex, anim_uv, -0.35).rgb * emissive_color.rgb * emissive_energy * em_m * emissive_override_tint * emissive_override_multiplier * cycle_tint;
+        vec3 comp_em = compress_neon_hdr(raw_em, emissive_energy);
         em += comp_em;
         float comp_peak = max(comp_em.r, max(comp_em.g, comp_em.b));
         float neon_mask = smoothstep(0.45, 1.05, comp_peak);
@@ -149,15 +153,15 @@ void fragment() {
         float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.4);
         em += texture(rim_tex, anim_uv).rgb * fresnel * rim_energy;
     }
-    // Gently converge high-HDR emissives past 165m toward a clean 1.08 ceiling so mid-distant
-    // tower windows stay softly veiled in deep-sea fog while central Art Deco hero windows remain
-    // readable and FogDensity=1.0 extinguishes far hulls and windows together cleanly.
+    // Gently converge far-distance emissives past 165m toward a balanced 0.92 ceiling so mid-distant
+    // background towers stay softly veiled in deep-sea fog while central Art Deco hero windows remain
+    // bright and legible and FogDensity=1.0 extinguishes ultra-far hulls and windows together cleanly.
     float frag_dist = length(VERTEX);
     if (frag_dist > 165.0) {
         float far_fade = smoothstep(165.0, 310.0, frag_dist);
         float em_pk = max(em.r, max(em.g, em.b));
         if (em_pk > 0.001) {
-            float far_cap = mix(em_pk, min(em_pk, 1.08), far_fade);
+            float far_cap = mix(em_pk, min(em_pk, 0.92), far_fade);
             em *= (far_cap / em_pk);
         }
     }

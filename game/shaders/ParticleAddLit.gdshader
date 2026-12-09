@@ -1,6 +1,7 @@
 shader_type spatial;
 render_mode blend_add, depth_draw_never, cull_disabled, diffuse_lambert_wrap, ambient_light_disabled, fog_disabled;
 
+global uniform vec4 deepsea_add_fog;
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D opacity_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
@@ -101,7 +102,10 @@ void fragment() {
     if (!has_opacity_tex && opacity_channel == 0 && has_albedo_tex) {
         eff_op *= smoothstep(0.0, 0.14, max(alb_clean.r, max(alb_clean.g, alb_clean.b)));
     }
-    ALBEDO = alb_clean * material_tint.rgb * max(COLOR.rgb, vec3(0.0));
+    float fog_dist = length(VERTEX);
+    float fog_t = clamp((fog_dist - deepsea_add_fog.x) / max(deepsea_add_fog.y - deepsea_add_fog.x, 0.001), 0.0, 1.0);
+    float fog_atten = clamp(1.0 - pow(fog_t, max(deepsea_add_fog.w, 0.05)) * clamp(deepsea_add_fog.z, 0.0, 1.0), 0.0, 1.0);
+    ALBEDO = alb_clean * material_tint.rgb * max(COLOR.rgb, vec3(0.0)) * fog_atten;
     ROUGHNESS = 0.92;
     SPECULAR = 0.02;
     ALPHA = clamp(eff_op * edge_mask * depth_fade * material_tint.a * COLOR.a * 0.18, 0.0, 0.32);

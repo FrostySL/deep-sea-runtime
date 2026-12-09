@@ -350,18 +350,19 @@ public static class Ue2PbrMaterialRules
     }
 
     /// <summary>
-    /// Computes smooth range, energy multiplier, and attenuation for compact outdoor night-ocean
-    /// fixtures (e.g. exterior stair lanterns) so they illuminate steps, shoreline mist, and
-    /// grazing ocean water reflections without hard spherical wall-cutoff rings.
+    /// Computes range, restrained diffuse energy, natural wall falloff, elevated specular reach,
+    /// and restrained volumetric fog scattering for compact outdoor night-ocean fixtures (e.g.
+    /// exterior stair lanterns) so they illuminate steps and cast warm grazing ocean reflections
+    /// far across dark waves without flooding distant masonry or washing out shoreline mist.
     /// </summary>
-    public static (float RangeMeters, float EnergyMultiplier, float Attenuation) ComputeNightOceanCompactFixtureLight(
+    public static (float RangeMeters, float EnergyMultiplier, float Attenuation, float SpecularScale, float VolumetricFogEnergy) ComputeNightOceanCompactFixtureLight(
         float rawRangeMeters,
         float brightness)
     {
         float safeRange = float.IsFinite(rawRangeMeters) && rawRangeMeters > 0.1f ? rawRangeMeters : 2.5f;
-        float range = Math.Clamp(MathF.Max(safeRange * 6.0f, 28.0f), 24.0f, 36.0f);
-        float energyMult = brightness <= 0.60f ? 3.50f : 3.15f;
-        return (range, energyMult, 0.82f);
+        float range = Math.Clamp(MathF.Max(safeRange * 8.5f, 44.0f), 40.0f, 52.0f);
+        float energyMult = brightness <= 0.60f ? 1.20f : 0.98f;
+        return (range, energyMult, 1.85f, 2.20f, 0.45f);
     }
 
     /// <summary>

@@ -134,7 +134,7 @@ void fragment() {
             float far_fade = smoothstep(165.0, 310.0, frag_dist);
             float ep = max(comp_em.r, max(comp_em.g, comp_em.b));
             if (ep > 0.001) {
-                float far_cap = mix(ep, min(ep, 1.08), far_fade);
+                float far_cap = mix(ep, min(ep, 0.92), far_fade);
                 comp_em *= (far_cap / ep);
             }
         }

@@ -2193,16 +2193,28 @@ internal static class LighthousePolishTests
         var lanternStd = Ue2PbrMaterialRules.ComputeNightOceanCompactFixtureLight(2.56f, 0.88f);
         var lanternBad = Ue2PbrMaterialRules.ComputeNightOceanCompactFixtureLight(float.NaN, 0.88f);
 
-        bool fixtureOk = lanternStd.RangeMeters is >= 24f and <= 36f &&
+        bool fixtureOk = lanternStd.RangeMeters is >= 40f and <= 52f &&
                          lanternDim.RangeMeters >= lanternStd.RangeMeters &&
-                         lanternStd.Attenuation is >= 0.70f and <= 1.25f &&
+                         lanternStd.Attenuation is >= 1.50f and <= 2.40f &&
                          lanternDim.EnergyMultiplier > lanternStd.EnergyMultiplier &&
-                         lanternStd.EnergyMultiplier >= 2.5f &&
-                         float.IsFinite(lanternBad.RangeMeters) && lanternBad.RangeMeters >= 24f;
+                         lanternStd.EnergyMultiplier is >= 0.80f and <= 1.25f &&
+                         lanternStd.SpecularScale is >= 1.5f and <= 3.5f &&
+                         lanternStd.VolumetricFogEnergy is > 0f and <= 0.55f &&
+                         float.IsFinite(lanternBad.RangeMeters) && lanternBad.RangeMeters >= 40f;
+
+        var uwAddFog = AtmosphereDirector.ComputeAdditiveFogParams(true, 0.5f, 23.0f, 0.94f, 0.78f);
+        var nightAddFog = AtmosphereDirector.ComputeAdditiveFogParams(true, 48.0f, 400.0f, 0.14f, 1.15f);
+        var disabledAddFog = AtmosphereDirector.ComputeAdditiveFogParams(false, 0.5f, 23.0f, 0.94f, 0.78f);
+        float uwAt20m = AtmosphereDirector.ComputeAdditiveFogTransmittance(uwAddFog, 20.0f);
+        float nightAt20m = AtmosphereDirector.ComputeAdditiveFogTransmittance(nightAddFog, 20.0f);
+        float disabledAt20m = AtmosphereDirector.ComputeAdditiveFogTransmittance(disabledAddFog, 20.0f);
+        bool addFogOk = uwAt20m is >= 0.04f and <= 0.22f &&
+                        nightAt20m == 1.0f &&
+                        disabledAt20m == 1.0f;
 
         check("polish_r6_large_fire_core_gain_and_night_ocean_compact_fixtures",
-            fireGainOk && fixtureOk,
-            $"spark={smallSparkGain:F2}, fireCore={largeFireCoreGain:F2}, stdLantern=({lanternStd.RangeMeters:F1}m,{lanternStd.EnergyMultiplier:F2}x,a={lanternStd.Attenuation:F2}), dimLantern=({lanternDim.RangeMeters:F1}m,{lanternDim.EnergyMultiplier:F2}x)");
+            fireGainOk && fixtureOk && addFogOk,
+            $"spark={smallSparkGain:F2}, fireCore={largeFireCoreGain:F2}, stdLantern=({lanternStd.RangeMeters:F1}m,{lanternStd.EnergyMultiplier:F2}x,a={lanternStd.Attenuation:F2},sp={lanternStd.SpecularScale:F1},vf={lanternStd.VolumetricFogEnergy:F2}), uwFog20m={uwAt20m:F2}, nightFog20m={nightAt20m:F2}");
     }
 
     private static void CheckThreeMapsReviewRound6OceanMistWetClothHeroTowerAndBeams(string originalRoot, Action<string, bool, string?> check)

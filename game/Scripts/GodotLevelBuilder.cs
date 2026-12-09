@@ -627,14 +627,14 @@ public static class GodotLevelBuilder
             {
                 sharedShorelineMistMat ??= new FogMaterial
                 {
-                    Albedo = new Color(0.42f, 0.50f, 0.62f),
-                    Emission = new Color(0.018f, 0.025f, 0.036f),
-                    Density = 0.052f,
-                    EdgeFade = 0.82f
+                    Albedo = new Color(0.38f, 0.46f, 0.58f),
+                    Emission = new Color(0.028f, 0.036f, 0.048f),
+                    Density = 0.034f,
+                    EdgeFade = 0.88f
                 };
                 mistMat = sharedShorelineMistMat;
-                mistSize = new Vector3(19.0f, 3.8f, 19.0f);
-                mistOffset = new Vector3(0f, 1.10f, 0f);
+                mistSize = new Vector3(15.5f, 2.8f, 15.5f);
+                mistOffset = new Vector3(0f, 0.35f, 0f);
             }
             else
             {
@@ -803,6 +803,8 @@ public static class GodotLevelBuilder
                         : (isNightOceanCompactFixture
                             ? compactFixture.Attenuation
                             : OmniAttenuation(l.RangeMeters, l.IsHeroBeacon)),
+                    LightSpecular = isNightOceanCompactFixture ? compactFixture.SpecularScale : 0.5f,
+                    LightVolumetricFogEnergy = isNightOceanCompactFixture ? compactFixture.VolumetricFogEnergy : 1.0f,
                     OmniShadowMode = OmniLight3D.ShadowMode.DualParaboloid,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
@@ -1235,8 +1237,8 @@ public static class GodotLevelBuilder
             // full (100%) extinction at ~545m so ultra-distant hulls and windows dissolve together.
             environment.FogDensity = 1.0f;
             environment.FogDepthBegin = MathF.Max(35.0f, safeStart);
-            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.272f, 535f, 555f);
-            environment.FogDepthCurve = 1.32f;
+            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.282f, 555f, 575f);
+            environment.FogDepthCurve = 1.42f;
             environment.FogSkyAffect = 1.0f;
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.DeepSeaVista);
         }
@@ -1300,6 +1302,18 @@ public static class GodotLevelBuilder
             environment.AmbientLightColor = new Color(0.37f, 0.37f, 0.33f);
             environment.AmbientLightEnergy = 0.24f;
         }
+
+        // Sync pure depth-fog transmittance (zero fog in-scattering) for fog_disabled additive
+        // particle shaders so above-water flames attenuate cleanly beneath dense underwater fog
+        // without re-introducing circular fog discs on black DXT1 quad borders.
+        var addFogCore = AtmosphereDirector.ComputeAdditiveFogParams(
+            environment.FogEnabled,
+            environment.FogDepthBegin,
+            environment.FogDepthEnd,
+            environment.FogDensity,
+            environment.FogDepthCurve);
+        RenderingServer.GlobalShaderParameterSet("deepsea_add_fog",
+            new Vector4(addFogCore.X, addFogCore.Y, addFogCore.Z, addFogCore.W));
     }
 
     private enum ReflectionSkyMode { Default, OutdoorNightOcean, DeepSeaVista }

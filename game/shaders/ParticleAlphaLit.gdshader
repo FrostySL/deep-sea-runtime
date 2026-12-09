@@ -113,7 +113,7 @@ void fragment() {
         ALBEDO = base_color * 0.94;
         ROUGHNESS = 0.92;
         SPECULAR = 0.04;
-        EMISSION = base_color * 0.072;
+        EMISSION = base_color * 0.105;
     } else {
         ALBEDO = base_color * 0.62;
         ROUGHNESS = 0.90;

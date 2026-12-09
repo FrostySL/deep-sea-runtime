@@ -541,9 +541,9 @@ public sealed class GodotMaterialFactory
         {
             // Waterlogged cloth/leather debris (e.g. Debris_Luggage*_Wet with high legacy Phong
             // specBr=20, gloss=512) retains subtle damp sheen without turning into glowing plastic.
-            mat.SetShaderParameter("base_roughness", 0.66f);
+            mat.SetShaderParameter("base_roughness", 0.78f);
             mat.SetShaderParameter("base_metallic", 0.0f);
-            mat.SetShaderParameter("base_specular", 0.18f);
+            mat.SetShaderParameter("base_specular", 0.12f);
         }
         else if (looksMatteTextileOrStone && !looksWetOrPolishedStone)
         {
