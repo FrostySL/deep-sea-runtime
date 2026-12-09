@@ -161,6 +161,28 @@ public static class Ue2PbrMaterialRules
     }
 
     /// <summary>
+    /// Resolves EmissiveMaskChannel strictly for dedicated foreign DXT1/L8 masks (distinct from
+    /// both EmissionTextureRef and AlbedoTextureRef, e.g. GateLight_EMI) so self-referencing DXT1
+    /// emissive textures keep channel 0 (1.0) without squaring dark window luminance.
+    /// </summary>
+    public static int ResolveEmissiveMaskChannel(
+        int emissiveMaskRef,
+        int rawChannel,
+        int emissionTextureRef,
+        int albedoTextureRef,
+        int normalTextureRef,
+        PackagePixelFormat? format)
+    {
+        if (emissiveMaskRef <= 0 ||
+            emissiveMaskRef == emissionTextureRef ||
+            emissiveMaskRef == albedoTextureRef)
+        {
+            return rawChannel;
+        }
+        return ResolveOpaqueMaskChannel(emissiveMaskRef, rawChannel, normalTextureRef, format);
+    }
+
+    /// <summary>
     /// Computes the specular mask multiplier for UE2 materials that pair low-value grayscale
     /// specular maps with high SpecularBrightness (&gt; 1.0) so weathered brass/bronze retains
     /// specular response while zero-mask rust and matte areas remain completely matte.

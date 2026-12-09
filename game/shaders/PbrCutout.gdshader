@@ -33,19 +33,63 @@ uniform float base_roughness = 0.78;
 uniform float base_metallic = 0.0;
 uniform float base_specular = 0.35;
 uniform float alpha_scissor = 0.45;
+uniform float emissive_override_multiplier = 1.0;
+uniform vec3 emissive_override_tint = vec3(1.0);
+uniform vec2 uv_pan_speed = vec2(0.0);
+uniform vec2 uv_scale_amp = vec2(0.0);
+uniform float uv_rotate_speed = 0.0;
+uniform vec4 color_cycle_a : source_color = vec4(1.0);
+uniform vec4 color_cycle_b : source_color = vec4(1.0);
+uniform float color_cycle_freq = 0.0;
 
-vec3 compress_neon_hdr(vec3 raw_em) {
+vec2 animate_uv(vec2 base_uv) {
+    vec2 uv = base_uv;
+    if (abs(uv_rotate_speed) > 0.0001 || dot(uv_scale_amp, uv_scale_amp) > 0.000001) {
+        vec2 centered = uv - vec2(0.5);
+        if (dot(uv_scale_amp, uv_scale_amp) > 0.000001) {
+            vec2 scale = max(vec2(0.05), vec2(1.0) + uv_scale_amp * sin(TIME * 2.0));
+            centered *= scale;
+        }
+        if (abs(uv_rotate_speed) > 0.0001) {
+            float ang = TIME * uv_rotate_speed;
+            float c = cos(ang);
+            float sn = sin(ang);
+            centered = vec2(centered.x * c - centered.y * sn, centered.x * sn + centered.y * c);
+        }
+        uv = centered + vec2(0.5);
+    }
+    return uv + uv_pan_speed * TIME;
+}
+
+vec3 compress_neon_hdr(vec3 raw_em, float energy_hint) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
-    if (peak <= 0.65) return raw_em;
+    if (peak <= 0.72) return raw_em;
     vec3 chroma = raw_em / peak;
     float min_ch = min(chroma.r, min(chroma.g, chroma.b));
     float sat = clamp(1.0 - min_ch, 0.0, 1.0);
     float color_w = smoothstep(0.14, 0.34, sat);
     vec3 pure_hue = (chroma - vec3(min_ch)) / max(1.0 - min_ch, 0.001);
-    float desat_undo = color_w * clamp((peak - 0.65) * 0.72, 0.0, 0.95);
-    vec3 vivid_chroma = mix(chroma, pure_hue, desat_undo);
-    float max_peak = mix(2.25, 1.22, smoothstep(0.28, 0.52, sat));
-    float compressed_peak = 0.65 + log(1.0 + (peak - 0.65) * 0.50) * 0.58;
+    float desat_undo = color_w * clamp((peak - 0.72) * 0.62, 0.0, 0.92);
+    float warm_bulb = smoothstep(1.20, 1.85, energy_hint)
+        * smoothstep(0.75, 1.35, peak)
+        * smoothstep(0.92, 0.99, chroma.r)
+        * smoothstep(0.55, 0.78, chroma.g)
+        * (1.0 - smoothstep(0.70, 0.90, chroma.b));
+    float warm_incand = smoothstep(3.50, 5.00, energy_hint)
+        * smoothstep(0.85, 1.45, peak)
+        * smoothstep(0.42, 0.65, chroma.g)
+        * (1.0 - smoothstep(0.68, 0.88, chroma.b))
+        * smoothstep(0.92, 0.99, chroma.r);
+    vec3 vivid_chroma = mix(mix(chroma, pure_hue, desat_undo), chroma, max(warm_incand * 0.65, warm_bulb * 0.35));
+    float sat_w = smoothstep(0.15, 0.38, sat);
+    float base_cap = mix(1.55, 2.65, sat_w);
+    float bulb_cap = mix(base_cap, 3.10, warm_bulb);
+    float max_peak = mix(bulb_cap, 6.80, warm_incand);
+    float white_peak = 0.72 + log(1.0 + (peak - 0.72) * 0.48) * 0.50;
+    float neon_peak = 0.72 + log(1.0 + (peak - 0.72) * 0.95) * 0.95;
+    float bulb_peak = 0.72 + log(1.0 + (peak - 0.72) * 1.45) * 1.25;
+    float lamp_peak = 0.72 + log(1.0 + (peak - 0.72) * 4.50) * 2.90;
+    float compressed_peak = mix(mix(mix(white_peak, neon_peak, sat_w), bulb_peak, warm_bulb), lamp_peak, warm_incand);
     return vivid_chroma * min(compressed_peak, max_peak);
 }
 
@@ -58,16 +102,25 @@ float pick_ch(vec4 c, int ch) {
 }
 
 void fragment() {
-    vec4 alb = has_albedo ? texture(albedo_tex, UV) : vec4(1.0);
-    float op = has_opacity ? pick_ch(texture(opacity_tex, UV), opacity_ch) : alb.a;
+    vec2 anim_uv = animate_uv(UV);
+    vec4 alb = has_albedo ? texture(albedo_tex, anim_uv) : vec4(1.0);
+    float op = has_opacity ? pick_ch(texture(opacity_tex, anim_uv), opacity_ch) : alb.a;
 
     vec3 em = vec3(0.0);
     float em_vis = 0.0;
+    vec3 cycle_tint = color_cycle_freq > 0.0001
+        ? mix(color_cycle_a.rgb, color_cycle_b.rgb, 0.5 + 0.5 * sin(TIME * color_cycle_freq * 6.2831853))
+        : vec3(1.0);
     if (has_emissive && emissive_energy > 0.001) {
-        float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;
-        vec3 em_sample = texture(emissive_tex, UV).rgb * emissive_color.rgb * em_m;
+        float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, anim_uv), emissive_mask_ch) : 1.0;
+        vec3 em_tex_rgb = texture(emissive_tex, anim_uv, -0.35).rgb;
+        float tex_pk = max(em_tex_rgb.r, max(em_tex_rgb.g, em_tex_rgb.b));
+        float eff_energy = emissive_energy * emissive_override_multiplier;
+        float black_floor_gate = smoothstep(0.015, 0.060, tex_pk);
+        float window_lift = 1.0 + black_floor_gate * 0.55 * smoothstep(1.15, 2.00, eff_energy);
+        vec3 em_sample = em_tex_rgb * emissive_color.rgb * em_m * emissive_override_tint * cycle_tint;
         em_vis = max(em_sample.r, max(em_sample.g, em_sample.b));
-        em += compress_neon_hdr(em_sample * emissive_energy);
+        em += compress_neon_hdr(em_sample * eff_energy * window_lift, eff_energy);
     }
 
     // Preserve emissive-only neon borders whose diffuse alpha is zero (e.g. NeonA_New red/blue frame)
@@ -84,7 +137,7 @@ void fragment() {
     }
 
     if (has_normal) {
-        vec4 n_raw = texture(normal_tex, UV);
+        vec4 n_raw = texture(normal_tex, anim_uv);
         if (normal_is_dxt5n) {
             vec2 n_xy = vec2(n_raw.a, 1.0 - n_raw.g);
             vec2 n_s = n_xy * 2.0 - 1.0;
@@ -96,22 +149,22 @@ void fragment() {
         NORMAL_MAP_DEPTH = 1.0;
     }
 
-    float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, UV), spec_mask_ch) : 1.0;
-    float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, UV), gloss_mask_ch) : 1.0;
+    float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, anim_uv), spec_mask_ch) : 1.0;
+    float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, anim_uv), gloss_mask_ch) : 1.0;
     ROUGHNESS = clamp(mix(0.95, base_roughness, spec_m * gloss_m), 0.18, 0.98);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.90);
     SPECULAR = clamp(base_specular * spec_m, 0.02, 0.65) * mix(1.0, 0.10, neon_mask);
 
     if (has_rim && rim_energy > 0.001) {
         float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.4);
-        em += texture(rim_tex, UV).rgb * fresnel * rim_energy;
+        em += texture(rim_tex, anim_uv).rgb * fresnel * rim_energy;
     }
     float frag_dist = length(VERTEX);
     if (frag_dist > 165.0) {
-        float far_fade = smoothstep(165.0, 310.0, frag_dist);
+        float far_fade = smoothstep(165.0, 340.0, frag_dist);
         float em_pk = max(em.r, max(em.g, em.b));
         if (em_pk > 0.001) {
-            float far_cap = mix(em_pk, min(em_pk, 0.92), far_fade);
+            float far_cap = mix(em_pk, min(em_pk, 1.35), far_fade);
             em *= (far_cap / em_pk);
         }
     }

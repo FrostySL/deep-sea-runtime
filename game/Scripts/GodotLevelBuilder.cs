@@ -1027,7 +1027,7 @@ public static class GodotLevelBuilder
         Color lightColor)
     {
         bool active = enabled && float.IsFinite(brightness) && brightness > 0.01f;
-        float staticMult = active ? Math.Clamp(brightness * 1.15f, 0.35f, 3.0f) : 0.0f;
+        float staticMult = active ? Math.Clamp(brightness * 1.35f, 0.35f, 4.2f) : 0.0f;
         float dynScale = active ? Math.Clamp(brightness * 1.4f, 0.45f, 3.2f) : 0.0f;
         var tint = new Vector3(lightColor.R, lightColor.G, lightColor.B);
         var dynColor = active ? tint * dynScale : Vector3.Zero;
@@ -1450,11 +1450,11 @@ public static class GodotLevelBuilder
 
             GlowEnabled = true,
             GlowNormalized = true,
-            GlowIntensity = 0.42f,
-            GlowStrength = 0.78f,
-            GlowBloom = 0.14f,
-            GlowHdrThreshold = 1.15f,
-            GlowHdrScale = 1.8f,
+            GlowIntensity = 0.56f,
+            GlowStrength = 0.88f,
+            GlowBloom = 0.10f,
+            GlowHdrThreshold = 1.02f,
+            GlowHdrScale = 2.0f,
             GlowBlendMode = Godot.Environment.GlowBlendModeEnum.Screen,
 
             SsaoEnabled = true,
@@ -1487,11 +1487,12 @@ public static class GodotLevelBuilder
             VolumetricFogLength = 38f,
             VolumetricFogSkyAffect = 0.0f,
         };
-        env.SetGlowLevel(1, 0.35f);
-        env.SetGlowLevel(2, 0.75f);
-        env.SetGlowLevel(3, 0.65f);
-        env.SetGlowLevel(4, 0.35f);
-        env.SetGlowLevel(5, 0.15f);
+        env.SetGlowLevel(1, 0.45f);
+        env.SetGlowLevel(2, 0.85f);
+        env.SetGlowLevel(3, 0.75f);
+        env.SetGlowLevel(4, 0.45f);
+        env.SetGlowLevel(5, 0.22f);
+        env.SetGlowLevel(6, 0.08f);
         return env;
     }
 

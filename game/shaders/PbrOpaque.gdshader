@@ -64,26 +64,36 @@ vec2 animate_uv(vec2 base_uv) {
 
 vec3 compress_neon_hdr(vec3 raw_em, float energy_hint) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
-    if (peak <= 0.65) return raw_em;
+    if (peak <= 0.72) return raw_em;
     vec3 chroma = raw_em / peak;
     float min_ch = min(chroma.r, min(chroma.g, chroma.b));
     float sat = clamp(1.0 - min_ch, 0.0, 1.0);
-    // Hue-exact linear chroma preservation counters ACES Filmic highlight desaturation on colored
-    // neon tubes (including bright-core yellow/pink/cyan tubes) while keeping high-EmissiveBrightness
-    // warm incandescent fixtures (e.g. coastal/stair lanterns) glowing with golden HDR bloom.
+    // Hue-exact chroma preservation counters ACES Filmic highlight desaturation on colored neon
+    // tubes while giving saturated neons and warm bulbs/strips real HDR bloom headroom and
+    // keeping low-saturation white interior emissives strictly capped.
     float color_w = smoothstep(0.14, 0.34, sat);
     vec3 pure_hue = (chroma - vec3(min_ch)) / max(1.0 - min_ch, 0.001);
-    float desat_undo = color_w * clamp((peak - 0.65) * 0.72, 0.0, 0.95);
+    float desat_undo = color_w * clamp((peak - 0.72) * 0.62, 0.0, 0.92);
+    float warm_bulb = smoothstep(1.20, 1.85, energy_hint)
+        * smoothstep(0.75, 1.35, peak)
+        * smoothstep(0.92, 0.99, chroma.r)
+        * smoothstep(0.55, 0.78, chroma.g)
+        * (1.0 - smoothstep(0.70, 0.90, chroma.b));
     float warm_incand = smoothstep(3.50, 5.00, energy_hint)
         * smoothstep(0.85, 1.45, peak)
         * smoothstep(0.42, 0.65, chroma.g)
         * (1.0 - smoothstep(0.68, 0.88, chroma.b))
         * smoothstep(0.92, 0.99, chroma.r);
-    vec3 vivid_chroma = mix(mix(chroma, pure_hue, desat_undo), chroma, warm_incand * 0.65);
-    float max_peak = mix(mix(2.25, 1.38, smoothstep(0.28, 0.52, sat)), 8.20, warm_incand);
-    float neon_peak = 0.65 + log(1.0 + (peak - 0.65) * 0.55) * 0.64;
-    float lamp_peak = 0.65 + log(1.0 + (peak - 0.65) * 5.40) * 3.30;
-    float compressed_peak = mix(neon_peak, lamp_peak, warm_incand);
+    vec3 vivid_chroma = mix(mix(chroma, pure_hue, desat_undo), chroma, max(warm_incand * 0.65, warm_bulb * 0.35));
+    float sat_w = smoothstep(0.15, 0.38, sat);
+    float base_cap = mix(1.55, 2.65, sat_w);
+    float bulb_cap = mix(base_cap, 3.10, warm_bulb);
+    float max_peak = mix(bulb_cap, 6.80, warm_incand);
+    float white_peak = 0.72 + log(1.0 + (peak - 0.72) * 0.48) * 0.50;
+    float neon_peak = 0.72 + log(1.0 + (peak - 0.72) * 0.95) * 0.95;
+    float bulb_peak = 0.72 + log(1.0 + (peak - 0.72) * 1.45) * 1.25;
+    float lamp_peak = 0.72 + log(1.0 + (peak - 0.72) * 4.50) * 2.90;
+    float compressed_peak = mix(mix(mix(white_peak, neon_peak, sat_w), bulb_peak, warm_bulb), lamp_peak, warm_incand);
     return vivid_chroma * min(compressed_peak, max_peak);
 }
 
@@ -138,8 +148,16 @@ void fragment() {
     if (has_emissive && emissive_energy > 0.001) {
         // Gentle negative LOD bias preserves crisp distant skyscraper window detail from
         // mipmap averaging without over-sharpening or affecting close-up signs.
-        vec3 raw_em = texture(emissive_tex, anim_uv, -0.35).rgb * emissive_color.rgb * emissive_energy * em_m * emissive_override_tint * emissive_override_multiplier * cycle_tint;
-        vec3 comp_em = compress_neon_hdr(raw_em, emissive_energy);
+        vec3 em_tex_rgb = texture(emissive_tex, anim_uv, -0.35).rgb;
+        float tex_pk = max(em_tex_rgb.r, max(em_tex_rgb.g, em_tex_rgb.b));
+        float eff_energy = emissive_energy * emissive_override_multiplier;
+        // DXT1 black-floor-safe lift: strictly gated above ~0.015 linear so dark DXT1 wall blocks
+        // (e.g. light_wall_emissive p50=5..8/255) never lift while lit skyscraper windows and
+        // docking strips cross cleanly into crisp HDR bloom.
+        float black_floor_gate = smoothstep(0.015, 0.060, tex_pk);
+        float window_lift = 1.0 + black_floor_gate * 0.55 * smoothstep(1.15, 2.00, eff_energy);
+        vec3 raw_em = em_tex_rgb * emissive_color.rgb * eff_energy * window_lift * em_m * emissive_override_tint * cycle_tint;
+        vec3 comp_em = compress_neon_hdr(raw_em, eff_energy);
         em += comp_em;
         float comp_peak = max(comp_em.r, max(comp_em.g, comp_em.b));
         float neon_mask = smoothstep(0.45, 1.05, comp_peak);
@@ -153,15 +171,15 @@ void fragment() {
         float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.4);
         em += texture(rim_tex, anim_uv).rgb * fresnel * rim_energy;
     }
-    // Gently converge far-distance emissives past 165m toward a balanced 0.92 ceiling so mid-distant
+    // Gently converge far-distance emissives past 165m toward a balanced 1.35 ceiling so mid-distant
     // background towers stay softly veiled in deep-sea fog while central Art Deco hero windows remain
-    // bright and legible and FogDensity=1.0 extinguishes ultra-far hulls and windows together cleanly.
+    // bright and subtly blooming and FogDensity=1.0 extinguishes ultra-far hulls cleanly.
     float frag_dist = length(VERTEX);
     if (frag_dist > 165.0) {
-        float far_fade = smoothstep(165.0, 310.0, frag_dist);
+        float far_fade = smoothstep(165.0, 340.0, frag_dist);
         float em_pk = max(em.r, max(em.g, em.b));
         if (em_pk > 0.001) {
-            float far_cap = mix(em_pk, min(em_pk, 0.92), far_fade);
+            float far_cap = mix(em_pk, min(em_pk, 1.35), far_fade);
             em *= (far_cap / em_pk);
         }
     }

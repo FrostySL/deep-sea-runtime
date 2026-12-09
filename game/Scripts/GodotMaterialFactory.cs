@@ -676,7 +676,7 @@ public sealed class GodotMaterialFactory
                 {
                     mat.SetShaderParameter("has_emissive_mask", true);
                     mat.SetShaderParameter("emissive_mask_tex", emMask);
-                    mat.SetShaderParameter("emissive_mask_ch", m.EmissiveMaskChannel);
+                    mat.SetShaderParameter("emissive_mask_ch", ResolveEmissiveMaskChannel(m, level));
                     boundEmissiveMask = true;
                 }
             }
@@ -687,7 +687,7 @@ public sealed class GodotMaterialFactory
         {
             mat.SetShaderParameter("has_emissive_mask", true);
             mat.SetShaderParameter("emissive_mask_tex", dynamicEmMask);
-            mat.SetShaderParameter("emissive_mask_ch", m.EmissiveMaskChannel);
+            mat.SetShaderParameter("emissive_mask_ch", ResolveEmissiveMaskChannel(m, level));
         }
 
         // FacingShader grazing-angle Fresnel rim highlight — keep subtle so skin/cloth doesn't look like shiny latex!
@@ -724,6 +724,10 @@ public sealed class GodotMaterialFactory
                 float specBoost = 1.0f + Math.Clamp(MathF.Log2(MathF.Max(1.0f, m.SpecularBrightness)) * 0.38f, 0f, 1.45f);
                 mat.SetShaderParameter("specular_energy_boost", specBoost);
             }
+            ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false);
+        }
+        else if (shader == _pbrCutout)
+        {
             ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false);
         }
 
@@ -766,6 +770,13 @@ public sealed class GodotMaterialFactory
     {
         PackagePixelFormat? format = level.Textures.TryGetValue(textureRef, out var tex) ? tex.Format : null;
         return DeepSea.Core.Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(textureRef, rawChannel, normalTextureRef, format);
+    }
+
+    private static int ResolveEmissiveMaskChannel(ResolvedMaterial m, BsmLevelData level)
+    {
+        PackagePixelFormat? format = level.Textures.TryGetValue(m.EmissiveMaskRef, out var tex) ? tex.Format : null;
+        return DeepSea.Core.Ue2PbrMaterialRules.ResolveEmissiveMaskChannel(
+            m.EmissiveMaskRef, m.EmissiveMaskChannel, m.EmissionTextureRef, m.AlbedoTextureRef, m.NormalTextureRef, format);
     }
 
     private static bool IsDxt5nTexture(int textureRef, BsmLevelData level) =>
