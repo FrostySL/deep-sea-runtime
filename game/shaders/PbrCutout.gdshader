@@ -30,6 +30,7 @@ uniform vec4 emissive_color : source_color = vec4(1.0);
 uniform float emissive_energy = 0.0;
 uniform float rim_energy = 0.0;
 uniform float base_roughness = 0.78;
+uniform float glossiness = 16.0;
 uniform float base_metallic = 0.0;
 uniform float base_specular = 0.35;
 uniform float alpha_scissor = 0.45;
@@ -151,7 +152,12 @@ void fragment() {
 
     float spec_m = has_spec_mask ? pick_ch(texture(spec_mask_tex, anim_uv), spec_mask_ch) : 1.0;
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, anim_uv), gloss_mask_ch) : 1.0;
-    ROUGHNESS = clamp(mix(0.95, base_roughness, spec_m * gloss_m), 0.18, 0.98);
+    float rough_factor = spec_m;
+    if (has_gloss_mask) {
+        float g_pow = max(1.0, glossiness);
+        rough_factor = log2(1.0 + g_pow * clamp(gloss_m, 0.0, 1.0)) / log2(1.0 + g_pow);
+    }
+    ROUGHNESS = clamp(mix(0.95, base_roughness, rough_factor), 0.18, 0.98);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.90);
     SPECULAR = clamp(base_specular * spec_m, 0.02, 0.65) * mix(1.0, 0.10, neon_mask);
 

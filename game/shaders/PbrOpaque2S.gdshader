@@ -4,6 +4,7 @@ render_mode cull_disabled, diffuse_burley, specular_schlick_ggx;
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D spec_mask_tex : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D spec_color_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D gloss_mask_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D emissive_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D emissive_mask_tex : filter_linear_mipmap_anisotropic, repeat_enable;
@@ -13,6 +14,7 @@ uniform bool has_albedo = false;
 uniform bool has_normal = false;
 uniform bool normal_is_dxt5n = false;
 uniform bool has_spec_mask = false;
+uniform bool has_spec_color_map = false;
 uniform bool has_gloss_mask = false;
 uniform bool has_emissive = false;
 uniform bool has_emissive_mask = false;
@@ -27,6 +29,7 @@ uniform vec4 emissive_color : source_color = vec4(1.0);
 uniform float emissive_energy = 0.0;
 uniform float rim_energy = 0.0;
 uniform float base_roughness = 0.78;
+uniform float glossiness = 16.0;
 uniform float base_metallic = 0.0;
 uniform float base_specular = 0.35;
 uniform float spec_mask_gain = 1.0;
@@ -102,6 +105,18 @@ float pick_ch(vec4 c, int ch) {
     return c.b;
 }
 
+vec3 sample_spec_color_tint(vec2 uv, out float map_tint_w) {
+    map_tint_w = 0.0;
+    if (!has_spec_color_map) return vec3(1.0);
+    vec3 sc = texture(spec_color_tex, uv).rgb;
+    float pk = max(sc.r, max(sc.g, sc.b));
+    if (pk <= 0.008) return vec3(1.0);
+    vec3 chroma = sc / pk;
+    float spread = max(chroma.r, max(chroma.g, chroma.b)) - min(chroma.r, min(chroma.g, chroma.b));
+    map_tint_w = smoothstep(0.08, 0.28, spread) * smoothstep(0.008, 0.055, pk);
+    return chroma;
+}
+
 void fragment() {
     vec2 anim_uv = animate_uv(UV);
     vec4 alb = has_albedo ? texture(albedo_tex, anim_uv) : vec4(1.0);
@@ -122,6 +137,8 @@ void fragment() {
 
     float spec_m = has_spec_mask ? clamp(pick_ch(texture(spec_mask_tex, anim_uv), spec_mask_ch) * spec_mask_gain, 0.0, 1.0) : 1.0;
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, anim_uv), gloss_mask_ch) : 1.0;
+    float map_tint_w = 0.0;
+    vec3 map_spec_chroma = sample_spec_color_tint(anim_uv, map_tint_w);
     bool is_tinted_highgloss_metal = base_metallic >= 0.44 && specular_tint_strength >= 0.5 && specular_energy_boost >= 1.8;
     if (specular_tint_strength > 0.001) {
         if (is_tinted_highgloss_metal) {
@@ -131,8 +148,16 @@ void fragment() {
         } else {
             ALBEDO *= mix(vec3(1.0), specular_color_tint, clamp(spec_m * specular_tint_strength * 0.28, 0.0, 0.26));
         }
+    } else if (map_tint_w > 0.001 && base_metallic >= 0.20) {
+        vec3 warm_albedo = max(ALBEDO * 1.25, ALBEDO * 0.70 + vec3(0.022) * map_spec_chroma) * mix(vec3(1.0), map_spec_chroma, 0.42);
+        ALBEDO = mix(ALBEDO, warm_albedo, clamp(spec_m * map_tint_w * 0.42, 0.0, 0.42));
     }
-    ROUGHNESS = clamp(mix(0.95, base_roughness, spec_m * gloss_m), 0.18, 0.98);
+    float rough_factor = spec_m;
+    if (has_gloss_mask) {
+        float g_pow = max(1.0, glossiness);
+        rough_factor = log2(1.0 + g_pow * clamp(gloss_m, 0.0, 1.0)) / log2(1.0 + g_pow);
+    }
+    ROUGHNESS = clamp(mix(0.95, base_roughness, rough_factor), 0.18, 0.98);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.90);
     SPECULAR = clamp(base_specular * spec_m, 0.02, 0.65);
 
@@ -188,8 +213,9 @@ void light() {
         float fdL = 1.0 + fd90_minus_1 * pow(1.0 - cNdotL, 5.0);
         DIFFUSE_LIGHT += (1.0 / PI) * fdV * fdL * cNdotL * ATTENUATION * LIGHT_COLOR;
 
-        // Schlick-GGX specular with UE2 SpecularColor tinting on direct highlights.
-        float spec_m = has_spec_mask ? clamp(pick_ch(texture(spec_mask_tex, animate_uv(UV)), spec_mask_ch) * spec_mask_gain, 0.0, 1.0) : 1.0;
+        // Schlick-GGX specular with UE2 SpecularColor and chromatic SpecularColorMap tinting.
+        vec2 uv_l = animate_uv(UV);
+        float spec_m = has_spec_mask ? clamp(pick_ch(texture(spec_mask_tex, uv_l), spec_mask_ch) * spec_mask_gain, 0.0, 1.0) : 1.0;
         float mat_spec = clamp(base_specular * spec_m, 0.02, 0.65);
         float alpha = max(0.002, ROUGHNESS * ROUGHNESS);
         float alpha2 = alpha * alpha;
@@ -200,12 +226,23 @@ void light() {
         float g1V = cNdotV / (cNdotV * (1.0 - k_term) + k_term);
         float g1L = cNdotL / (cNdotL * (1.0 - k_term) + k_term);
         float vis = (g1V * g1L) / max(4.0 * cNdotV * cNdotL, 0.0001);
-        float tint_w = clamp(spec_m * specular_tint_strength, 0.0, 0.95);
-        vec3 spec_tint = mix(vec3(1.0), specular_color_tint, tint_w);
+        float map_tint_w = 0.0;
+        vec3 map_spec_chroma = sample_spec_color_tint(uv_l, map_tint_w);
+        vec3 eff_tint_col = specular_tint_strength > 0.001
+            ? specular_color_tint * mix(vec3(1.0), map_spec_chroma, map_tint_w)
+            : map_spec_chroma;
+        float eff_tint_pk = max(eff_tint_col.r, max(eff_tint_col.g, eff_tint_col.b));
+        if (eff_tint_pk > 0.001) eff_tint_col /= eff_tint_pk;
+        float scalar_tint_w = spec_m * specular_tint_strength;
+        float map_eff_w = spec_m * map_tint_w * (base_metallic >= 0.20 ? 0.90 : 0.65);
+        float tint_w = clamp(max(scalar_tint_w, map_eff_w), 0.0, 0.95);
+        vec3 spec_tint = mix(vec3(1.0), eff_tint_col, tint_w);
         vec3 F0 = mix(vec3(0.08 * mat_spec) * spec_tint, ALBEDO * mix(vec3(1.0), spec_tint, 0.70), METALLIC);
         vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - cLdotH, 5.0);
         vec3 colored_F = mix(F, F * spec_tint, tint_w * 0.85);
-        float boost = mix(1.0, specular_energy_boost, tint_w);
+        float scalar_boost = mix(1.0, specular_energy_boost, clamp(scalar_tint_w, 0.0, 0.95));
+        float map_boost = (base_metallic >= 0.20) ? mix(1.0, 1.48, clamp(map_eff_w, 0.0, 0.95)) : 1.0;
+        float boost = max(scalar_boost, map_boost);
         vec3 spec_contrib = D * vis * colored_F * boost;
         if (base_metallic >= 0.44 && specular_tint_strength >= 0.5 && specular_energy_boost >= 1.8) {
             float rough_b = clamp(ROUGHNESS * 2.10, 0.52, 0.80);
@@ -218,7 +255,7 @@ void light() {
         }
         float neon_spec_damp = 1.0;
         if (has_emissive && emissive_energy > 0.001) {
-            float em_m_l = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, animate_uv(UV)), emissive_mask_ch) : 1.0;
+            float em_m_l = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, uv_l), emissive_mask_ch) : 1.0;
             neon_spec_damp = mix(1.0, 0.06, smoothstep(0.10, 0.35, em_m_l));
         }
         SPECULAR_LIGHT += spec_contrib * cNdotL * ATTENUATION * LIGHT_COLOR * SPECULAR_AMOUNT * neon_spec_damp;

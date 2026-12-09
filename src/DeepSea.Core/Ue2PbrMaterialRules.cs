@@ -542,4 +542,33 @@ public static class Ue2PbrMaterialRules
         float softDepth = Math.Clamp(0.60f - 0.24f * wetness, 0.34f, 0.65f);
         return new LitParticleSurfaceParams(roughness, specular, normalDepth, softDepth);
     }
+
+    /// <summary>
+    /// Evaluates the normalized log-power gloss mask curve used by PBR opaque/cutout shaders:
+    /// log2(1 + glossiness * glossMask) / log2(1 + glossiness), anchored in [0, 1].
+    /// Preserves low-alpha DXT3 gloss masks on high-Glossiness surfaces (e.g. 17/255 * 256)
+    /// without lifting zero-mask matte regions or pushing gloss-masked materials past base_roughness.
+    /// </summary>
+    public static float ComputeLogPowerGlossFactor(float glossiness, float glossMask)
+    {
+        float g = float.IsFinite(glossiness) && glossiness > 1f ? glossiness : 1f;
+        float m = Math.Clamp(float.IsFinite(glossMask) ? glossMask : 0f, 0f, 1f);
+        if (m <= 0f)
+            return 0f;
+        return Math.Clamp(MathF.Log2(1f + g * m) / MathF.Log2(1f + g), 0f, 1f);
+    }
+
+    /// <summary>
+    /// Returns true only when a material authors a genuine separate SpecularColorMap texture
+    /// distinct from its diffuse and normal maps (e.g. warm brass _specularinterior).
+    /// </summary>
+    public static bool HasDistinctSpecularColorMap(
+        int specularTextureRef,
+        int albedoTextureRef,
+        int normalTextureRef,
+        bool specularTextureIsDxt5n) =>
+        specularTextureRef > 0 &&
+        specularTextureRef != albedoTextureRef &&
+        specularTextureRef != normalTextureRef &&
+        !specularTextureIsDxt5n;
 }

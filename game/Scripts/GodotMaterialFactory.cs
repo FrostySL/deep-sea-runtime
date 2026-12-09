@@ -501,6 +501,20 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("gloss_mask_ch", ResolveMaskChannel(m.GlossMaskRef, m.GlossMaskChannel, m.NormalTextureRef, level));
         }
 
+        if (shader == _pbrOpaque || shader == _pbrOpaque2S || shader == _pbrCutout)
+        {
+            mat.SetShaderParameter("glossiness", Math.Clamp(m.Glossiness, 1f, 512f));
+        }
+
+        if ((shader == _pbrOpaque || shader == _pbrOpaque2S) &&
+            DeepSea.Core.Ue2PbrMaterialRules.HasDistinctSpecularColorMap(
+                m.SpecularTextureRef, m.AlbedoTextureRef, m.NormalTextureRef, IsDxt5nTexture(m.SpecularTextureRef, level)) &&
+            GetTexture(m.SpecularTextureRef, level) is { } specColorTex)
+        {
+            mat.SetShaderParameter("has_spec_color_map", true);
+            mat.SetShaderParameter("spec_color_tex", specColorTex);
+        }
+
         // Convert BioShock UE2.5 Glossiness + SpecularBrightness into physically-grounded PBR Roughness, Metallic & Specular.
         // Weight gloss by SpecularBrightness so matte surfaces with leftover Phong gloss (e.g. Burgandy_Carpet specBr=0.05) stay matte!
         float specFactor = Math.Clamp(m.SpecularBrightness / 2.5f, 0f, 1f);

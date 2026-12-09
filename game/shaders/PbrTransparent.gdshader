@@ -124,19 +124,20 @@ void fragment() {
             if (is_exterior_sheen_glass) {
                 fres = 0.03 + 0.97 * pow(1.0 - ndv, 2.75);
                 float grazing = smoothstep(0.10, 0.86, fres);
-                float steep_grazing = smoothstep(0.35, 0.92, fres);
+                float rim_grazing = smoothstep(0.14, 0.72, fres);
                 float grime_chroma = clamp((max(alb.r, alb.g) - alb.b) * 1.4, 0.0, 1.0);
                 exterior_streak = clamp(grime_chroma * smoothstep(0.32, 0.56, op), 0.0, 1.0);
-                ROUGHNESS = clamp(mix(base_roughness, 0.28, exterior_streak) + (1.0 - spec_m) * 0.06, 0.14, 0.34);
+                float bevel_rough = mix(base_roughness, 0.10, rim_grazing * (0.45 + 0.55 * spec_m));
+                ROUGHNESS = clamp(mix(bevel_rough, 0.26, exterior_streak) + (1.0 - spec_m) * 0.05, 0.09, 0.32);
                 ALBEDO = mix(ALBEDO, glass_tint, clamp(0.22 + grazing * 0.42, 0.0, 0.68));
-                // Gate PBR specular to steep grazing edges only so interior cabin lamps behind
-                // the player never stamp a pinpoint white glare dot onto curved cabin windows.
-                SPECULAR = clamp(steep_grazing * (base_specular * (0.35 + 0.65 * spec_m) + glass_fresnel * 0.40), 0.01, 0.68);
+                // Keep straight-on center view optically clean (no interior-lamp glare dot) while
+                // letting curved beveled cabin glass catch sleek grazing neon/city specular glints.
+                SPECULAR = clamp(rim_grazing * (base_specular * (0.45 + 0.55 * spec_m) + glass_fresnel * 0.62), 0.01, 0.88);
                 vec3 refl = reflect(-normalize(VIEW), normalize(NORMAL));
                 float sky_band = smoothstep(-0.30, 0.75, refl.y);
                 float spec_streak = spec_m * spec_m;
                 premult_glass_refl = mix(glass_tint, vec3(0.86, 0.96, 0.94), clamp(grazing + spec_streak * 0.55, 0.0, 1.0)) *
-                                     (0.009 + grazing * 0.034 + spec_streak * (0.022 + 0.010 * sky_band) + exterior_streak * 0.014);
+                                     (0.008 + grazing * 0.038 + rim_grazing * spec_streak * 0.022 + spec_streak * (0.020 + 0.010 * sky_band) + exterior_streak * 0.014);
             } else {
                 fres = 0.02 + 0.98 * pow(1.0 - ndv, 3.6);
                 float grazing = smoothstep(0.18, 0.88, fres);
