@@ -279,6 +279,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         var cameraAnimation = playerEffect ? binding.CameraAnimation : null;
         var depthOfField = playerEffect ? binding.DepthOfField : null;
         double duration = ScriptActionArgs.Number(args, 0, "DurationSeconds", "Duration", "EffectDuration");
+        double fallbackDuration = ScriptActionArgs.Number(args, 0, "FallbackDurationSeconds");
         bool? looping = ScriptActionArgs.Boolean(args.GetValueOrDefault("Loop"))
             ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("bLoop"))
             ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("Looping"));
@@ -293,10 +294,63 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             lifetime = PositiveFinite(spawnedMesh.LifeSpanSeconds) ? spawnedMesh.LifeSpanSeconds : null;
         else if (looping != true && cameraAnimation is null)
         {
-            // Rumble and screen classes are catalogued as visuals as well as camera feedback.
-            float? feedbackDuration = mods.FirstOrDefault(mod => SameName(mod.SpecName, binding.SpecName) &&
-                HasCameraFeedback(mod) && PositiveFinite(mod.DurationSeconds))?.DurationSeconds;
-            lifetime = GetVisualLifetime(binding.Kind) ?? feedbackDuration ?? (looping == false ? 1f : null);
+            // Derive finite or continuous emitter lifetime from the authored UE2 package template
+            // before falling back to heuristic visual-kind durations so multi-second dynamic wakes
+            // (e.g. plunging underwater bubbles/foam) are never cut short at 1.25s.
+            EffectEmitterTemplate? emitterTpl = null;
+            bool hasEmitterTpl =
+                (!string.IsNullOrWhiteSpace(binding.EffectClassName) &&
+                 TryGetEmitterTemplate(binding.EffectClassName, out emitterTpl) &&
+                 emitterTpl is { SubEmitters.Count: > 0 }) ||
+                (TryGetEmitterTemplate(tag, out emitterTpl) &&
+                 emitterTpl is { SubEmitters.Count: > 0 });
+            if (hasEmitterTpl)
+            {
+                lifetime = ComputeEmitterTemplateLifetime(emitterTpl);
+            }
+            else
+            {
+                // Rumble and screen classes are catalogued as visuals as well as camera feedback.
+                float? feedbackDuration = mods.FirstOrDefault(mod => SameName(mod.SpecName, binding.SpecName) &&
+                    HasCameraFeedback(mod) && PositiveFinite(mod.DurationSeconds))?.DurationSeconds;
+                lifetime = GetVisualLifetime(binding.Kind) ?? feedbackDuration ?? (looping == false ? 1f : null);
+            }
+        }
+
+        // Fallback duration applies only to spawned dynamic lights lacking an authored LifeSpan
+        // (e.g., looping animation-notify spark lights), never cutting short multi-second particle emitters.
+        if (lifetime is null && binding.SpawnedLight is not null && fallbackDuration is > 0 and <= float.MaxValue)
+            lifetime = (float)fallbackDuration;
+
+        // Deduplicate re-triggered spawned lights/meshes and untriggered animation-notify visuals
+        // for the same actor + spec so looping animation notifies never stack leaked lights or emitters.
+        bool shouldDeduplicate = binding.SpawnedLight is not null ||
+                                 binding.SpawnedMesh is not null ||
+                                 lifetime is null ||
+                                 fallbackDuration > 0;
+        if (shouldDeduplicate)
+        {
+            List<ActiveVisualEffect>? replaced = null;
+            foreach (var existing in _visuals.Values)
+            {
+                if (existing.ActorRef == actorRef &&
+                    SameName(existing.ActorLabel, label) &&
+                    SameName(existing.Tag, tag) &&
+                    SameName(existing.SpecName, binding.SpecName) &&
+                    SameName(existing.EffectClassName, binding.EffectClassName))
+                {
+                    replaced ??= [];
+                    replaced.Add(existing);
+                }
+            }
+            if (replaced is not null)
+            {
+                foreach (var prev in replaced)
+                {
+                    _visuals.Remove(prev.InstanceId);
+                    VisualEffectStopped?.Invoke(prev);
+                }
+            }
         }
 
         var effect = new ActiveVisualEffect(++_lastVisualId, tag, actorRef, label, binding.Kind,
@@ -681,6 +735,33 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         IReadOnlyList<string> names = tag.StartsWith("vo_S_", StringComparison.OrdinalIgnoreCase)
             ? [tag] : ["vo_S_" + tag, tag];
         return new(tag, tag, names, 1f, 0f, 0f, Looping: false, AttachToSource: false) { IsLocal = true };
+    }
+
+    /// <summary>
+    /// Computes the authored finite lifetime of a UE2 EffectEmitterTemplate from its sub-emitters,
+    /// or returns null if any sub-emitter is continuous and respawns dead particles.
+    /// </summary>
+    public static float? ComputeEmitterTemplateLifetime(EffectEmitterTemplate? template)
+    {
+        if (template is not { SubEmitters.Count: > 0 })
+            return null;
+
+        float maxDuration = 0f;
+        foreach (var sub in template.SubEmitters)
+        {
+            if (!sub.IsOneShot && sub.RespawnDeadParticles)
+                return null;
+
+            float emitSeconds = sub.ParticlesPerSecond > 0.01f && sub.MaxParticles > 0
+                ? Math.Clamp(sub.MaxParticles / sub.ParticlesPerSecond, 0f, 12f)
+                : 0f;
+            float lifeSeconds = sub.LifetimeMax > 0f
+                ? Math.Clamp(sub.LifetimeMax, 0.25f, 10f)
+                : 1f;
+            maxDuration = MathF.Max(maxDuration, emitSeconds + lifeSeconds);
+        }
+
+        return maxDuration > 0f ? Math.Clamp(maxDuration, 0.5f, 18f) : null;
     }
 
     private static float? GetVisualLifetime(VisualEffectKind kind) => kind switch

@@ -107,6 +107,13 @@ void fragment() {
         NORMAL_MAP = vec3(n.r, 1.0 - n.g, n.b);
         NORMAL_MAP_DEPTH = 0.45;
         EMISSION = base_color * 0.015;
+    } else if (!has_albedo_tex) {
+        // Pure opacity-masked coastal/atmospheric mist (e.g. LowMist_Shader): softly catches
+        // nocturnal moonlight and warm lanterns without brightening textured crash smoke.
+        ALBEDO = base_color * 0.92;
+        ROUGHNESS = 0.92;
+        SPECULAR = 0.04;
+        EMISSION = base_color * 0.048;
     } else {
         ALBEDO = base_color * 0.62;
         ROUGHNESS = 0.90;
@@ -125,11 +132,12 @@ void light() {
         float dir_scale = LIGHT_IS_DIRECTIONAL ? 0.22 : 0.72;
         DIFFUSE_LIGHT += (1.0 / PI) * ndotl * dir_scale * ATTENUATION * LIGHT_COLOR;
     } else {
-        // Volumetric smoke and mist scatter nearby point/fire lights warmly while attenuating
-        // nocturnal directional moonlight so crash smoke stays sooty charcoal above the flames.
+        // Volumetric smoke scatters nearby point/fire lights warmly while attenuating nocturnal
+        // directional moonlight so crash smoke stays sooty charcoal above the flames;
+        // pure opacity-masked atmospheric mist (!has_albedo_tex) softly catches moonlight.
         float ndotl = dot(NORMAL, LIGHT);
         float scatter = 0.22 + 0.78 * (0.5 + 0.5 * ndotl);
-        float dir_scale = LIGHT_IS_DIRECTIONAL ? 0.04 : 1.0;
+        float dir_scale = LIGHT_IS_DIRECTIONAL ? (!has_albedo_tex ? 0.55 : 0.04) : 1.0;
         DIFFUSE_LIGHT += (1.0 / PI) * scatter * dir_scale * ATTENUATION * LIGHT_COLOR;
     }
 }

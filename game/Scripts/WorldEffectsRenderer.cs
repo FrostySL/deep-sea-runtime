@@ -81,13 +81,17 @@ public sealed class WorldEffectsRenderer
             _packagePlayer is not null &&
             _packagePlayer.SpawnEffectEmitter(templateKey, template, worldPos, attachParent, effect.AttachToSource, effect.InstanceId))
         {
+            // Package spark emitters author their own separate SpawnedLight entries (e.g. short-range
+            // palette-animated wire lights) when dynamic illumination is intended; do not invent a wide
+            // synthetic cyan floodlight on top of every package spark emitter.
             if (effect.Kind is VisualEffectKind.Fire or VisualEffectKind.Explosion or
-                VisualEffectKind.Sparks or VisualEffectKind.ElectricFlash or VisualEffectKind.LightPulse)
+                VisualEffectKind.ElectricFlash or VisualEffectKind.LightPulse)
             {
                 var lightRoot = CreateEffectRoot(effect, worldPos, attachParent);
                 var (lightNode, energy) = AttachDynamicLight(lightRoot, effect.Kind);
                 _active[effect.InstanceId] = new EffectVisualNode(
-                    effect.InstanceId, effect.Kind, lightRoot, lightNode, energy, hasPackageEmitter: true);
+                    effect.InstanceId, effect.Kind, lightRoot, lightNode, energy,
+                    hasPackageEmitter: true, durationSeconds: effect.DurationSeconds);
             }
             return;
         }

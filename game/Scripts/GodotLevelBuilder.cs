@@ -98,7 +98,8 @@ public static class GodotLevelBuilder
             float fogEndMeters,
             float maxFogContribution,
             bool isOutdoorZone,
-            float ambientEnergyScale = 1f) =>
+            float ambientEnergyScale = 1f,
+            bool suppressOutdoorAmbient = false) =>
             ApplyZoneAtmosphere(
                 Environment.Environment,
                 ambientColor,
@@ -108,10 +109,12 @@ public static class GodotLevelBuilder
                 fogEndMeters,
                 maxFogContribution,
                 isOutdoorZone,
-                ambientEnergyScale);
+                ambientEnergyScale,
+                suppressOutdoorAmbient,
+                SkyZone);
 
         public void ApplyAtmosphere(ZoneAtmosphereProfile profile, float ambientEnergyScale = 1f) =>
-            ApplyZoneAtmosphere(Environment.Environment, profile, ambientEnergyScale);
+            ApplyZoneAtmosphere(Environment.Environment, profile, ambientEnergyScale, SkyZone);
 
         public void SetBoundMaterialLightState(int lightExportRef, bool enabled, float brightness, Color lightColor)
         {
@@ -633,22 +636,7 @@ public static class GodotLevelBuilder
         foreach (var z in level.Zones)
             if (z.ZoneNumber >= 0) zonesByNumber.TryAdd(z.ZoneNumber, z);
 
-        static bool IsLongVistaZone(ZoneAtmosphereProfile? z) =>
-            z is not null && z.DistanceFogEnabled && z.FogEndMeters >= 200f && string.IsNullOrWhiteSpace(z.ReverbName);
-
-        bool IsLongVistaLight(LevelLight light)
-        {
-            if (light.ZoneNumber > 0 && zonesByNumber.TryGetValue(light.ZoneNumber, out var direct))
-                return IsLongVistaZone(direct);
-            ZoneAtmosphereProfile? nearest = null;
-            float bestDistSq = float.PositiveInfinity;
-            foreach (var z in level.Zones)
-            {
-                float d2 = System.Numerics.Vector3.DistanceSquared(z.Position, light.Position);
-                if (d2 < bestDistSq) { bestDistSq = d2; nearest = z; }
-            }
-            return IsLongVistaZone(nearest);
-        }
+        bool IsLongVistaLightLocal(LevelLight light) => IsLongVistaLight(light, level.Zones, zonesByNumber);
 
         foreach (var l in orderedLights)
         {
@@ -660,7 +648,7 @@ public static class GodotLevelBuilder
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             bool isSpot = !isDirectional && (l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0);
             bool isExtendedLight = l.IsHeroBeacon || l.RangeMeters >= 22f;
-            bool isLongVistaLight = !isDirectional && IsLongVistaLight(l);
+            bool isLongVistaLight = !isDirectional && IsLongVistaLightLocal(l);
             bool bypassDistanceFade = l.IsHeroBeacon || isLongVistaLight;
             float distanceFadeBegin = isExtendedLight
                 ? MathF.Max(68f, l.RangeMeters * 1.6f)
@@ -670,13 +658,14 @@ public static class GodotLevelBuilder
                 : 10f;
             float range = l.IsHeroBeacon
                 ? Math.Clamp(l.RangeMeters, 1.5f, 500f)
-                : Math.Clamp(l.RangeMeters * (isExtendedLight ? 1.35f : (isLongVistaLight ? 1.32f : 1.18f)),
+                : Math.Clamp(l.RangeMeters * (isLongVistaLight ? 1.45f : (isExtendedLight ? 1.35f : 1.18f)),
                     1.5f, isLongVistaLight ? 120f : (isExtendedLight ? 56f : 34f));
             bool initialEnabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
+            float vistaEnergyMult = isLongVistaLight ? Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot) : 1f;
             float energy = initialEnabled
-                ? (isDirectional ? DirectionalEnergy(l.Brightness) : OmniEnergy(l.Brightness))
+                ? (isDirectional ? DirectionalEnergy(l.Brightness) : OmniEnergy(l.Brightness) * vistaEnergyMult)
                 : 0f;
-            float effectiveEnergy = isSpot && initialEnabled ? SpotEnergy(l.Brightness) : energy;
+            float effectiveEnergy = isSpot && initialEnabled ? SpotEnergy(l.Brightness) * vistaEnergyMult : energy;
             bool enableShadow = shadowedLights < MaxShadowedLights && initialEnabled && l.CastShadows &&
                                 l.RangeMeters >= 4.0f && effectiveEnergy >= 0.85f;
 
@@ -719,7 +708,9 @@ public static class GodotLevelBuilder
                     SpotRange = range,
                     SpotAngle = effectiveSpotAngle,
                     SpotAngleAttenuation = isArchitecturalSpot ? 0.45f : 0.65f,
-                    SpotAttenuation = SpotAttenuation(l.RangeMeters, l.IsHeroBeacon, projectorTex is not null),
+                    SpotAttenuation = isLongVistaLight && !l.IsHeroBeacon
+                        ? Ue2PbrMaterialRules.ComputeLongVistaSpotAttenuation(l.RangeMeters, projectorTex is not null)
+                        : SpotAttenuation(l.RangeMeters, l.IsHeroBeacon, projectorTex is not null),
                     LightProjector = projectorTex,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
@@ -748,7 +739,9 @@ public static class GodotLevelBuilder
                     LightColor = color,
                     LightEnergy = energy,
                     OmniRange = range,
-                    OmniAttenuation = OmniAttenuation(l.RangeMeters, l.IsHeroBeacon),
+                    OmniAttenuation = isLongVistaLight && !l.IsHeroBeacon
+                        ? Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(l.RangeMeters)
+                        : OmniAttenuation(l.RangeMeters, l.IsHeroBeacon),
                     OmniShadowMode = OmniLight3D.ShadowMode.DualParaboloid,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
@@ -1071,7 +1064,9 @@ public static class GodotLevelBuilder
         float fogEndMeters,
         float maxFogContribution,
         bool isOutdoorZone,
-        float ambientEnergyScale = 1f)
+        float ambientEnergyScale = 1f,
+        bool suppressOutdoorAmbient = false,
+        SkyZoneRenderer? skyZone = null)
     {
         if (environment is null || environment.TonemapMode == Godot.Environment.ToneMapper.Linear)
             return;
@@ -1099,6 +1094,7 @@ public static class GodotLevelBuilder
         }
         else
         {
+            skyZone?.SetUnderwaterFog(0f, Colors.Black);
             volLength = distanceFogEnabled ? Math.Clamp(safeEnd, 18f, 60f) : 38f;
             volDensity = distanceFogEnabled
                 ? Math.Clamp(0.0085f + contrib * 0.006f, 0.004f, 0.022f)
@@ -1129,15 +1125,24 @@ public static class GodotLevelBuilder
             environment.FogDepthEnd = Math.Clamp(safeEnd * 1.15f, 12f, 32f);
             environment.FogDepthCurve = 0.78f;
             environment.FogSkyAffect = 0.88f;
+            skyZone?.SetUnderwaterFog(0.96f, uwFog);
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.Default);
         }
         else if (isDeepSeaVista)
         {
+            skyZone?.SetUnderwaterFog(0f, Colors.Black);
             var vistaFog = new Color(
                 Math.Clamp(fogColor.Rf * 0.90f, 0.09f, 0.20f),
                 Math.Clamp(fogColor.Gf * 0.94f, 0.24f, 0.38f),
                 Math.Clamp(fogColor.Bf * 0.96f, 0.22f, 0.36f));
-            if ((ambientColor.R + ambientColor.G + ambientColor.B) < 24)
+            if (suppressOutdoorAmbient)
+            {
+                // Keep enclosed cabin interiors dark and warm while an opaque pull-down projector
+                // screen blocks the front window during a deep-sea vista transition.
+                environment.AmbientLightColor = new Color(0.06f, 0.05f, 0.04f);
+                environment.AmbientLightEnergy = 0.14f;
+            }
+            else if ((ambientColor.R + ambientColor.G + ambientColor.B) < 24)
             {
                 // Deep-sea city vistas author zero interior ambient and rely on soft submerged
                 // teal ocean scattering so foreground skyscrapers and skybridges read instead of crushing black.
@@ -1158,17 +1163,18 @@ public static class GodotLevelBuilder
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
             environment.FogLightColor = vistaFog;
             environment.FogLightEnergy = 1.0f;
-            // Full extinction (1.0) at FogDepthEnd ensures distant emissive windows dissolve
-            // seamlessly alongside skyscraper hulls instead of floating detached in deep-sea fog.
-            environment.FogDensity = 1.0f;
-            environment.FogDepthBegin = MathF.Max(26.0f, safeStart);
-            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.165f, 215f, 330f);
-            environment.FogDepthCurve = 1.08f;
+            // Balanced deep-sea vista extinction keeps lush mid-ground turquoise haze while preserving
+            // central hero skyscraper silhouettes at 310..480m and preventing distant hull erasure.
+            environment.FogDensity = 0.88f;
+            environment.FogDepthBegin = MathF.Max(20.0f, safeStart);
+            environment.FogDepthEnd = Math.Clamp(safeEnd * 0.27f, 320f, 540f);
+            environment.FogDepthCurve = 0.92f;
             environment.FogSkyAffect = 1.0f;
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.DeepSeaVista);
         }
         else if (distanceFogEnabled && contrib >= 0.15f)
         {
+            skyZone?.SetUnderwaterFog(0f, Colors.Black);
             var stdFog = ClampFogColor(fogColor);
             bool isOutdoorNightOcean = isOutdoorZone && safeEnd >= 150f && (ambientColor.R + ambientColor.G + ambientColor.B) < 24;
             if (isOutdoorNightOcean)
@@ -1193,6 +1199,7 @@ public static class GodotLevelBuilder
         }
         else
         {
+            skyZone?.SetUnderwaterFog(0f, Colors.Black);
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.Default);
             environment.VolumetricFogSkyAffect = 0.0f;
             environment.BackgroundColor = new Color(0.008f, 0.020f, 0.026f);
@@ -1233,7 +1240,11 @@ public static class GodotLevelBuilder
         }
     }
 
-    public static void ApplyZoneAtmosphere(Godot.Environment? environment, ZoneAtmosphereProfile profile, float ambientEnergyScale = 1f)
+    public static void ApplyZoneAtmosphere(
+        Godot.Environment? environment,
+        ZoneAtmosphereProfile profile,
+        float ambientEnergyScale = 1f,
+        SkyZoneRenderer? skyZone = null)
     {
         ApplyZoneAtmosphere(
             environment,
@@ -1244,7 +1255,9 @@ public static class GodotLevelBuilder
             profile.FogEndMeters,
             profile.MaxFogContribution,
             string.IsNullOrWhiteSpace(profile.ReverbName),
-            ambientEnergyScale);
+            ambientEnergyScale,
+            suppressOutdoorAmbient: false,
+            skyZone: skyZone);
     }
 
     private static Color ClampAmbientColor(UnrealColor c) => new(
@@ -1374,6 +1387,28 @@ public static class GodotLevelBuilder
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
         mesh.SurfaceSetMaterial(0, mat);
         return mesh;
+    }
+
+    internal static bool IsLongVistaZone(ZoneAtmosphereProfile? z) =>
+        z is not null && z.DistanceFogEnabled && z.FogEndMeters >= 200f && string.IsNullOrWhiteSpace(z.ReverbName);
+
+    internal static bool IsLongVistaLight(
+        LevelLight light,
+        IReadOnlyList<ZoneAtmosphereProfile> zones,
+        IReadOnlyDictionary<int, ZoneAtmosphereProfile> zonesByNumber)
+    {
+        if (light.Kind == LevelLightKind.Directional)
+            return false;
+        if (light.ZoneNumber > 0 && zonesByNumber.TryGetValue(light.ZoneNumber, out var direct))
+            return IsLongVistaZone(direct);
+        ZoneAtmosphereProfile? nearest = null;
+        float bestDistSq = float.PositiveInfinity;
+        foreach (var z in zones)
+        {
+            float d2 = System.Numerics.Vector3.DistanceSquared(z.Position, light.Position);
+            if (d2 < bestDistSq) { bestDistSq = d2; nearest = z; }
+        }
+        return IsLongVistaZone(nearest);
     }
 
     internal static float OmniEnergy(float brightness) =>

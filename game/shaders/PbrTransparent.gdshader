@@ -38,10 +38,10 @@ vec3 compress_neon_hdr(vec3 raw_em) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
     if (peak <= 1.0) return raw_em;
     vec3 chroma = raw_em / peak;
-    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.16, 0.0, 0.72);
+    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.24, 0.0, 1.15);
     vec3 vivid_chroma = pow(clamp(chroma, vec3(0.0), vec3(1.0)), vec3(sat_exp));
-    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 0.75) * 1.05;
-    return vivid_chroma * min(compressed_peak, 2.85);
+    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 0.55) * 0.72;
+    return vivid_chroma * min(compressed_peak, 2.05);
 }
 
 float pick_ch(vec4 c, int ch) {
@@ -105,7 +105,8 @@ void fragment() {
         vec3 comp_em = compress_neon_hdr(raw_em);
         EMISSION = comp_em;
         float em_peak = max(comp_em.r, max(comp_em.g, comp_em.b));
-        em_alpha_boost = clamp(em_peak * 0.75, 0.0, 0.96);
+        float boost_scale = glass_backlight > 0.001 ? 0.30 : 0.75;
+        em_alpha_boost = clamp(em_peak * boost_scale, 0.0, glass_backlight > 0.001 ? 0.62 : 0.96);
     }
 
     float base_alpha = effective_op * opacity_scale;

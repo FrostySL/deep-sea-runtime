@@ -598,7 +598,7 @@ public sealed class PackageEmitterPlayer
         else
         {
             bool ribbonNeedsRadialFallback = isRibbon && sub.MaterialRef == 0 && sub.TextureRef == 0;
-            var mat = GetOrCreateParticleMaterial(sub, !oneShot, isEffectSpawn && !isRibbon, radialSoftMask: ribbonNeedsRadialFallback);
+            var mat = GetOrCreateParticleMaterial(sub, !oneShot, isEffectSpawn, radialSoftMask: ribbonNeedsRadialFallback);
             var (width, height, sMin, sMax) = ComputeSpriteQuadSizeAndScale(sub);
             bool isBrightSpark = sub.BlendMode == EmitterBlendMode.Additive &&
                                  sub.MaterialRef > 0 && _level is not null &&
@@ -611,10 +611,12 @@ public sealed class PackageEmitterPlayer
             }
             if (isRibbon)
             {
-                float ribbonWidth = Math.Clamp(MathF.Max(width, 0.14f), 0.14f, 0.30f);
+                float ribbonMin = isEffectSpawn ? 0.24f : 0.16f;
+                float ribbonMax = isEffectSpawn ? 0.48f : 0.34f;
+                float ribbonWidth = Math.Clamp(MathF.Max(width, ribbonMin), ribbonMin, ribbonMax);
                 width = ribbonWidth;
                 height = ribbonWidth;
-                sMin = 0.45f;
+                sMin = isEffectSpawn ? 0.55f : 0.45f;
                 sMax = 1.0f;
             }
             mesh = new QuadMesh { Size = new Vector2(width, height), Material = mat };
@@ -731,6 +733,9 @@ public sealed class PackageEmitterPlayer
         if (sub.SpinParticles && !hasExplicitSpinRange && scaleMin > 0.88f)
             scaleMin *= 0.72f;
         bool fastBurst = oneShot && (sub.ParticlesPerSecond >= maxCount * 10f || (maxCount <= 4 && sub.ParticlesPerSecond >= maxCount * 2f));
+        float explosiveness = DeepSea.Core.Ue2PbrMaterialRules.ComputeParticleExplosiveness(oneShot, fastBurst, maxCount, sub.ParticlesPerSecond);
+        if (isRibbon)
+            spread = MathF.Max(spread, 22f);
         var p = new CpuParticles3D
         {
             Name = $"{sub.ClassName}_{index}",
@@ -741,7 +746,7 @@ public sealed class PackageEmitterPlayer
             LifetimeRandomness = lifeRandomness,
             OneShot = oneShot,
             Preprocess = (!oneShot && !suppressPreprocess && emitting && !isCameraSpace) ? warmupSeconds : 0f,
-            Explosiveness = fastBurst ? 1.0f : (oneShot ? 0.85f : 0f),
+            Explosiveness = explosiveness,
             LocalCoords = sub.CoordinateSystem is EmitterCoordinateSystem.Relative or EmitterCoordinateSystem.Camera,
             Gravity = gravity,
             Direction = dir,
@@ -792,6 +797,12 @@ public sealed class PackageEmitterPlayer
             }
         }
 
+        else if (isRibbon)
+        {
+            p.AngleMin = 0f;
+            p.AngleMax = 360f;
+        }
+
         var spreadVec = ToGodot(sub.StartLocationSpread);
         if (spreadVec.LengthSquared() > 1e-6f)
         {
@@ -800,6 +811,13 @@ public sealed class PackageEmitterPlayer
                 MathF.Max(0.01f, MathF.Abs(spreadVec.X)),
                 MathF.Max(0.01f, MathF.Abs(spreadVec.Y)),
                 MathF.Max(0.01f, MathF.Abs(spreadVec.Z)));
+        }
+        else if (isRibbon)
+        {
+            // Scatter ribbon trail sprites subtly around the trail axis so consecutive sprites blend
+            // into organic underwater bubble plumes instead of rigid vertical comb-stripe columns.
+            p.EmissionShape = CpuParticles3D.EmissionShapeEnum.Box;
+            p.EmissionBoxExtents = new Vector3(0.10f, 0.06f, 0.10f);
         }
 
         if (sub.SubdivisionsU > 1 || sub.SubdivisionsV > 1)
@@ -1100,8 +1118,10 @@ public sealed class PackageEmitterPlayer
                 if (!useLitAdd)
                 {
                     float emGain = DeepSea.Core.Ue2PbrMaterialRules.ComputeParticleEmissiveGain(resolvedMat?.EmissiveBrightness ?? 0f);
-                    shMat.SetShaderParameter("albedo_gamma_lift", unlitAddLift ? 0.55f : 1.0f);
+                    shMat.SetShaderParameter("albedo_gamma_lift", unlitAddLift ? 0.55f : (isDynamicEffect ? 0.62f : 1.0f));
                     shMat.SetShaderParameter("emissive_gain", emGain);
+                    if (isDynamicEffect)
+                        shMat.RenderPriority = 3;
                 }
                 shMat.SetShaderParameter("radial_soft_mask", radialSoftMask);
             }

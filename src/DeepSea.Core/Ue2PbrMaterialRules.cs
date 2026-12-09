@@ -337,4 +337,43 @@ public static class Ue2PbrMaterialRules
             return 1.0f;
         return Math.Clamp(1.0f + MathF.Log2(emissiveBrightness) * 0.55f, 1.0f, 3.2f);
     }
+
+    /// <summary>
+    /// Computes Godot attenuation and energy scaling for lights placed inside outdoor long-vista
+    /// zones (FogEnd &gt;= 200m, no interior reverb) so UE2 soft-falloff vista lights illuminate
+    /// distant 3D signs and underwater skybridge interiors without affecting indoor rooms.
+    /// </summary>
+    public static float ComputeLongVistaOmniAttenuation(float rangeMeters) =>
+        rangeMeters >= 24f ? 0.48f : 0.54f;
+
+    public static float ComputeLongVistaSpotAttenuation(float rangeMeters, bool hasProjector = false) =>
+        hasProjector ? 0.62f : (rangeMeters >= 24f ? 0.45f : 0.52f);
+
+    public static float ComputeLongVistaEnergyMultiplier(bool isSpot) =>
+        isSpot ? 1.45f : 1.65f;
+
+    /// <summary>
+    /// Computes Godot CpuParticles3D Explosiveness for one-shot UE2 emitters.
+    /// Finite emitters with sustained fill duration (MaxParticles / ParticlesPerSecond &gt;= 0.4s,
+    /// e.g. multi-second plunge splash wakes) stream continuously (0.0) instead of dumping
+    /// their entire particle budget on frame zero.
+    /// </summary>
+    public static float ComputeParticleExplosiveness(
+        bool isOneShot,
+        bool isFastBurst,
+        int maxParticles,
+        float particlesPerSecond)
+    {
+        if (!isOneShot)
+            return 0f;
+        if (isFastBurst)
+            return 1.0f;
+        if (float.IsFinite(particlesPerSecond) && particlesPerSecond > 0.01f && maxParticles > 1)
+        {
+            float fillSeconds = maxParticles / particlesPerSecond;
+            if (fillSeconds >= 0.40f)
+                return 0f;
+        }
+        return 0.85f;
+    }
 }

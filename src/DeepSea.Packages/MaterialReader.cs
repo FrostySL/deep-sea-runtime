@@ -46,6 +46,7 @@ public sealed record ResolvedMaterial(
 {
     public UnrealColor SpecularColor { get; init; } = new(255, 255, 255, 255);
     public bool HasFacingColorEmission { get; init; }
+    public bool HasWindowColorEmission { get; init; }
     public int RimTextureRef { get; init; }
     public float RimBrightness { get; init; }
     public float DistortionStrength { get; init; }
@@ -362,8 +363,12 @@ public static class MaterialReader
             var specularColor = props.GetColor(isFacing ? "FacingSpecularColor" : "SpecularColor")
                 ?? props.GetColor("SpecularColor")
                 ?? new UnrealColor(255, 255, 255, 255);
-            var emissiveColor = props.GetColor("EmissiveColor") ?? new UnrealColor(255, 255, 255, 255);
-            float emissiveBrightness = props.GetFloat("EmissiveBrightness", emTex > 0 ? 1f : 0f);
+            var explicitEmissiveColor = props.GetColor("EmissiveColor");
+            var emissiveColor = explicitEmissiveColor ?? new UnrealColor(255, 255, 255, 255);
+            bool windowColorEmission = shaderKind == MaterialShaderKind.Glass &&
+                                       emissiveRef == 0 && emTex == 0 && emMaskRef > 0 &&
+                                       explicitEmissiveColor is { } wc && (wc.R > 0 || wc.G > 0 || wc.B > 0);
+            float emissiveBrightness = props.GetFloat("EmissiveBrightness", (emTex > 0 || windowColorEmission) ? 1f : 0f);
             float specBrightness = props.GetFloat("SpecularBrightness", specTex > 0 || specMaskRef > 0 ? 0.5f : 0.15f);
             float glossiness = props.GetFloat("Glossiness", 24f);
             float opacity = 1f;
@@ -426,6 +431,7 @@ public static class MaterialReader
             {
                 SpecularColor = specularColor,
                 HasFacingColorEmission = maskedColorEmission,
+                HasWindowColorEmission = windowColorEmission,
                 RimTextureRef = rimTex,
                 RimBrightness = rimBrightness,
                 DistortionStrength = distortionStrength,

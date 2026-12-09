@@ -282,6 +282,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private string? _lastProjectorSlideKey;
     private readonly ClassDefaultsReader _classDefaults;
     private readonly Dictionary<(UnrealPackage Package, string OuterName), IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>>> _setpieceNotifyCache = new();
+    private readonly Dictionary<(UnrealPackage Package, int Index), Color[]?> _externalLightPaletteCache = new();
     private readonly Dictionary<int, List<(MeshInstance3D Instance, int SurfaceIndex, bool ForceTwoSided)>> _dynamicMaterialTargets = new();
     private readonly Dictionary<string, List<int>> _materialSequenceRefsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<int>> _materialSwitchRefsByKey = new(StringComparer.OrdinalIgnoreCase);
@@ -498,6 +499,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 refs.Add(exportRef);
         }
 
+        var zonesByNumber = new Dictionary<int, ZoneAtmosphereProfile>(_level.Zones.Count);
+        foreach (var z in _level.Zones)
+            if (z.ZoneNumber >= 0) zonesByNumber.TryAdd(z.ZoneNumber, z);
+
         foreach (var l in _level.Lights)
         {
             RegisterLightKey(l.ActorName, l.ActorExportRef);
@@ -516,15 +521,19 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
             bool isDirectional = l.Kind == LevelLightKind.Directional;
             bool isSpot = !isDirectional && (l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0);
-            float baseEnergy = isDirectional
+            bool isLongVistaLight = !isDirectional && GodotLevelBuilder.IsLongVistaLight(l, _level.Zones, zonesByNumber);
+            float energyScale = isLongVistaLight
+                ? Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot)
+                : 1f;
+            float baseEnergy = (isDirectional
                 ? GodotLevelBuilder.DirectionalEnergy(l.Brightness)
-                : (isSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness));
+                : (isSpot ? GodotLevelBuilder.SpotEnergy(l.Brightness) : GodotLevelBuilder.OmniEnergy(l.Brightness))) * energyScale;
             bool initialEnabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);
             float seed = 0f;
 
             var st = new RuntimeLightState(l, isSpot, isTriggerLight, baseEnergy, color, seed,
-                TryExtractLightPalette(l.PaletteTextureRef));
+                TryExtractLightPalette(l.PaletteTextureRef), energyScale);
             if (_actorNodes.TryGetValue(l.ActorExportRef, out var nodes))
             {
                 foreach (var n in nodes)
@@ -1264,11 +1273,31 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         AliveSpawnCount++;
     }
 
-    private Color[]? TryExtractLightPalette(int textureRef)
+    private Color[]? TryExtractLightPalette(int textureRef, PackageObjectReference? externalRef = null)
     {
-        if (textureRef <= 0 || !_level.Textures.TryGetValue(textureRef, out var tex) || tex.Width <= 0 || tex.Data.Length < 4)
-            return null;
-        if (tex.Format != PackagePixelFormat.Rgba8)
+        if (textureRef > 0 && _level.Textures.TryGetValue(textureRef, out var tex))
+            return DecodeLightPaletteSamples(tex);
+
+        if (externalRef is { Index: > 0 } ext)
+        {
+            var key = (ext.Package, ext.Index);
+            if (_externalLightPaletteCache.TryGetValue(key, out var cached))
+                return cached;
+
+            DecodedTexture? extTex = ext.Package == _level.Package && _level.Textures.TryGetValue(ext.Index, out var localTex)
+                ? localTex
+                : TextureReader.TryDecode(ext.Package, ext.Index, null, null);
+            Color[]? samples = extTex is not null ? DecodeLightPaletteSamples(extTex) : null;
+            _externalLightPaletteCache[key] = samples;
+            return samples;
+        }
+
+        return null;
+    }
+
+    private static Color[]? DecodeLightPaletteSamples(DecodedTexture tex)
+    {
+        if (tex.Width <= 0 || tex.Data.Length < 4 || tex.Format != PackagePixelFormat.Rgba8)
             return null;
 
         int count = Math.Min(tex.Width, tex.Data.Length / 4);
@@ -2227,8 +2256,9 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                   string.Equals(sp.ClassName, effect.ActorLabel, StringComparison.OrdinalIgnoreCase))));
             if (targetRig?.NativeRig is { } rig &&
                 rig.AttachChildNodeToBone(effect.AttachmentBone, lightNode, System.Numerics.Vector3.Zero,
-                    new UnrealRotator(0, 0, 0), $"EffectLight_{label}_{effect.InstanceId}", label) is not null)
+                    new UnrealRotator(0, 0, 0), $"EffectLight_{label}_{effect.InstanceId}", label) is { } lightHolder)
             {
+                _effectBoneAnchors[effect.InstanceId] = lightHolder;
                 rig.SyncBoneAttachments();
                 attached = true;
             }
@@ -2265,7 +2295,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var state = new RuntimeLightState(
             levelLight, isSpot, isTriggerLight: false, baseEnergy, lightColor,
             (float)(lightNode.GetInstanceId() % 997) * 0.13f,
-            TryExtractLightPalette(spec.PaletteTextureRef),
+            TryExtractLightPalette(spec.PaletteTextureRef, spec.PaletteTextureReference),
             scaling.EnergyScale);
         state.Nodes.Add(lightNode);
         ApplyAnimatedLightFrame(lightRef, state, 0f);
@@ -3336,6 +3366,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.Z * 255f), 0f, 255f),
             255);
         bool isOutdoorZone = string.IsNullOrWhiteSpace(AtmosphereDirector.ActiveReverbName);
+        bool suppressOutdoorAmbient = VehicleDirector.IsAttachedToVehicle && MaterialDirector.IsProjectorLampOn;
         _builtLevel.ApplyAtmosphere(
             amb,
             fog,
@@ -3344,7 +3375,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             AtmosphereDirector.FogEndMeters,
             AtmosphereDirector.MaxFogContribution,
             isOutdoorZone,
-            AtmosphereDirector.AmbientEnergyScale);
+            AtmosphereDirector.AmbientEnergyScale,
+            suppressOutdoorAmbient);
 
         int activeZone = AtmosphereDirector.ActiveZoneNumber;
         foreach (var (_, st) in _lightStatesByRef)
@@ -5246,14 +5278,33 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 : notify.TimeSeconds > sp.LastNotifyTimeSeconds + 1e-4f && notify.TimeSeconds <= currTime + 1e-4f;
             if (crossed)
             {
+                var args = new Dictionary<string, object?>
+                {
+                    ["EffectTag"] = notify.EventName,
+                    ["ActorLabel"] = sp.Label
+                };
+                if (!notify.Untrigger)
+                {
+                    bool hasMatchingUntrigger = false;
+                    for (int j = 0; j < events.Count; j++)
+                    {
+                        if (events[j].Untrigger &&
+                            string.Equals(events[j].EventName, notify.EventName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasMatchingUntrigger = true;
+                            break;
+                        }
+                    }
+                    if (!hasMatchingUntrigger)
+                    {
+                        float clipDur = rig.DurationSeconds > 0.05f ? rig.DurationSeconds : 1.0f;
+                        args["FallbackDurationSeconds"] = Math.Clamp(clipDur * 0.55f, 0.30f, 1.20f);
+                    }
+                }
                 EffectsDirector.HandleWorldAction(new WorldActionRequest(
                     ScriptRuntime.TimeSeconds, 0, 0,
                     notify.Untrigger ? "ActionStopEffect" : "ActionPlayEffect",
-                    new Dictionary<string, object?>
-                    {
-                        ["EffectTag"] = notify.EventName,
-                        ["ActorLabel"] = sp.Label
-                    },
+                    args,
                     sp.ActorExportRef != 0 ? [sp.ActorExportRef] : Array.Empty<int>()));
             }
         }

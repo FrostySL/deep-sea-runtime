@@ -64,8 +64,11 @@ void fragment() {
         projected = max(projected - vec3(dust), vec3(0.0)) + vec3(0.92, 0.86, 0.74) * scratch;
         projected = mix(projected, vec3(1.0, 0.96, 0.88) * 1.10, clamp(flash_white, 0.0, 1.0));
 
-        float intensity = frame_mask * gate_mask * lamp;
-        ALBEDO = projected;
-        ALPHA = intensity;
+        // Render opaque dark warm-sepia canvas outside the rounded 4:3 projector gate so bright
+        // underwater vista backdrops never bleed through the screen border around projected slides.
+        vec3 canvas_dark = vec3(0.0025, 0.0020, 0.0014);
+        float vis = clamp(frame_mask * gate_mask, 0.0, 1.0);
+        ALBEDO = mix(canvas_dark, projected, vis);
+        ALPHA = lamp;
     }
 }

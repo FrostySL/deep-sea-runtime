@@ -1428,7 +1428,7 @@ public partial class DeepSeaApp : Node3D
             bool projectorView = _worldRuntime.VehicleDirector.IsAttachedToVehicle &&
                                  _worldRuntime.MaterialDirector.IsProjectorLampOn;
             _projectorFovBlend = Mathf.MoveToward(_projectorFovBlend, projectorView ? 1f : 0f, dt * 2.2f);
-            float baseFov = Mathf.Lerp(62f, 52.5f, _projectorFovBlend);
+            float baseFov = Mathf.Lerp(62f, 54.5f, _projectorFovBlend);
             _player.Camera.Fov = baseFov + fb.ScreenBlurIntensity * 6.0f;
 
             var cs = _worldRuntime.CutsceneDirector.CaptureHudSnapshot();

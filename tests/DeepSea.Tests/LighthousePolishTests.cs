@@ -25,6 +25,7 @@ internal static class LighthousePolishTests
         CheckBlockDHighIntensityNeonEmissiveContracts(check);
         CheckReviewRound2AtmosphereAmbientAndDedicatedEmissionContracts(check);
         CheckReviewRound3GlassParticleGainAndEmitterContracts(check);
+        CheckReviewRound4EffectDedupTemplateLifetimeVistaLightsAndExplosiveness(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -42,6 +43,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsBlockDRaptureRevealFogAndNeon(originalRoot, check);
         CheckThreeMapsReviewRound2ZonesVistaLightsNeonsAndAliveSpawns(originalRoot, check);
         CheckThreeMapsReviewRound3GlassEmittersSparksAndSpawns(originalRoot, check);
+        CheckThreeMapsReviewRound4WindowEmissionWirePaletteDoorAndWake(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -1799,6 +1801,197 @@ internal static class LighthousePolishTests
                 check("polish_r3_1_medical_normal_mapped_translucent_bubble_emitters_present",
                     normalMappedBubbleEmitters >= 1,
                     $"normalMappedBubbles={normalMappedBubbleEmitters}");
+            }
+        }
+    }
+
+    private static void CheckReviewRound4EffectDedupTemplateLifetimeVistaLightsAndExplosiveness(Action<string, bool, string?> check)
+    {
+        var sparkLight = new VisualEffectLightBinding(
+            new UnrealColor(111, 180, 255, 255), 3f, 0.64f, LightType: 9, LightEffect: 0,
+            ConeDegrees: 60.1f, LightPeriod: 32, LifeSpanSeconds: 0f, SpawnedLabel: "DynamicLightArc");
+
+        var wakeSubContinuous = new SubEmitterTemplate(
+            "SpriteEmitter", 300, 50f, EmitterCoordinateSystem.Independent, EmitterBlendMode.Additive,
+            0, 0, 3f, 4f, Vector3.One, Vector3.One, Vector3.Zero, Vector3.Zero, Vector3.Zero,
+            new UnrealColor(128, 202, 200, 202), new UnrealColor(0, 0, 0, 0), false, false,
+            Vector3.Zero, Vector3.Zero, 2, 1, 1f)
+        { IsOneShot = false };
+        var wakeSubFinite = wakeSubContinuous with
+        {
+            MaxParticles = 60,
+            ParticlesPerSecond = 40f,
+            BlendMode = EmitterBlendMode.Translucent,
+            LifetimeMin = 3f,
+            LifetimeMax = 3f,
+            IsOneShot = true
+        };
+        var wakeTemplate = new EffectEmitterTemplate("Intro_PlaneSplash", [wakeSubContinuous, wakeSubFinite]);
+        var infiniteTemplate = new EffectEmitterTemplate("LoopLoop", [wakeSubContinuous with { RespawnDeadParticles = true }]);
+
+        var catalog = new EffectsCatalog(
+            new Dictionary<string, IReadOnlyList<SoundEffectBinding>>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, IReadOnlyList<VisualEffectBinding>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["BurstOpen"] =
+                [
+                    new VisualEffectBinding("BurstOpen", "WiresBurst", "Wel_IntWireLight",
+                        VisualEffectKind.Generic, "Bone02", AttachToSource: true)
+                    { SpawnedLight = sparkLight }
+                ],
+                ["PlaneImpact"] =
+                [
+                    new VisualEffectBinding("PlaneImpact", "PlaneImpactSplash", "Intro_PlaneSplash",
+                        VisualEffectKind.WaterSplash, "FX_ImpactBub", AttachToSource: true)
+                ]
+            },
+            new Dictionary<string, IReadOnlyList<ModEffectBinding>>(StringComparer.OrdinalIgnoreCase));
+
+        var templates = new Dictionary<string, EffectEmitterTemplate>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Intro_PlaneSplash"] = wakeTemplate
+        };
+
+        var director = new WorldEffectsDirector(catalog, effectEmitters: templates);
+        var started = new List<ActiveVisualEffect>();
+        var stopped = new List<ActiveVisualEffect>();
+        director.VisualEffectStarted += started.Add;
+        director.VisualEffectStopped += stopped.Add;
+
+        // Trigger looping notify light twice: first instance must be stopped/deduplicated so lights never stack.
+        var burstReq = new WorldActionRequest(1.0, 1, 10, "ActionPlayEffect",
+            new Dictionary<string, object?>
+            {
+                ["EffectTag"] = "BurstOpen",
+                ["ActorLabel"] = "WireRigA",
+                ["FallbackDurationSeconds"] = 0.75f
+            }, [100]);
+        director.HandleWorldAction(burstReq);
+        director.HandleWorldAction(burstReq);
+        bool dedupOk = started.Count == 2 && stopped.Count == 1 &&
+                       stopped[0].InstanceId == started[0].InstanceId &&
+                       started[1].DurationSeconds is >= 0.74f and <= 0.76f;
+
+        // Trigger multi-second plunging wake with FallbackDurationSeconds: template lifetime (10.0s) must win
+        // over both the 1.25s WaterSplash heuristic and the light-only fallback duration.
+        director.HandleWorldAction(new WorldActionRequest(1.0, 1, 11, "ActionPlayEffect",
+            new Dictionary<string, object?>
+            {
+                ["EffectTag"] = "PlaneImpact",
+                ["ActorLabel"] = "EngineSink",
+                ["FallbackDurationSeconds"] = 1.2f
+            }, [101]));
+        var wakeVisual = started.Last();
+        director.Update(1.5f);
+        bool lightExpiredWakeAlive = stopped.Count == 2 &&
+                                     stopped[1].InstanceId == started[1].InstanceId &&
+                                     director.CaptureSnapshot().ActiveVisuals.Any(v => v.InstanceId == wakeVisual.InstanceId);
+
+        float? wakeLife = WorldEffectsDirector.ComputeEmitterTemplateLifetime(wakeTemplate);
+        float? infLife = WorldEffectsDirector.ComputeEmitterTemplateLifetime(infiniteTemplate);
+        check("polish_r4_effect_dedup_light_fallback_and_emitter_template_lifetime",
+            dedupOk && lightExpiredWakeAlive &&
+            wakeLife is >= 9.9f and <= 10.1f && infLife is null,
+            $"dedup={dedupOk}, lightExpiredWakeAlive={lightExpiredWakeAlive}, wakeLife={wakeLife}, infLife={infLife}");
+
+        float vistaOmniShort = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(6.3f);
+        float vistaOmniLong = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(24f);
+        float stdOmniShort = Ue2PbrMaterialRules.ComputeOmniAttenuation(6.3f);
+        float vistaSpotShort = Ue2PbrMaterialRules.ComputeLongVistaSpotAttenuation(10f);
+        float vistaSpotLong = Ue2PbrMaterialRules.ComputeLongVistaSpotAttenuation(24f);
+        float vistaSpotProj = Ue2PbrMaterialRules.ComputeLongVistaSpotAttenuation(24f, hasProjector: true);
+        float vistaEnergySpot = Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot: true);
+        float vistaEnergyOmni = Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot: false);
+        check("polish_r4_long_vista_light_attenuation_and_energy_rules",
+            vistaOmniShort < stdOmniShort && vistaOmniLong < vistaOmniShort &&
+            vistaSpotLong < vistaSpotShort && vistaSpotProj > vistaSpotShort &&
+            vistaEnergySpot >= 1.4f && vistaEnergyOmni >= 1.6f,
+            $"omni=({vistaOmniShort:F2},{vistaOmniLong:F2} vs std={stdOmniShort:F2}), spot=({vistaSpotShort:F2},{vistaSpotLong:F2},proj={vistaSpotProj:F2}), energy=(spot={vistaEnergySpot:F2},omni={vistaEnergyOmni:F2})");
+
+        float wakeExpl = Ue2PbrMaterialRules.ComputeParticleExplosiveness(true, false, 60, 40f);
+        float burstExpl = Ue2PbrMaterialRules.ComputeParticleExplosiveness(true, true, 10, 100f);
+        float popExpl = Ue2PbrMaterialRules.ComputeParticleExplosiveness(true, false, 8, 40f);
+        float contExpl = Ue2PbrMaterialRules.ComputeParticleExplosiveness(false, false, 60, 40f);
+        check("polish_r4_particle_explosiveness_sustained_wake_vs_fast_burst",
+            wakeExpl == 0f && burstExpl == 1.0f && MathF.Abs(popExpl - 0.85f) < 0.01f && contExpl == 0f,
+            $"wake={wakeExpl:F2}, burst={burstExpl:F2}, pop={popExpl:F2}, cont={contExpl:F2}");
+    }
+
+    private static void CheckThreeMapsReviewRound4WindowEmissionWirePaletteDoorAndWake(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        var defaults = BsmLevelLoader.CreateClassDefaultsReader(originalRoot);
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, null, null, decodeTextures: false);
+
+            if (mapName == "0-Lighthouse.bsm")
+            {
+                var tunnelGlass = level.Materials.Values.FirstOrDefault(m =>
+                    m.FullName.Contains("TunnelGlassDist_Shader", StringComparison.OrdinalIgnoreCase));
+                bool windowEmissionOk = tunnelGlass is
+                {
+                    ShaderKind: MaterialShaderKind.Glass,
+                    HasWindowColorEmission: true,
+                    EmissiveMaskRef: > 0,
+                    EmissiveBrightness: >= 1.0f
+                } && (tunnelGlass.EmissiveColor.R + tunnelGlass.EmissiveColor.G + tunnelGlass.EmissiveColor.B) > 20;
+
+                var doorShader = level.Materials.Values.FirstOrDefault(m =>
+                    m.FullName.Contains("Int_Lighthouse.Door_Shader", StringComparison.OrdinalIgnoreCase));
+                bool bronzeDoorOk = doorShader is
+                {
+                    SpecularBrightness: >= 5.0f,
+                    Glossiness: >= 64f
+                } && (doorShader.SpecularColor.R - doorShader.SpecularColor.B) > 40;
+
+                bool neonCutoutEmissionOk = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("NeonA_New", StringComparison.OrdinalIgnoreCase) &&
+                    m.EmissionTextureRef > 0);
+
+                bool wakeOk = level.EffectEmitters.TryGetValue("Intro_PlaneSplash", out var splashTpl) &&
+                    splashTpl.SubEmitters.Count >= 2 &&
+                    WorldEffectsDirector.ComputeEmitterTemplateLifetime(splashTpl) is >= 8.0f and <= 12.0f &&
+                    Ue2PbrMaterialRules.ComputeParticleExplosiveness(
+                        splashTpl.SubEmitters[1].IsOneShot, false,
+                        splashTpl.SubEmitters[1].MaxParticles,
+                        splashTpl.SubEmitters[1].ParticlesPerSecond) == 0f;
+
+                check("polish_r4_0_lighthouse_window_emission_bronze_door_neon_and_plunge_wake",
+                    windowEmissionOk && bronzeDoorOk && neonCutoutEmissionOk && wakeOk,
+                    $"winEm={windowEmissionOk}, bronzeDoor={bronzeDoorOk}, neonEm={neonCutoutEmissionOk}, wake={wakeOk}");
+            }
+            else if (mapName == "1-Welcome.bsm")
+            {
+                var cat = EffectsCatalogReader.Read(level.Package, defaults);
+                var wireLight = cat.TryGetVisuals("BurstOpen").FirstOrDefault(v => v.SpawnedLight is not null)?.SpawnedLight;
+                DecodedTexture? palTex = wireLight?.PaletteTextureReference is { Index: > 0 } pr
+                    ? TextureReader.TryDecode(pr.Package, pr.Index, null, null)
+                    : null;
+                bool wirePaletteOk = wireLight is { LightType: 9, RadiusMeters: > 0.1f and <= 1.0f } &&
+                                     palTex is { Width: >= 64, Height: <= 4, Format: PackagePixelFormat.Rgba8 };
+
+                check("polish_r4_1_welcome_wire_light_external_palette_and_compact_radius",
+                    wirePaletteOk,
+                    $"rad={wireLight?.RadiusMeters ?? -1f:F2}, lt={wireLight?.LightType ?? 0}, pal={palTex?.Width ?? 0}x{palTex?.Height ?? 0} {palTex?.Format}");
+            }
+            else if (mapName == "1-Medical.bsm")
+            {
+                int longVistaZones = level.Zones.Count(z =>
+                    z.DistanceFogEnabled && z.FogEndMeters >= 200f && string.IsNullOrWhiteSpace(z.ReverbName));
+                bool glassMaterialsSafe = level.Materials.Values
+                    .Where(m => m.ShaderKind == MaterialShaderKind.Glass)
+                    .All(m => float.IsFinite(m.EmissiveBrightness) && m.EmissiveBrightness >= 0f);
+
+                check("polish_r4_1_medical_no_long_vista_zones_and_safe_glass_materials",
+                    longVistaZones == 0 && glassMaterialsSafe,
+                    $"longVistaZones={longVistaZones}, glassSafe={glassMaterialsSafe}");
             }
         }
     }

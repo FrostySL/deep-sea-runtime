@@ -534,12 +534,21 @@ public sealed class GodotMaterialFactory
         {
             // Keep weathered UE2-to-PBR metals moderate in metallic response when no baked
             // environment reflection probes exist so dark interiors and shafts retain diffuse detail.
+            // High-gloss colored-specular metals (e.g. gold/bronze embossed doors with SpecularColor
+            // tint, SpecularBrightness >= 5, Glossiness >= 64) use decorative brass/bronze tuning.
+            var scMetal = m.SpecularColor;
+            float metalSpecSpread = MathF.Max(
+                MathF.Abs(scMetal.Rf - scMetal.Gf),
+                MathF.Max(MathF.Abs(scMetal.Gf - scMetal.Bf), MathF.Abs(scMetal.Rf - scMetal.Bf)));
+            bool highGlossTintedMetal = isMetalSurfaceType && m.SpecularBrightness >= 5.0f &&
+                                        m.Glossiness >= 64f && metalSpecSpread > 0.15f;
             bool decorativeMetal = looksStatueOrDecorativeMetal ||
+                                   highGlossTintedMetal ||
                                    ContainsAny(leafName, "brass", "bronze", "gold", "chrome", "lamp");
-            float metalBase = decorativeMetal ? 0.42f : 0.28f;
-            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.68f, 0.24f, 0.52f));
+            float metalBase = highGlossTintedMetal ? 0.46f : (decorativeMetal ? 0.42f : 0.28f);
+            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * (highGlossTintedMetal ? 0.58f : 0.68f), 0.22f, 0.52f));
             mat.SetShaderParameter("base_metallic", metalBase);
-            mat.SetShaderParameter("base_specular", Math.Clamp(0.42f + specFactor * 0.18f, 0.40f, 0.60f));
+            mat.SetShaderParameter("base_specular", Math.Clamp((highGlossTintedMetal ? 0.48f : 0.42f) + specFactor * 0.18f, 0.40f, 0.64f));
         }
         else if (looksWetOrPolishedStone)
         {
@@ -579,19 +588,36 @@ public sealed class GodotMaterialFactory
         // Exact masked emission: never light up entire pillars/frames when EmissiveMask selects only a tiny sconce!
         bool boundEmissiveMask = false;
         bool maskedColorEmission = m.HasFacingColorEmission && m.EmissiveMaskRef > 0;
-        if ((m.EmissionTextureRef > 0 || maskedColorEmission) && m.EmissiveBrightness > 0.01f)
+        bool windowColorEmission = isGlass && m.HasWindowColorEmission && m.EmissiveMaskRef > 0;
+        if ((m.EmissionTextureRef > 0 || maskedColorEmission || windowColorEmission) && m.EmissiveBrightness > 0.01f)
         {
-            var emTex = maskedColorEmission ? GetEmissionWhite() : GetTexture(m.EmissionTextureRef, level);
+            var emTex = (maskedColorEmission || windowColorEmission) ? GetEmissionWhite() : GetTexture(m.EmissionTextureRef, level);
             var emMask = m.EmissiveMaskRef > 0 ? GetTexture(m.EmissiveMaskRef, level) : null;
             bool maskMissing = m.EmissiveMaskRef > 0 && emMask is null;
 
             if (emTex is not null && !maskMissing)
             {
                 bool hasDedicatedEmissionMap = m.EmissionTextureRef > 0 && m.EmissionTextureRef != m.AlbedoTextureRef;
-                var emParams = DeepSea.Core.Ue2PbrMaterialRules.ComputeEmissiveParameters(
-                    m.EmissiveColor, m.EmissiveBrightness, emMask is not null || hasDedicatedEmissionMap, maskedColorEmission);
-                Color emissiveColor = new(emParams.ColorR, emParams.ColorG, emParams.ColorB, 1f);
-                float emissiveEnergy = emParams.Energy;
+                Color emissiveColor;
+                float emissiveEnergy;
+                if (windowColorEmission)
+                {
+                    // Architectural frosted WindowShader materials (e.g. TunnelGlassDist_Shader) author a
+                    // dark sRGB EmissiveColor + EmissiveMask to provide subtle backlit seafoam-teal glow.
+                    float r = Math.Clamp(m.EmissiveColor.Rf, 0f, 1f);
+                    float g = Math.Clamp(m.EmissiveColor.Gf, 0f, 1f);
+                    float b = Math.Clamp(m.EmissiveColor.Bf, 0f, 1f);
+                    float peak = MathF.Max(0.01f, MathF.Max(r, MathF.Max(g, b)));
+                    emissiveColor = new Color(r / peak, g / peak, b / peak, 1f);
+                    emissiveEnergy = Math.Clamp(peak * m.EmissiveBrightness * 1.45f, 0.12f, 0.42f);
+                }
+                else
+                {
+                    var emParams = DeepSea.Core.Ue2PbrMaterialRules.ComputeEmissiveParameters(
+                        m.EmissiveColor, m.EmissiveBrightness, emMask is not null || hasDedicatedEmissionMap, maskedColorEmission);
+                    emissiveColor = new Color(emParams.ColorR, emParams.ColorG, emParams.ColorB, 1f);
+                    emissiveEnergy = emParams.Energy;
+                }
 
                 mat.SetShaderParameter("has_emissive", true);
                 mat.SetShaderParameter("emissive_tex", emTex);
