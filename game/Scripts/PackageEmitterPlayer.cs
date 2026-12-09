@@ -739,7 +739,8 @@ public sealed class PackageEmitterPlayer
                                     MathF.Abs(sub.StartSpinMaxDegrees) > 1e-3f ||
                                     MathF.Abs(sub.SpinSpeedMinDegPerSec) > 1e-3f ||
                                     MathF.Abs(sub.SpinSpeedMaxDegPerSec) > 1e-3f;
-        if (sub.SpinParticles && !hasExplicitSpinRange && scaleMin > 0.88f)
+        bool keepUprightDirection = sub.DirectionUsage == ParticleDirectionUsage.Up;
+        if (sub.SpinParticles && !hasExplicitSpinRange && !keepUprightDirection && scaleMin > 0.88f)
             scaleMin *= 0.72f;
         bool fastBurst = oneShot && (sub.ParticlesPerSecond >= maxCount * 10f || (maxCount <= 4 && sub.ParticlesPerSecond >= maxCount * 2f));
         float explosiveness = DeepSea.Core.Ue2PbrMaterialRules.ComputeParticleExplosiveness(oneShot, fastBurst, maxCount, sub.ParticlesPerSecond);
@@ -792,7 +793,7 @@ public sealed class PackageEmitterPlayer
             float directionAngleOffset = sub.DirectionUsage == ParticleDirectionUsage.Right && MathF.Abs(dir.Y) > 0.7f
                 ? 90f
                 : 0f;
-            if (!hasExplicitSpinRange && directionAngleOffset == 0f)
+            if (!hasExplicitSpinRange && directionAngleOffset == 0f && !keepUprightDirection)
             {
                 p.AngleMin = -22f;
                 p.AngleMax = 22f;
@@ -1115,7 +1116,14 @@ public sealed class PackageEmitterPlayer
                 shMat.SetShaderParameter("has_normal_tex", normTex is not null);
                 if (normTex is not null)
                 {
+                    var surf = Ue2PbrMaterialRules.ComputeLitParticleSurfaceParams(
+                        resolvedMat?.Glossiness ?? 0f,
+                        resolvedMat?.SpecularBrightness ?? 0f);
                     shMat.SetShaderParameter("normal_tex", normTex);
+                    shMat.SetShaderParameter("particle_roughness", surf.Roughness);
+                    shMat.SetShaderParameter("particle_specular", surf.Specular);
+                    shMat.SetShaderParameter("normal_map_depth", surf.NormalDepth);
+                    shMat.SetShaderParameter("soft_depth_dist", surf.SoftDepthMeters);
                     shMat.RenderPriority = 3;
                 }
             }

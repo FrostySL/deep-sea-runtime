@@ -226,6 +226,34 @@ public sealed record LevelSoundZone(
     string? Schema1,
     string? Schema2);
 
+/// <summary>A placed Engine.xWeatherEffect actor (e.g. OceanBrineWeather) driving zone-scoped ambient particles.</summary>
+public sealed record PlacedWeatherEffect(
+    int ActorExportRef,
+    string ActorName,
+    string ClassName,
+    string? Label,
+    Vector3 Position,
+    int ZoneNumber,
+    byte WeatherType,
+    int NumParticles,
+    float MaxEyeDistanceMeters,
+    float SpawnDistanceMeters,
+    float FadeInDistanceMeters,
+    float MinClipDistanceMeters,
+    float SpeedMinMetersPerSec,
+    float SpeedMaxMetersPerSec,
+    float LifeMinSeconds,
+    float LifeMaxSeconds,
+    float SizeMinMeters,
+    float SizeMaxMeters,
+    Vector3 SpawnVelocity,
+    int NumCols,
+    int NumRows,
+    bool OnlyPlayInZone,
+    bool Unlit,
+    int MaterialRef,
+    float DrawScale);
+
 public enum EnemySpawnKind { Splicer, Turret, SecurityBot, BigDaddy }
 
 public sealed record LevelEnemySpawn(
@@ -338,6 +366,7 @@ public sealed record BsmLevelData(
     public IReadOnlyList<PlacedEmitterActor> PlacedEmitters { get; init; } = [];
     public IReadOnlyDictionary<string, EffectEmitterTemplate> EffectEmitters { get; init; } =
         new Dictionary<string, EffectEmitterTemplate>(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyList<PlacedWeatherEffect> WeatherEffects { get; init; } = [];
 
     public LevelPlayerStart? SelectPrimaryPlayerStart() =>
         PlayerStarts.Find(start => start.Enabled && !start.IsBacktrack) ??
@@ -814,6 +843,7 @@ public static class BsmLevelLoader
         LevelAtmosphere? atmosphere = null;
         var volumes = new List<LevelVolume>(64);
         var zones = new List<ZoneAtmosphereProfile>(32);
+        var weatherEffects = new List<PlacedWeatherEffect>(8);
         SkyZoneInfoData? skyZone = null;
         var volumeReader = new VolumeReader(defaults);
         var zoneNumberByActor = VolumeReader.BuildZoneNumberMap(bspModel);
@@ -950,6 +980,62 @@ public static class BsmLevelLoader
             {
                 if (volumeReader.TryReadVolume(pkg, exp, props, actorLabel) is { } vol)
                     volumes.Add(vol);
+                continue;
+            }
+
+            if (cls.Equals("xWeatherEffect", StringComparison.OrdinalIgnoreCase) ||
+                defaults.IsDerivedFrom(pkg, exp.ClassIndex, "xWeatherEffect"))
+            {
+                var effMeta = actorInfo?.EffectiveProperties ?? defaults.ResolveActor(pkg, exp, props);
+                var effProps = effMeta.Properties;
+                var wloc = effProps.GetVector3("Location") ?? props.GetVector3("Location") ?? Vector3.Zero;
+                var wpos = UnrealCoords.ToGodotPoint(wloc);
+                int wZone = BspModelReader.FindZoneNumberAt(bspModel, wpos);
+                byte weatherType = (byte)Math.Clamp(effProps.GetInt("WeatherType", 1), 0, 255);
+                int numParticles = Math.Clamp(effProps.GetInt("numParticles", 200), 1, 2048);
+                float maxEyeDist = MathF.Max(0.5f, effProps.GetFloat("maxPclEyeDist", 590f) * UnrealCoords.UnitToMeters);
+                float spawnDist = MathF.Max(1.0f, effProps.GetFloat("SpawnDistance", 1000f) * UnrealCoords.UnitToMeters);
+                float fadeInDist = MathF.Max(0f, effProps.GetFloat("FadeInDistance", 0f) * UnrealCoords.UnitToMeters);
+                float minClipDist = MathF.Max(0f, effProps.GetFloat("MinClipDistance", 0f) * UnrealCoords.UnitToMeters);
+                var (speedMinUu, speedMaxUu) = ReadRangeStruct(effMeta.GetPropertyOwner("speed") ?? pkg, effProps, "speed", 5f, 10f);
+                var (lifeMin, lifeMax) = ReadRangeStruct(effMeta.GetPropertyOwner("Life") ?? pkg, effProps, "Life", 5f, 6f);
+                var (sizeMinUu, sizeMaxUu) = ReadRangeStruct(effMeta.GetPropertyOwner("Size") ?? pkg, effProps, "Size", 100f, 200f);
+                var rawSpawnVel = effProps.GetVector3("spawnVel") ?? new Vector3(0f, 0f, -1f);
+                var spawnVel = UnrealCoords.ToGodotPoint(rawSpawnVel);
+                int numCols = Math.Max(1, (int)MathF.Round(effProps.GetFloat("numCols", effProps.GetInt("numCols", 1))));
+                int numRows = Math.Max(1, (int)MathF.Round(effProps.GetFloat("numRows", effProps.GetInt("numRows", 1))));
+                bool onlyInZone = effProps.GetBool("OnlyPlayInZone", false);
+                bool unlit = effProps.GetBool("bUnlit", true);
+                float wDrawScale = effProps.GetFloat("DrawScale", 1f);
+                if (!float.IsFinite(wDrawScale) || MathF.Abs(wDrawScale) < 1e-4f) wDrawScale = 1f;
+                var skinMats = LoadSkinMaterials(effMeta);
+                int matRef = skinMats.FirstOrDefault(id => id > 0);
+                weatherEffects.Add(new PlacedWeatherEffect(
+                    exp.Index,
+                    exp.Name,
+                    cls,
+                    actorLabel,
+                    wpos,
+                    wZone,
+                    weatherType,
+                    numParticles,
+                    maxEyeDist,
+                    spawnDist,
+                    fadeInDist,
+                    minClipDist,
+                    MathF.Max(0.01f, speedMinUu * UnrealCoords.UnitToMeters),
+                    MathF.Max(0.01f, speedMaxUu * UnrealCoords.UnitToMeters),
+                    MathF.Max(0.25f, lifeMin),
+                    MathF.Max(0.25f, lifeMax),
+                    MathF.Max(0.02f, sizeMinUu * UnrealCoords.UnitToMeters),
+                    MathF.Max(0.02f, sizeMaxUu * UnrealCoords.UnitToMeters),
+                    spawnVel,
+                    numCols,
+                    numRows,
+                    onlyInZone,
+                    unlit,
+                    matRef,
+                    wDrawScale));
                 continue;
             }
 
@@ -1462,7 +1548,8 @@ public static class BsmLevelLoader
             Zones = zones,
             SkyZone = skyZone,
             PlacedEmitters = placedEmitters,
-            EffectEmitters = effectEmitters
+            EffectEmitters = effectEmitters,
+            WeatherEffects = weatherEffects
         };
 
         LevelDoor WithDoorMetadata(LevelDoor door, ActorPlacementMetadata info)
@@ -2402,6 +2489,31 @@ public static class BsmLevelLoader
                                 isClose ? (existing.Close ?? schema) : existing.Close);
         }
         return map;
+    }
+
+    private static (float Min, float Max) ReadRangeStruct(
+        UnrealPackage owner,
+        PropertyBag props,
+        string name,
+        float defaultMin,
+        float defaultMax)
+    {
+        if (!props.TryGet(name, out var val) || val.Kind != PropertyKind.Struct || val.RawBytes.Length == 0)
+            return (defaultMin, defaultMax);
+        try
+        {
+            var reader = new UnrealReader(val.RawBytes);
+            var bag = PropertyReader.ReadTaggedProperties(owner, ref reader);
+            float min = bag.GetFloat("Min", defaultMin);
+            float max = bag.GetFloat("Max", defaultMax);
+            if (!float.IsFinite(min)) min = defaultMin;
+            if (!float.IsFinite(max)) max = defaultMax;
+            return min <= max ? (min, max) : (max, min);
+        }
+        catch (InvalidDataException)
+        {
+            return (defaultMin, defaultMax);
+        }
     }
 
     /// <summary>Counts action, reaction and message classes across the discovered campaign maps.</summary>

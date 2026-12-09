@@ -15,6 +15,10 @@ uniform int particles_anim_v_frames = 1;
 uniform bool particles_anim_loop = false;
 uniform bool use_projection_normal = false;
 uniform vec3 projection_normal = vec3(0.0, 1.0, 0.0);
+uniform float particle_roughness = 0.48;
+uniform float particle_specular = 0.24;
+uniform float normal_map_depth = 0.45;
+uniform float soft_depth_dist = 0.55;
 varying vec2 tile_local_uv;
 
 void vertex() {
@@ -94,19 +98,26 @@ void fragment() {
         vec4 scene_view = INV_PROJECTION_MATRIX * scene_ndc;
         float scene_z = -scene_view.z / scene_view.w;
         float frag_z = -VERTEX.z;
-        float soft_dist = use_projection_normal ? 0.55 : (has_normal_tex ? 0.95 : 0.42);
+        float soft_dist = use_projection_normal ? 0.55 : (has_normal_tex ? soft_depth_dist : 0.42);
         depth_fade = clamp((scene_z - frag_z) / soft_dist, 0.0, 1.0);
+    }
+
+    float op_eff = op;
+    if (has_normal_tex && particle_roughness < 0.30) {
+        // Trim low-opacity DXT haze around spherical bubble contours so wet bubble
+        // silhouettes stay crisp instead of washing out into milky clouds.
+        op_eff = smoothstep(0.06, 0.78, op);
     }
 
     vec3 base_color = alb.rgb * material_tint.rgb * COLOR.rgb;
     if (has_normal_tex) {
         ALBEDO = base_color;
-        ROUGHNESS = 0.48;
-        SPECULAR = 0.24;
+        ROUGHNESS = particle_roughness;
+        SPECULAR = particle_specular;
         vec3 n = texture(normal_tex, UV).rgb;
         NORMAL_MAP = vec3(n.r, 1.0 - n.g, n.b);
-        NORMAL_MAP_DEPTH = 0.45;
-        EMISSION = base_color * 0.015;
+        NORMAL_MAP_DEPTH = normal_map_depth;
+        EMISSION = base_color * 0.012;
     } else if (!has_albedo_tex) {
         // Pure opacity-masked coastal/atmospheric mist (e.g. LowMist_Shader): softly catches
         // nocturnal moonlight and warm lanterns without brightening textured crash smoke.
@@ -120,8 +131,8 @@ void fragment() {
         SPECULAR = 0.04;
         EMISSION = base_color * 0.004;
     }
-    float alpha_scale = has_normal_tex ? 0.72 : (!has_albedo_tex ? 0.88 : 0.76);
-    ALPHA = clamp(op * edge_mask * depth_fade * material_tint.a * COLOR.a * alpha_scale, 0.0, 0.88);
+    float alpha_scale = has_normal_tex ? (particle_roughness < 0.30 ? 0.80 : 0.72) : (!has_albedo_tex ? 0.88 : 0.76);
+    ALPHA = clamp(op_eff * edge_mask * depth_fade * material_tint.a * COLOR.a * alpha_scale, 0.0, 0.88);
 }
 
 void light() {
@@ -131,6 +142,24 @@ void light() {
         float ndotl = max(dot(NORMAL, LIGHT), 0.0);
         float dir_scale = LIGHT_IS_DIRECTIONAL ? 0.22 : 0.72;
         DIFFUSE_LIGHT += (1.0 / PI) * ndotl * dir_scale * ATTENUATION * LIGHT_COLOR;
+
+        // Clamped GGX wet specular highlight driven by authored Glossiness / SpecularBrightness.
+        if (ndotl > 0.0 && particle_specular > 0.30) {
+            vec3 h_vec = normalize(LIGHT + VIEW);
+            float ndoth = max(dot(NORMAL, h_vec), 0.0);
+            float ndotv = max(dot(NORMAL, VIEW), 0.001);
+            float a = max(0.08, particle_roughness * particle_roughness);
+            float a2 = a * a;
+            float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+            float dist_ggx = a2 / max(PI * denom * denom, 0.0001);
+            float k = (particle_roughness + 1.0);
+            k = (k * k) * 0.125;
+            float geom = (ndotv / (ndotv * (1.0 - k) + k)) * (ndotl / (ndotl * (1.0 - k) + k));
+            float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(h_vec, VIEW), 0.0), 5.0);
+            float spec_brdf = (dist_ggx * geom * fresnel) / max(4.0 * ndotv * ndotl, 0.001);
+            vec3 spec_contrib = min(vec3(2.2), spec_brdf * ndotl * particle_specular * dir_scale * ATTENUATION * LIGHT_COLOR);
+            SPECULAR_LIGHT += spec_contrib;
+        }
     } else {
         // Volumetric smoke scatters nearby point/fire lights warmly while attenuating nocturnal
         // directional moonlight so crash smoke stays sooty charcoal above the flames;

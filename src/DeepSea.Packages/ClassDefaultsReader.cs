@@ -54,7 +54,10 @@ public sealed class ClassDefaultsReader
         "StartValue", "DurationValue", "EndValue", "ParameterName", "IntroDuration", "OutroDuration",
         "Duration", "FadeInTime", "FadeOutTime", "MaxBlurNearDepth", "FocalDepth", "MaxBlurFarDepth", "BlurMultiplier",
         "Settings", "AnimationName", "AnimationBehavior", "CategoryName", "RotationMotionType",
-        "XAxisMotionType", "YAxisMotionType", "ZAxisMotionType"
+        "XAxisMotionType", "YAxisMotionType", "ZAxisMotionType",
+        "WeatherType", "numParticles", "deviation", "maxPclEyeDist", "numCols", "numRows",
+        "spawnVel", "speed", "Life", "Size", "OnlyPlayInZone", "FadeInDistance",
+        "SpawnDistance", "CollisionFadeDistance", "MinClipDistance", "bUnlit"
     };
 
     private readonly Func<string, UnrealPackage?> _loadPackage;

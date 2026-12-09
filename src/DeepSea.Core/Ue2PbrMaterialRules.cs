@@ -18,6 +18,12 @@ public readonly record struct SpawnedLightScaling(
     public float VolumetricFogEnergy { get; init; } = 1.0f;
 }
 
+public readonly record struct LitParticleSurfaceParams(
+    float Roughness,
+    float Specular,
+    float NormalDepth,
+    float SoftDepthMeters);
+
 public readonly record struct ColorCyclePair(
     UnrealColor ColorA,
     UnrealColor ColorB);
@@ -510,5 +516,30 @@ public static class Ue2PbrMaterialRules
                 return 0f;
         }
         return 0.85f;
+    }
+
+    /// <summary>
+    /// Derives roughness, specular strength, normal-map relief depth, and soft depth fade
+    /// distance for normal-mapped translucent particle sheets (e.g. underwater bubble streams)
+    /// from authored UE2 Glossiness and SpecularBrightness values.
+    /// </summary>
+    public static LitParticleSurfaceParams ComputeLitParticleSurfaceParams(
+        float glossiness,
+        float specularBrightness)
+    {
+        float safeGloss = float.IsFinite(glossiness) && glossiness > 0f ? glossiness : 0f;
+        float safeSpec = float.IsFinite(specularBrightness) && specularBrightness > 0f ? specularBrightness : 0f;
+        if (safeGloss <= 0.01f && safeSpec <= 0.01f)
+            return new LitParticleSurfaceParams(0.48f, 0.24f, 0.45f, 0.55f);
+
+        float glossNorm = Math.Clamp(MathF.Log2(1f + safeGloss) / MathF.Log2(257f), 0f, 1.0f);
+        float specNorm = Math.Clamp(MathF.Log2(1f + safeSpec) / MathF.Log2(17f), 0f, 1.15f);
+        float wetness = Math.Clamp(0.55f * glossNorm + 0.45f * MathF.Min(specNorm, 1.0f), 0f, 1.0f);
+
+        float roughness = Math.Clamp(0.46f - 0.30f * wetness, 0.14f, 0.48f);
+        float specular = Math.Clamp(0.24f + 0.76f * wetness * Math.Clamp(specNorm, 0.50f, 1.15f), 0.24f, 1.10f);
+        float normalDepth = Math.Clamp(0.48f + 0.62f * wetness, 0.45f, 1.15f);
+        float softDepth = Math.Clamp(0.60f - 0.24f * wetness, 0.34f, 0.65f);
+        return new LitParticleSurfaceParams(roughness, specular, normalDepth, softDepth);
     }
 }
