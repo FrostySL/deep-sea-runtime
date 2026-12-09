@@ -756,6 +756,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 SpotAngle = GodotLevelBuilder.SpotAngle(spec.ConeDegrees),
                 SpotAttenuation = scaling.AttenuationOverride ?? GodotLevelBuilder.SpotAttenuation(range),
                 SpotAngleAttenuation = scaling.SpotAngleAttenuationOverride ?? 1.0f,
+                LightVolumetricFogEnergy = scaling.VolumetricFogEnergy,
+                ShadowEnabled = scaling.EnableShadows,
+                ShadowBias = 0.05f,
+                ShadowNormalBias = 1.25f,
+                ShadowBlur = 1.6f,
                 Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
                 Visible = enabled
             }
@@ -808,7 +813,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var levelLight = new LevelLight(
             lightRef, label, isSpot ? LevelLightKind.Spot : LevelLightKind.Omni,
             System.Numerics.Vector3.Zero, System.Numerics.Vector3.UnitZ,
-            spec.Color, brightness, range, spec.ConeDegrees, CastShadows: false)
+            spec.Color, brightness, range, spec.ConeDegrees, CastShadows: scaling.EnableShadows)
         {
             LightType = spec.LightType,
             LightPeriod = spec.LightPeriod,

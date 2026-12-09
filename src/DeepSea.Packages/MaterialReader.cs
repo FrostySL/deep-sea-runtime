@@ -49,6 +49,9 @@ public sealed record ResolvedMaterial(
     public bool HasWindowColorEmission { get; init; }
     public int RimTextureRef { get; init; }
     public float RimBrightness { get; init; }
+    public int DustTextureRef { get; init; }
+    public float BackFadeDistance { get; init; }
+    public float NearClipFadeDistance { get; init; }
     public float DistortionStrength { get; init; }
     public string? SurfaceType { get; init; }
     public IReadOnlyList<MaterialSequenceFrame>? SequenceFrames { get; init; }
@@ -393,13 +396,21 @@ public static class MaterialReader
                 diffuseColor = props.GetColor("BaseColor") ?? new UnrealColor(22, 68, 72, 255);
                 twoSided = true;
             }
-            else if (shaderKind == MaterialShaderKind.LightBeam)
+            int dustTex = 0;
+            float backFadeDistance = 0f;
+            float nearClipFadeDistance = 0f;
+            if (shaderKind == MaterialShaderKind.LightBeam)
             {
                 blendMode = MaterialBlendMode.Additive;
                 diffuseColor = props.GetColor("BeamColor") ?? new UnrealColor(110, 210, 200, 255);
                 emissiveColor = diffuseColor;
                 emissiveBrightness = props.GetFloat("BeamBrightness", 0.8f);
                 emTex = albedoTex;
+                dustTex = ResolveTex(props.GetObjectRef("DustMap", 0));
+                float rawBack = props.GetFloat("BackFadeDistance", 0f);
+                float rawNear = props.GetFloat("NearClipFadeDistance", 0f);
+                backFadeDistance = float.IsFinite(rawBack) && rawBack > 0f ? rawBack : 0f;
+                nearClipFadeDistance = float.IsFinite(rawNear) && rawNear > 0f ? rawNear : 0f;
                 twoSided = true;
             }
 
@@ -434,6 +445,9 @@ public static class MaterialReader
                 HasWindowColorEmission = windowColorEmission,
                 RimTextureRef = rimTex,
                 RimBrightness = rimBrightness,
+                DustTextureRef = dustTex,
+                BackFadeDistance = backFadeDistance,
+                NearClipFadeDistance = nearClipFadeDistance,
                 DistortionStrength = distortionStrength,
                 SurfaceType = surfaceType,
                 DiffuseUvAnimator = diffuseUvAnim,

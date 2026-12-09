@@ -370,14 +370,34 @@ public sealed class GodotMaterialFactory
         var tex = GetTexture(m.AlbedoTextureRef, level);
         mat.SetShaderParameter("has_beam_tex", tex is not null);
         if (tex is not null) mat.SetShaderParameter("beam_tex", tex);
+
+        var dustTex = GetTexture(m.DustTextureRef, level);
+        mat.SetShaderParameter("has_dust_tex", dustTex is not null);
+        if (dustTex is not null) mat.SetShaderParameter("dust_tex", dustTex);
+
+        bool isConeBeam = m.DustTextureRef == 0 && m.NearClipFadeDistance > 0f &&
+                          m.BackFadeDistance > 0f && m.BackFadeDistance <= 500f;
+        bool hasAnimator = m.EmissiveUvAnimator is not null || m.DiffuseUvAnimator is not null;
+        bool isStaticCard = !isConeBeam && m.DustTextureRef == 0 && !hasAnimator &&
+                            (m.BackFadeDistance <= 0f || m.BackFadeDistance > 500f);
+
+        mat.SetShaderParameter("is_cone_beam", isConeBeam);
+        mat.SetShaderParameter("is_static_card", isStaticCard);
+        if (m.BackFadeDistance > 0f)
+            mat.SetShaderParameter("soft_depth", Math.Clamp(m.BackFadeDistance * 0.01f, 0.35f, 4.0f));
+        if (m.NearClipFadeDistance > 0f)
+            mat.SetShaderParameter("near_clip_fade", Math.Clamp(m.NearClipFadeDistance * 0.01f, 0f, 16.0f));
+
         mat.SetShaderParameter("beam_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
-        float beamEnergy = m.EmissiveBrightness <= 0.85f
-            ? Math.Clamp(m.EmissiveBrightness * 0.48f, 0.14f, 0.58f)
-            : (m.EmissiveBrightness <= 1.5f
-                ? Math.Clamp(0.68f + (m.EmissiveBrightness - 0.85f) * 0.40f, 0.68f, 0.80f)
-                : (m.EmissiveBrightness >= 2.5f
-                    ? Math.Clamp(0.28f + MathF.Log2(m.EmissiveBrightness) * 0.040f, 0.28f, 0.39f)
-                    : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.66f)));
+        float beamEnergy = isConeBeam
+            ? Math.Clamp(m.EmissiveBrightness * 0.55f, 0.28f, 0.65f)
+            : (m.EmissiveBrightness <= 0.85f
+                ? Math.Clamp(m.EmissiveBrightness * 0.48f, 0.14f, 0.58f)
+                : (m.EmissiveBrightness <= 1.5f
+                    ? Math.Clamp(0.68f + (m.EmissiveBrightness - 0.85f) * 0.40f, 0.68f, 0.80f)
+                    : (m.EmissiveBrightness >= 2.5f
+                        ? Math.Clamp(0.28f + MathF.Log2(m.EmissiveBrightness) * 0.040f, 0.28f, 0.39f)
+                        : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.66f))));
         mat.SetShaderParameter("beam_energy", beamEnergy);
         ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true);
         return mat;

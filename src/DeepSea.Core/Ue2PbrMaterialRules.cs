@@ -13,7 +13,10 @@ public readonly record struct SpawnedLightScaling(
     float EnergyScale,
     float? AttenuationOverride,
     float? SpotAngleAttenuationOverride,
-    bool EnableShadows);
+    bool EnableShadows)
+{
+    public float VolumetricFogEnergy { get; init; } = 1.0f;
+}
 
 public readonly record struct ColorCyclePair(
     UnrealColor ColorA,
@@ -261,15 +264,18 @@ public static class Ue2PbrMaterialRules
             0.5f, 52f);
 
         float? spotAngleAtten = isSpot
-            ? (longRangeSpot ? 0.56f : (radiusMeters >= 15f ? 0.72f : 1.0f))
+            ? (longRangeSpot ? 0.62f : (radiusMeters >= 15f ? 0.72f : 1.0f))
             : null;
 
         return new SpawnedLightScaling(
             RangeMeters: range,
-            EnergyScale: longRangeSpot ? 1.15f : 1.0f,
-            AttenuationOverride: longRangeSpot ? 0.26f : null,
+            EnergyScale: longRangeSpot ? 1.08f : 1.0f,
+            AttenuationOverride: longRangeSpot ? 0.95f : null,
             SpotAngleAttenuationOverride: spotAngleAtten,
-            EnableShadows: false);
+            EnableShadows: longRangeSpot)
+        {
+            VolumetricFogEnergy = longRangeSpot ? 2.4f : 1.0f
+        };
     }
 
     /// <summary>
