@@ -1000,9 +1000,14 @@ public sealed class PackageEmitterPlayer
             return _materialCache[key] = opaqueMat;
         }
 
+        // Dynamic normal-mapped non-emissive translucent effects (e.g. Int_YBubbles using
+        // HeavyBubbles_Shader) must route through ParticleAlphaLit so they shade with ambient/direct
+        // light and normal detail instead of glowing as unshaded white blobs.
+        bool isDynamicNormalMappedTranslucent = isDynamicEffect &&
+                                                resolvedMat is { NormalTextureRef: > 0, EmissionTextureRef: 0 };
         bool useLitAlpha = effectiveBlend != EmitterBlendMode.Additive &&
-                           wantsLit &&
-                           !isDynamicEffect &&
+                           (wantsLit || isDynamicNormalMappedTranslucent) &&
+                           (!isDynamicEffect || isDynamicNormalMappedTranslucent) &&
                            resolvedMat is { EmissionTextureRef: 0 } &&
                            _alphaLitShader is not null;
         bool useLitAdd = effectiveBlend == EmitterBlendMode.Additive &&

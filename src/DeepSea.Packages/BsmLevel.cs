@@ -734,6 +734,9 @@ public static class BsmLevelLoader
         var defaults = CreateClassDefaultsReader(GetOriginalRoot(pkg.FilePath));
         var externalRefs = new Dictionary<PackageObjectReference, int>();
         var textureOwners = new Dictionary<int, PackageObjectReference>();
+        const int ImportedTextureAliasBase = 1 << 29;
+        var importedTextureAliases = new Dictionary<int, int>();
+        var importedTextureAliasByLevelId = new Dictionary<int, int>();
         var externalMaterials = new Dictionary<UnrealPackage,
             (Dictionary<int, ResolvedMaterial> Materials, Dictionary<int, (int W, int H)> TextureSizes)>();
 
@@ -1294,7 +1297,7 @@ public static class BsmLevelLoader
         // 3) Resolve all BSP materials and build BSP render + collision geometry
         foreach (var surf in bspModel.Surfaces)
             if (surf.MaterialRef > 0)
-                MaterialReader.Resolve(pkg, surf.MaterialRef, materials, textureSizes);
+                MaterialReader.Resolve(pkg, surf.MaterialRef, materials, textureSizes, resolveExternalTexture: ResolveImportTexture);
 
         var (bspSurfaces, bspCollision) = BspModelReader.BuildGeometry(bspModel, matRef =>
         {
@@ -1911,14 +1914,15 @@ public static class BsmLevelLoader
             if (materials.ContainsKey(id)) return id;
             if (source.Package == pkg)
             {
-                MaterialReader.Resolve(pkg, source.Index, materials, textureSizes);
+                MaterialReader.Resolve(pkg, source.Index, materials, textureSizes, resolveExternalTexture: ResolveImportTexture);
                 return id;
             }
 
             // Keep the material reader's caches in their native package index space.
             if (!externalMaterials.TryGetValue(source.Package, out var cache))
                 externalMaterials[source.Package] = cache = (new(), new());
-            var material = MaterialReader.Resolve(source.Package, source.Index, cache.Materials, cache.TextureSizes);
+            var material = MaterialReader.Resolve(source.Package, source.Index, cache.Materials, cache.TextureSizes,
+                resolveExternalTexture: ResolveExternalPackageImportTexture);
             materials[id] = material with
             {
                 ExportRef = id,
@@ -1938,11 +1942,48 @@ public static class BsmLevelLoader
             int MapTexture(int textureRef)
             {
                 if (textureRef <= 0) return 0;
+                if (importedTextureAliases.TryGetValue(textureRef, out int importedId)) return importedId;
                 var texture = new PackageObjectReference(source.Package, textureRef);
                 int textureId = LevelRef(texture);
                 textureOwners.TryAdd(textureId, texture);
                 return textureId;
             }
+        }
+
+        int ResolveExternalPackageImportTexture(UnrealPackage owner, int importRef)
+        {
+            int levelTextureId = ResolveImportTexture(owner, importRef);
+            if (levelTextureId <= 0) return 0;
+            if (!importedTextureAliasByLevelId.TryGetValue(levelTextureId, out int alias))
+            {
+                alias = ImportedTextureAliasBase + importedTextureAliases.Count;
+                importedTextureAliases[alias] = levelTextureId;
+                importedTextureAliasByLevelId[levelTextureId] = alias;
+            }
+            return alias;
+        }
+
+        int ResolveImportTexture(UnrealPackage owner, int importRef)
+        {
+            if (importRef >= 0) return importRef;
+            var resolved = defaults.ResolveExportWithFallbackPackages(new(owner, importRef), pkg, "ShockGame", "ShockAI", "Engine");
+            if (resolved is not { Index: > 0 } ext) return 0;
+            var extExp = ext.Package.GetExport(ext.Index);
+            if (extExp is null) return 0;
+            string extCls = ext.Package.GetClassName(extExp);
+            if (extCls.Equals("Texture", StringComparison.OrdinalIgnoreCase))
+            {
+                int textureId = LevelRef(ext);
+                textureOwners.TryAdd(textureId, ext);
+                return textureId;
+            }
+            if (MaterialReader.IsMaterialClass(extCls))
+            {
+                int matId = LoadMeshMaterial(ext.Package, ext.Index);
+                if (matId > 0 && materials.TryGetValue(matId, out var resolvedMat))
+                    return resolvedMat.AlbedoTextureRef > 0 ? resolvedMat.AlbedoTextureRef : resolvedMat.EmissionTextureRef;
+            }
+            return 0;
         }
 
         // Additional package exports get level-only keys beyond the map's own export range.

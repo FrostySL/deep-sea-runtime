@@ -79,7 +79,8 @@ public static class MaterialReader
         int materialRef,
         Dictionary<int, ResolvedMaterial> cache,
         Dictionary<int, (int W, int H)> textureSizes,
-        HashSet<int>? visiting = null)
+        HashSet<int>? visiting = null,
+        Func<UnrealPackage, int, int>? resolveExternalTexture = null)
     {
         if (cache.TryGetValue(materialRef, out var cached))
             return cached;
@@ -108,7 +109,7 @@ public static class MaterialReader
                         int innerMat = modProps.GetObjectRef("Material", 0);
                         if (innerMat > 0 && !visiting.Contains(innerMat))
                         {
-                            var inner = Resolve(pkg, innerMat, cache, textureSizes, visiting);
+                            var inner = Resolve(pkg, innerMat, cache, textureSizes, visiting, resolveExternalTexture);
                             var anim = ParseUvAnimator(cls, modProps);
                             return cache[materialRef] = inner with
                             {
@@ -164,13 +165,13 @@ public static class MaterialReader
                         int mRef = matArray[i];
                         switchRefs[i] = mRef > 0 ? mRef : 0;
                         if (mRef > 0 && !visiting.Contains(mRef))
-                            Resolve(pkg, mRef, cache, textureSizes, visiting);
+                            Resolve(pkg, mRef, cache, textureSizes, visiting, resolveExternalTexture);
                     }
                 }
 
                 if (target > 0)
                 {
-                    var inner = Resolve(pkg, target, cache, textureSizes, visiting);
+                    var inner = Resolve(pkg, target, cache, textureSizes, visiting, resolveExternalTexture);
                     return cache[materialRef] = inner with
                     {
                         ExportRef = materialRef,
@@ -200,7 +201,7 @@ public static class MaterialReader
                         byte action = (byte)Math.Clamp(item.GetInt("Action", 0), 0, 255);
                         int validRef = frameMatRef > 0 ? frameMatRef : 0;
                         if (validRef > 0 && !visiting.Contains(validRef))
-                            Resolve(pkg, validRef, cache, textureSizes, visiting);
+                            Resolve(pkg, validRef, cache, textureSizes, visiting, resolveExternalTexture);
                         frameList.Add(new MaterialSequenceFrame(validRef, duration, action));
                     }
                     frames = frameList.ToArray();
@@ -209,7 +210,7 @@ public static class MaterialReader
                 bool loopSequence = props.GetBool("Loop", true) && props.GetBool("bLoop", true);
                 if (target > 0)
                 {
-                    var inner = Resolve(pkg, target, cache, textureSizes, visiting);
+                    var inner = Resolve(pkg, target, cache, textureSizes, visiting, resolveExternalTexture);
                     return cache[materialRef] = inner with
                     {
                         ExportRef = materialRef,
@@ -221,11 +222,13 @@ public static class MaterialReader
                 }
             }
 
-            int ResolveTex(int mref)
+            int ResolveTex(int mref, bool allowImport = true)
             {
-                if (mref <= 0) return 0;
+                if (mref < 0)
+                    return allowImport && resolveExternalTexture is not null ? resolveExternalTexture(pkg, mref) : 0;
+                if (mref == 0) return 0;
                 if (visiting.Contains(mref)) return 0;
-                var m = Resolve(pkg, mref, cache, textureSizes, visiting);
+                var m = Resolve(pkg, mref, cache, textureSizes, visiting, resolveExternalTexture);
                 return m.AlbedoTextureRef;
             }
 
@@ -249,8 +252,14 @@ public static class MaterialReader
                 _ when isFacing => "FacingDiffuse",
                 _ => "Diffuse"
             };
-            int albedoTex = ResolveTex(props.GetObjectRef(albedoField, 0));
-            if (albedoTex == 0) albedoTex = ResolveTex(props.GetObjectRef("Diffuse", 0));
+            int primaryAlbedoRef = props.GetObjectRef(albedoField, 0);
+            int diffuseAlbedoRef = albedoField == "Diffuse" ? 0 : props.GetObjectRef("Diffuse", 0);
+            int albedoTex = primaryAlbedoRef > 0 ? ResolveTex(primaryAlbedoRef) : 0;
+            if (albedoTex == 0 && diffuseAlbedoRef > 0)
+                albedoTex = ResolveTex(diffuseAlbedoRef);
+            int rawNegativeAlbedoRef = primaryAlbedoRef < 0
+                ? primaryAlbedoRef
+                : (diffuseAlbedoRef < 0 ? diffuseAlbedoRef : 0);
 
             int normalTex = isFacing ? ResolveTex(props.GetObjectRef("FacingNormalMap")) : 0;
             if (normalTex == 0) normalTex = ResolveTex(props.GetObjectRef("NormalMap", 0));
@@ -266,7 +275,7 @@ public static class MaterialReader
             if (isFacing && specMaskRef == 0)
                 (specMaskRef, specMaskCh) = ResolveMask("SpecularMask");
             if (specMaskRef == 0 &&
-                (props.GetMaskMaterial("SpecularMask") ?? props.GetMaskMaterial("SpecularityMask")) is { MaterialRef: > 0 } sm)
+                (props.GetMaskMaterial("SpecularMask") ?? props.GetMaskMaterial("SpecularityMask")) is { MaterialRef: not 0 } sm)
             {
                 specMaskRef = ResolveTex(sm.MaterialRef);
                 specMaskCh = sm.Channel;
@@ -275,7 +284,7 @@ public static class MaterialReader
             var (glossMaskRef, glossMaskCh) = isFacing ? ResolveMask("FacingGlossinessMask") : (0, 0);
             if (isFacing && glossMaskRef == 0)
                 (glossMaskRef, glossMaskCh) = ResolveMask("GlossinessMask");
-            else if (!isFacing && props.GetMaskMaterial("GlossinessMask") is { MaterialRef: > 0 } gm)
+            else if (!isFacing && props.GetMaskMaterial("GlossinessMask") is { MaterialRef: not 0 } gm)
             {
                 glossMaskRef = ResolveTex(gm.MaterialRef);
                 glossMaskCh = gm.Channel;
@@ -305,7 +314,7 @@ public static class MaterialReader
 
             var (emMaskRef, emMaskCh) = isFacing ? ResolveMask("FacingEmissiveMask") : (0, 0);
             if (emMaskRef == 0 &&
-                (props.GetMaskMaterial("EmissiveMask") ?? props.GetMaskMaterial("SelfIlluminationMask")) is { MaterialRef: > 0 } emm)
+                (props.GetMaskMaterial("EmissiveMask") ?? props.GetMaskMaterial("SelfIlluminationMask")) is { MaterialRef: not 0 } emm)
             {
                 emMaskRef = ResolveTex(emm.MaterialRef);
                 emMaskCh = emm.Channel;
@@ -332,6 +341,16 @@ public static class MaterialReader
             var (opTex, opCh) = ResolveMask(opField);
             if (opTex == 0 && blendMode == MaterialBlendMode.Cutout)
                 (opTex, opCh) = ResolveMask("ClipMask");
+
+            // Resolve negative imported diffuse textures only when the shader does not already have
+            // a local positive opacity texture (opacity-masked particle shaders like LowMist_Shader
+            // and HeavyBubbles_Shader borrow flat white filler imports for Diffuse while driving
+            // sprite shape solely from their local Opacity map).
+            bool hasLocalPositiveOpacity = (props.GetMaskMaterial(opField) is { MaterialRef: > 0 }) ||
+                                           (props.TryGet(opField, out var opRawProp) && opRawProp is { Kind: PropertyKind.Object, Value: int opRawRef } && opRawRef > 0);
+            if (albedoTex == 0 && rawNegativeAlbedoRef < 0 && !hasLocalPositiveOpacity)
+                albedoTex = ResolveTex(rawNegativeAlbedoRef);
+
             if (blendMode == MaterialBlendMode.Cutout && opTex == 0)
             {
                 // A wrapper can inherit a diffuse texture's explicit alpha declaration.
@@ -355,9 +374,9 @@ public static class MaterialReader
 
             (int Texture, int Channel) ResolveMask(string field)
             {
-                if (props.GetMaskMaterial(field) is { MaterialRef: > 0 } mask)
+                if (props.GetMaskMaterial(field) is { MaterialRef: not 0 } mask)
                     return (ResolveTex(mask.MaterialRef), mask.Channel);
-                return props.TryGet(field, out var property) && property is { Kind: PropertyKind.Object, Value: int textureRef }
+                return props.TryGet(field, out var property) && property is { Kind: PropertyKind.Object, Value: int textureRef } && textureRef != 0
                     ? (ResolveTex(textureRef), 0)
                     : (0, 0);
             }

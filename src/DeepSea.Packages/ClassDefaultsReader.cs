@@ -128,6 +128,27 @@ public sealed class ClassDefaultsReader
     public PackageObjectReference? ResolveExport(PackageObjectReference reference) =>
         ResolveExport(reference, preferredPackage: null);
 
+    /// <summary>
+    /// Resolves an export or import reference, lazily loading well-known embedded asset packages
+    /// (such as ShockGame.u) if the import's outer package has no standalone file on disk.
+    /// </summary>
+    public PackageObjectReference? ResolveExportWithFallbackPackages(
+        PackageObjectReference reference,
+        UnrealPackage? preferredPackage,
+        params string[] fallbackPackages)
+    {
+        if (ResolveExport(reference, preferredPackage) is { } direct)
+            return direct;
+
+        bool loadedNew = false;
+        foreach (string packageName in fallbackPackages)
+        {
+            if (_loadPackage(packageName) is { } external && _dependencies.Add(external))
+                loadedNew = true;
+        }
+        return loadedNew ? ResolveExport(reference, preferredPackage) : null;
+    }
+
     public PackageObjectReference? ResolveExport(PackageObjectReference reference, UnrealPackage? preferredPackage)
     {
         var (package, index) = reference;
