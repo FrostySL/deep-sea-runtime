@@ -79,7 +79,7 @@ def check_pck(data, game, version):
 
 def private_markers():
     paths = [str(ROOT), str(Path.home())]
-    for key in ("DEEPSEA_CACHE_ROOT", "DEEPSEA_ORIGINAL_ROOT", "DEEPSEA_REMASTERED_ROOT",
+    for key in ("DEEPSEA_ORIGINAL_ROOT", "DEEPSEA_REMASTERED_ROOT",
                 "APPDATA", "LOCALAPPDATA", "GITHUB_WORKSPACE", "NUGET_PACKAGES"):
         if os.environ.get(key):
             paths.append(os.path.abspath(os.environ[key]))

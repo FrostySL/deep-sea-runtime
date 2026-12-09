@@ -80,7 +80,6 @@ jobs:
         run: |
           foreach ($project in @(
             'tools/DeepSea.Inspector/DeepSea.Inspector.csproj',
-            'tools/DeepSea.AssetCooker/DeepSea.AssetCooker.csproj',
             'tests/DeepSea.Tests/DeepSea.Tests.csproj'
           )) {
             dotnet restore $project --source https://api.nuget.org/v3/index.json -p:Configuration=Release -warnaserror

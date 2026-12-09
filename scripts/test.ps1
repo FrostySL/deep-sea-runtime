@@ -6,7 +6,7 @@ UnitOnly (default) uses synthetic fixtures. WithGameData also reads a complete
 Original installation from DEEPSEA_ORIGINAL_ROOT. Set DEEPSEA_REMASTERED_ROOT
 to include the Remastered texture overlay.
 .PARAMETER Configuration
-Build configuration for both the runner and its AssetCooker dependency.
+Build configuration for the test runner and its dependencies.
 .PARAMETER SkipBuild
 Run previously built binaries for the selected configuration.
 #>
@@ -22,7 +22,6 @@ try {
     Assert-DotnetSdk
     $project = 'tests/DeepSea.Tests/DeepSea.Tests.csproj'
     if (-not $SkipBuild) {
-        # The test project builds the matching AssetCooker used by the CLI fixtures.
         Invoke-Checked dotnet @('build', $project, '--configuration', $Configuration)
     }
     $option = if ($Mode -eq 'WithGameData') { '--with-game-data' } else { '--unit-only' }

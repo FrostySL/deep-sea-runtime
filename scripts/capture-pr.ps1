@@ -161,7 +161,7 @@ try {
         }
         foreach ($key in 'APPDATA','LOCALAPPDATA','XDG_DATA_HOME','XDG_CONFIG_HOME','XDG_CACHE_HOME',
                 'DOTNET_CLI_HOME','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','MSBuildUserExtensionsPath',
-                'DEEPSEA_CACHE_ROOT','TEMP') {
+                'TEMP') {
             $vars[$key] = [IO.Directory]::CreateDirectory((Join-Path $private $key)).FullName
         }
         $vars.TMP = $vars.TMPDIR = $vars.TEMP
