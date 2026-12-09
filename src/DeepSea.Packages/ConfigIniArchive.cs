@@ -22,6 +22,13 @@ public sealed record PlasmidIniConfig(
     float StunSeconds,
     float Damage);
 
+public sealed record GuiMovieConfig(
+    string SectionName,
+    string BackgroundMovie,
+    bool PauseRendering,
+    bool CloseWhenFinished,
+    bool LocalizedAudio);
+
 /// <summary>
 /// Reads BioShock's ConfigINI.IBF and Localizedint.lbf flat INI archives directly from disk.
 /// </summary>
@@ -103,6 +110,58 @@ public sealed class ConfigIniArchive
 
     public int GetInt(string fileName, string sectionName, string key, int fallback) =>
         (int)MathF.Round(GetFloat(fileName, sectionName, key, fallback));
+
+    public GuiMovieConfig? TryGetGuiMovieConfig(string sectionName)
+    {
+        if (string.IsNullOrWhiteSpace(sectionName))
+            return null;
+
+        if (GetSection("Gui.ini", sectionName) is null)
+            return null;
+
+        string? movieRaw = GetString("Gui.ini", sectionName, "BackgroundMovie");
+        if (string.IsNullOrWhiteSpace(movieRaw))
+            return null;
+
+        string backgroundMovie = StripIniComment(movieRaw).Trim().Trim('"').Trim();
+        if (backgroundMovie.Length == 0)
+            return null;
+
+        bool pauseRendering = ParseIniBool(
+            GetString("Gui.ini", sectionName, "ShouldPauseGameRenderingWhileActive"), false);
+        bool closeWhenFinished = ParseIniBool(
+            GetString("Gui.ini", sectionName, "BackgroundMovieCloseWhenFinished"), false);
+        bool localizedAudio = ParseIniBool(
+            GetString("Gui.ini", sectionName, "LocalizedAudio"), false);
+
+        return new GuiMovieConfig(sectionName, backgroundMovie, pauseRendering, closeWhenFinished, localizedAudio);
+    }
+
+    private static string StripIniComment(string value)
+    {
+        bool inQuotes = false;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '"')
+                inQuotes = !inQuotes;
+            else if (c == ';' && !inQuotes)
+                return value[..i];
+        }
+        return value;
+    }
+
+    private static bool ParseIniBool(string? raw, bool fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return fallback;
+        string cleaned = StripIniComment(raw).Trim().Trim('"').Trim();
+        if (cleaned.Equals("true", StringComparison.OrdinalIgnoreCase) || cleaned == "1")
+            return true;
+        if (cleaned.Equals("false", StringComparison.OrdinalIgnoreCase) || cleaned == "0")
+            return false;
+        return fallback;
+    }
 
     /// <summary>Extracts authentic Wrench, Pistol, Shotgun, and Electro Bolt tuning from Weapons.ini &amp; Plasmids.ini.</summary>
     public (WeaponIniConfig Wrench, WeaponIniConfig Pistol, PlasmidIniConfig ElectroBolt) ReadCoreCombatConfigs()

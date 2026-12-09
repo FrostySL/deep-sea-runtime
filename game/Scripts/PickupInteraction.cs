@@ -21,7 +21,9 @@ internal sealed class PickupInteraction(
         PickupState? bestPickup = null;
         foreach (var pickup in pickups)
         {
-            if (pickup.Collected || !pickup.Root.Visible) continue;
+            if (pickup.Collected || !pickup.Root.Visible || !pickup.Root.IsVisibleInTree()) continue;
+            if (pickup.Data.Kind == InteractableKind.Switch &&
+                (pickup.Activated || scripts.IsSenderScriptActive(pickup.Data.Label))) continue;
             if (!PickupAim.TryGetScore(pickup.Aim, pickup.Root.GlobalPosition, camPos, camForward, out float score))
                 continue;
             if (score < bestScore)
@@ -35,6 +37,7 @@ internal sealed class PickupInteraction(
 
     public PickupState? FindNearbySwitch(Vector3 position, float radius) =>
         pickups.FirstOrDefault(pickup => pickup.Data.Kind == InteractableKind.Switch &&
+            !pickup.Activated &&
             pickup.Root.GlobalPosition.DistanceTo(position) < radius);
 
     public string GetPrompt(PickupState pickup)
@@ -48,13 +51,17 @@ internal sealed class PickupInteraction(
         string verb = !string.IsNullOrWhiteSpace(item.UseVerbText) ? item.UseVerbText : "Take";
         return item.Kind switch
         {
-            InteractableKind.AudioDiary => $"[E] Play Audio Diary ({niceName})",
+            InteractableKind.AudioDiary => GameplayHud.FormatTwoLinePrompt(niceName, "Play Audio Diary"),
             InteractableKind.Switch => pickup.IsShockable
-                ? $"[SHOCKABLE] {niceName} — Zap with Electro Bolt (or [E])"
-                : $"[E] Activate {niceName}",
+                ? GameplayHud.FormatTwoLinePrompt(niceName, "Zap with Electro Bolt (or [E])", "SHOCKABLE")
+                : GameplayHud.FormatTwoLinePrompt(niceName, verb == "Take" ? "Activate" : verb),
             InteractableKind.VendingOrStation or InteractableKind.Weapon or InteractableKind.Plasmid
-                or InteractableKind.KeyOrQuestItem => $"[E] {verb} {niceName}",
-            _ => $"[E] Take {localization.ResolveDisplayName(item.ClassName.Replace("Pickup", ""))}"
+                or InteractableKind.KeyOrQuestItem => GameplayHud.FormatTwoLinePrompt(niceName, verb),
+            _ => GameplayHud.FormatTwoLinePrompt(
+                !string.IsNullOrWhiteSpace(item.FriendlyName)
+                    ? niceName
+                    : localization.ResolveDisplayName(item.ClassName.Replace("Pickup", "")),
+                verb)
         };
     }
 
@@ -100,14 +107,21 @@ internal sealed class PickupInteraction(
         scripts.Advance(0);
     }
 
-    public void ActivateSwitch(PickupState pickup, bool viaShock)
+    public bool ActivateSwitch(PickupState pickup, bool viaShock)
     {
-        pickup.Activated = true;
+        if (pickup.Activated ||
+            scripts.IsSenderScriptActive(pickup.Data.Label) ||
+            (scripts.TimeSeconds - pickup.LastActivatedTime < 0.6))
+            return false;
+        pickup.LastActivatedTime = scripts.TimeSeconds;
+        if (pickup.IsOneShotSwitch)
+            pickup.Activated = true;
         audio.PlaySfx(viaShock ? "electro_bolt" : "switch");
         PublishObjectUsed(pickup.Data, viaShock ? "Shocked" : "Used");
         if (viaShock)
             scripts.PublishMessage("MessageReactiveActorAcquiredState", pickup.Data.Label, pickup.Data.ActorExportRef,
                 new Dictionary<string, object?> { ["State"] = "STIMULUS_Shocked" });
+        return true;
     }
 
     private void PublishObjectUsed(LevelInteractable item, string reason)

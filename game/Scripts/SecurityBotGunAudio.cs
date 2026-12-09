@@ -16,6 +16,7 @@ internal sealed class SecurityBotGunAudio
     public SecurityBotGunAudio(Node3D source, AudioManager audio, SecurityBotGun gun, Random random)
     {
         _source = source;
+        float layerHeadroom = gun.Sounds.Count > 1 ? 1f / MathF.Sqrt(gun.Sounds.Count) : 1f;
         foreach (var sound in gun.Sounds)
         {
             var binding = sound.Binding;
@@ -23,7 +24,7 @@ internal sealed class SecurityBotGunAudio
             if (!audio.TryGetEmbeddedOneShot(key, out var stream)) continue;
 
             var request = new SoundEffectRequest(_layers.Count + 1, binding.Tag, binding.SpecName,
-                binding.SoundNames, 0, source.Name, binding.Volume, binding.InnerRadiusMeters,
+                binding.SoundNames, 0, source.Name, binding.Volume * layerHeadroom, binding.InnerRadiusMeters,
                 binding.OuterRadiusMeters, sound.HasRelease, false) { AttachToSource = binding.AttachToSource };
             var channel = new WorldSoundChannel(source, binding.SpecName);
             if (stream is AudioStreamMP3 mp3 && sound.HasRelease && sound.LoopEndSeconds < mp3.GetLength())

@@ -13,6 +13,7 @@ public enum PackagePixelFormat : byte
     Dxt5 = 8,
     L8 = 9,
     G16 = 10,
+    Dxt5n = 12, // Swizzled tangent-space normal map (BC3 blocks: A=X, G=Y, B=Z, R=0)
 }
 
 public enum TextureDataOrigin
@@ -161,7 +162,7 @@ public static class TextureReader
         return format switch
         {
             PackagePixelFormat.Dxt1 => bw * bh * 8,
-            PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 => bw * bh * 16,
+            PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n => bw * bh * 16,
             PackagePixelFormat.Rgba8 => width * height * 4,
             PackagePixelFormat.L8 or PackagePixelFormat.P8 => width * height,
             PackagePixelFormat.G16 => width * height * 2,
@@ -170,7 +171,7 @@ public static class TextureReader
     }
 
     public static bool IsDxt(PackagePixelFormat format) =>
-        format is PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5;
+        format is PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n;
 
     public static int CalculateFullMipChainSize(PackagePixelFormat format, int width, int height)
     {
@@ -191,8 +192,8 @@ public static class TextureReader
 
     /// <summary>
     /// Builds a complete Godot-ready DXT mip chain from WxH down to 1x1 directly from raw .blk / inline mips
-    /// with ZERO CPU DXT decompression! Any tiny missing tail mips (&lt;=64px) are stitched from inline mips or
-    /// filled from the last valid 4x4 DXT block.
+    /// with ZERO CPU decompression for present mips. Any missing tail mips are stitched from inline mips or
+    /// spatially 2x2 box-downsampled from the previous valid mip so distant surfaces keep accurate texel colors.
     /// </summary>
     public static byte[] BuildCompleteDxtMipChain(
         PackagePixelFormat format,
@@ -208,6 +209,7 @@ public static class TextureReader
         int srcPos = 0, dstPos = 0;
         int cw = width, ch = height;
         int lastValidMipStart = 0, lastValidMipLen = 0;
+        int lastValidW = 0, lastValidH = 0;
 
         while (true)
         {
@@ -217,6 +219,8 @@ public static class TextureReader
                 topChain.Slice(srcPos, mipSize).CopyTo(output.AsSpan(dstPos, mipSize));
                 lastValidMipStart = dstPos;
                 lastValidMipLen = mipSize;
+                lastValidW = cw;
+                lastValidH = ch;
                 srcPos += mipSize;
             }
             else if (inlineMips is not null &&
@@ -226,15 +230,19 @@ public static class TextureReader
                 inlineData.CopyTo(output, dstPos);
                 lastValidMipStart = dstPos;
                 lastValidMipLen = mipSize;
+                lastValidW = cw;
+                lastValidH = ch;
             }
-            else if (lastValidMipLen >= blockBytes)
+            else if (lastValidMipLen >= blockBytes && lastValidW > 0 && lastValidH > 0)
             {
-                // Replicate representative 4x4 DXT block from the middle of the smallest valid mip
-                int sampleBlockIdx = (lastValidMipLen / blockBytes) / 2;
-                int sampleOffset = lastValidMipStart + sampleBlockIdx * blockBytes;
-                var block = output.AsSpan(sampleOffset, blockBytes);
-                for (int off = 0; off < mipSize; off += blockBytes)
-                    block.CopyTo(output.AsSpan(dstPos + off, blockBytes));
+                DownsampleDxtMip(
+                    format,
+                    output.AsSpan(lastValidMipStart, lastValidMipLen), lastValidW, lastValidH,
+                    output.AsSpan(dstPos, mipSize), cw, ch);
+                lastValidMipStart = dstPos;
+                lastValidMipLen = mipSize;
+                lastValidW = cw;
+                lastValidH = ch;
             }
 
             dstPos += mipSize;
@@ -246,6 +254,319 @@ public static class TextureReader
         return output;
     }
 
+    private static void DownsampleDxtMip(
+        PackagePixelFormat format,
+        ReadOnlySpan<byte> srcMip, int srcW, int srcH,
+        Span<byte> dstMip, int dstW, int dstH)
+    {
+        var srcRgba = DecodeDxtMipRgba(format, srcMip, srcW, srcH);
+        var dstRgba = new byte[dstW * dstH * 4];
+        for (int y = 0; y < dstH; y++)
+        {
+            int sy0 = Math.Min(srcH - 1, y * 2);
+            int sy1 = Math.Min(srcH - 1, sy0 + (srcH > 1 ? 1 : 0));
+            for (int x = 0; x < dstW; x++)
+            {
+                int sx0 = Math.Min(srcW - 1, x * 2);
+                int sx1 = Math.Min(srcW - 1, sx0 + (srcW > 1 ? 1 : 0));
+                int o00 = (sy0 * srcW + sx0) * 4;
+                int o10 = (sy0 * srcW + sx1) * 4;
+                int o01 = (sy1 * srcW + sx0) * 4;
+                int o11 = (sy1 * srcW + sx1) * 4;
+                int d = (y * dstW + x) * 4;
+                dstRgba[d + 0] = (byte)((srcRgba[o00 + 0] + srcRgba[o10 + 0] + srcRgba[o01 + 0] + srcRgba[o11 + 0] + 2) >> 2);
+                dstRgba[d + 1] = (byte)((srcRgba[o00 + 1] + srcRgba[o10 + 1] + srcRgba[o01 + 1] + srcRgba[o11 + 1] + 2) >> 2);
+                dstRgba[d + 2] = (byte)((srcRgba[o00 + 2] + srcRgba[o10 + 2] + srcRgba[o01 + 2] + srcRgba[o11 + 2] + 2) >> 2);
+                dstRgba[d + 3] = (byte)((srcRgba[o00 + 3] + srcRgba[o10 + 3] + srcRgba[o01 + 3] + srcRgba[o11 + 3] + 2) >> 2);
+            }
+        }
+        EncodeDxtMipRgba(format, dstRgba, dstW, dstH, dstMip);
+    }
+
+    private static byte[] DecodeDxtMipRgba(PackagePixelFormat format, ReadOnlySpan<byte> mip, int width, int height)
+    {
+        var rgba = new byte[width * height * 4];
+        int bw = Math.Max(1, (width + 3) / 4);
+        int bh = Math.Max(1, (height + 3) / 4);
+        int blockBytes = format == PackagePixelFormat.Dxt1 ? 8 : 16;
+        Span<byte> paletteR = stackalloc byte[4];
+        Span<byte> paletteG = stackalloc byte[4];
+        Span<byte> paletteB = stackalloc byte[4];
+        Span<byte> paletteA = stackalloc byte[4];
+        Span<byte> dxt5Alpha = stackalloc byte[8];
+
+        for (int by = 0; by < bh; by++)
+        {
+            for (int bx = 0; bx < bw; bx++)
+            {
+                int off = (by * bw + bx) * blockBytes;
+                if (off + blockBytes > mip.Length) continue;
+
+                int colorOff = format == PackagePixelFormat.Dxt1 ? off : off + 8;
+                ushort c0 = BitConverter.ToUInt16(mip.Slice(colorOff, 2));
+                ushort c1 = BitConverter.ToUInt16(mip.Slice(colorOff + 2, 2));
+                uint bits = BitConverter.ToUInt32(mip.Slice(colorOff + 4, 4));
+
+                UnpackRgb565(c0, out paletteR[0], out paletteG[0], out paletteB[0]);
+                UnpackRgb565(c1, out paletteR[1], out paletteG[1], out paletteB[1]);
+                paletteA[0] = 255;
+                paletteA[1] = 255;
+                paletteA[2] = 255;
+
+                if (format != PackagePixelFormat.Dxt1 || c0 > c1)
+                {
+                    paletteR[2] = (byte)((2 * paletteR[0] + paletteR[1] + 1) / 3);
+                    paletteG[2] = (byte)((2 * paletteG[0] + paletteG[1] + 1) / 3);
+                    paletteB[2] = (byte)((2 * paletteB[0] + paletteB[1] + 1) / 3);
+                    paletteR[3] = (byte)((paletteR[0] + 2 * paletteR[1] + 1) / 3);
+                    paletteG[3] = (byte)((paletteG[0] + 2 * paletteG[1] + 1) / 3);
+                    paletteB[3] = (byte)((paletteB[0] + 2 * paletteB[1] + 1) / 3);
+                    paletteA[3] = 255;
+                }
+                else
+                {
+                    paletteR[2] = (byte)((paletteR[0] + paletteR[1]) >> 1);
+                    paletteG[2] = (byte)((paletteG[0] + paletteG[1]) >> 1);
+                    paletteB[2] = (byte)((paletteB[0] + paletteB[1]) >> 1);
+                    paletteR[3] = 0;
+                    paletteG[3] = 0;
+                    paletteB[3] = 0;
+                    paletteA[3] = 0;
+                }
+
+                ulong alphaBits = 0;
+                if (format is PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n)
+                {
+                    byte a0 = mip[off];
+                    byte a1 = mip[off + 1];
+                    dxt5Alpha[0] = a0;
+                    dxt5Alpha[1] = a1;
+                    if (a0 > a1)
+                    {
+                        for (int i = 1; i <= 6; i++)
+                            dxt5Alpha[i + 1] = (byte)(((7 - i) * a0 + i * a1 + 3) / 7);
+                    }
+                    else
+                    {
+                        for (int i = 1; i <= 4; i++)
+                            dxt5Alpha[i + 1] = (byte)(((5 - i) * a0 + i * a1 + 2) / 5);
+                        dxt5Alpha[6] = 0;
+                        dxt5Alpha[7] = 255;
+                    }
+                    for (int i = 0; i < 6; i++)
+                        alphaBits |= (ulong)mip[off + 2 + i] << (8 * i);
+                }
+
+                for (int py = 0; py < 4; py++)
+                {
+                    int y = by * 4 + py;
+                    if (y >= height) break;
+                    for (int px = 0; px < 4; px++)
+                    {
+                        int x = bx * 4 + px;
+                        if (x >= width) continue;
+                        int pIdx = py * 4 + px;
+                        int ci = (int)((bits >> (2 * pIdx)) & 3u);
+                        byte alpha = format switch
+                        {
+                            PackagePixelFormat.Dxt3 => (byte)(((mip[off + (pIdx >> 1)] >> ((pIdx & 1) * 4)) & 0xF) * 17),
+                            PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n => dxt5Alpha[(int)((alphaBits >> (3 * pIdx)) & 7ul)],
+                            _ => paletteA[ci]
+                        };
+                        int dst = (y * width + x) * 4;
+                        rgba[dst + 0] = paletteR[ci];
+                        rgba[dst + 1] = paletteG[ci];
+                        rgba[dst + 2] = paletteB[ci];
+                        rgba[dst + 3] = alpha;
+                    }
+                }
+            }
+        }
+        return rgba;
+    }
+
+    private static void EncodeDxtMipRgba(PackagePixelFormat format, ReadOnlySpan<byte> rgba, int width, int height, Span<byte> dstMip)
+    {
+        int bw = Math.Max(1, (width + 3) / 4);
+        int bh = Math.Max(1, (height + 3) / 4);
+        int blockBytes = format == PackagePixelFormat.Dxt1 ? 8 : 16;
+        Span<byte> br = stackalloc byte[16];
+        Span<byte> bg = stackalloc byte[16];
+        Span<byte> bb = stackalloc byte[16];
+        Span<byte> ba = stackalloc byte[16];
+        Span<int> pr = stackalloc int[4];
+        Span<int> pg = stackalloc int[4];
+        Span<int> pb = stackalloc int[4];
+        Span<int> ap = stackalloc int[8];
+
+        for (int by = 0; by < bh; by++)
+        {
+            for (int bx = 0; bx < bw; bx++)
+            {
+                int off = (by * bw + bx) * blockBytes;
+                if (off + blockBytes > dstMip.Length) continue;
+
+                bool hasPunchThroughAlpha = false;
+                byte minR = 255, minG = 255, minB = 255, minA = 255;
+                byte maxR = 0, maxG = 0, maxB = 0, maxA = 0;
+
+                for (int py = 0; py < 4; py++)
+                {
+                    int sy = Math.Min(height - 1, by * 4 + py);
+                    for (int px = 0; px < 4; px++)
+                    {
+                        int sx = Math.Min(width - 1, bx * 4 + px);
+                        int p = py * 4 + px;
+                        int s = (sy * width + sx) * 4;
+                        byte r = rgba[s + 0], g = rgba[s + 1], b = rgba[s + 2], a = rgba[s + 3];
+                        br[p] = r; bg[p] = g; bb[p] = b; ba[p] = a;
+                        if (a < minA) minA = a;
+                        if (a > maxA) maxA = a;
+                        if (format == PackagePixelFormat.Dxt1 && a < 128)
+                        {
+                            hasPunchThroughAlpha = true;
+                            continue;
+                        }
+                        if (r < minR) minR = r; if (r > maxR) maxR = r;
+                        if (g < minG) minG = g; if (g > maxG) maxG = g;
+                        if (b < minB) minB = b; if (b > maxB) maxB = b;
+                    }
+                }
+
+                if (minR > maxR) { minR = maxR = 0; minG = maxG = 0; minB = maxB = 0; }
+
+                if (format == PackagePixelFormat.Dxt3)
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        int aLo = (ba[i * 2] * 15 + 127) / 255;
+                        int aHi = (ba[i * 2 + 1] * 15 + 127) / 255;
+                        dstMip[off + i] = (byte)(aLo | (aHi << 4));
+                    }
+                }
+                else if (format is PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n)
+                {
+                    byte a0 = maxA;
+                    byte a1 = minA;
+                    if (a0 == a1)
+                    {
+                        dstMip[off + 0] = a0;
+                        dstMip[off + 1] = a1;
+                        dstMip.Slice(off + 2, 6).Clear();
+                    }
+                    else
+                    {
+                        dstMip[off + 0] = a0;
+                        dstMip[off + 1] = a1;
+                        ap[0] = a0;
+                        ap[1] = a1;
+                        for (int i = 1; i <= 6; i++)
+                            ap[i + 1] = ((7 - i) * a0 + i * a1 + 3) / 7;
+                        ulong aBits = 0;
+                        for (int p = 0; p < 16; p++)
+                        {
+                            int best = 0, bestErr = int.MaxValue;
+                            int target = ba[p];
+                            for (int i = 0; i < 8; i++)
+                            {
+                                int err = Math.Abs(target - ap[i]);
+                                if (err < bestErr) { bestErr = err; best = i; }
+                            }
+                            aBits |= (ulong)best << (3 * p);
+                        }
+                        for (int i = 0; i < 6; i++)
+                            dstMip[off + 2 + i] = (byte)((aBits >> (8 * i)) & 0xFFul);
+                    }
+                }
+
+                ushort c0 = PackRgb565(maxR, maxG, maxB);
+                ushort c1 = PackRgb565(minR, minG, minB);
+                bool punchMode = format == PackagePixelFormat.Dxt1 && hasPunchThroughAlpha;
+                if (punchMode)
+                {
+                    if (c0 > c1) (c0, c1) = (c1, c0);
+                }
+                else if (c0 < c1)
+                {
+                    (c0, c1) = (c1, c0);
+                }
+                else if (c0 == c1 && format == PackagePixelFormat.Dxt1)
+                {
+                    // Keep opaque 4-color mode when all pixels are identical by matching index 0.
+                    punchMode = false;
+                }
+
+                UnpackRgb565(c0, out byte r0, out byte g0, out byte b0);
+                UnpackRgb565(c1, out byte r1, out byte g1, out byte b1);
+                pr[0] = r0; pg[0] = g0; pb[0] = b0;
+                pr[1] = r1; pg[1] = g1; pb[1] = b1;
+                int paletteCount;
+                if (punchMode)
+                {
+                    pr[2] = (r0 + r1) >> 1; pg[2] = (g0 + g1) >> 1; pb[2] = (b0 + b1) >> 1;
+                    paletteCount = 3;
+                }
+                else if (c0 > c1)
+                {
+                    pr[2] = (2 * r0 + r1 + 1) / 3; pg[2] = (2 * g0 + g1 + 1) / 3; pb[2] = (2 * b0 + b1 + 1) / 3;
+                    pr[3] = (r0 + 2 * r1 + 1) / 3; pg[3] = (g0 + 2 * g1 + 1) / 3; pb[3] = (b0 + 2 * b1 + 1) / 3;
+                    paletteCount = 4;
+                }
+                else
+                {
+                    paletteCount = 1;
+                }
+
+                uint cBits = 0;
+                for (int p = 0; p < 16; p++)
+                {
+                    int best;
+                    if (punchMode && ba[p] < 128)
+                    {
+                        best = 3;
+                    }
+                    else
+                    {
+                        best = 0;
+                        int bestErr = int.MaxValue;
+                        for (int i = 0; i < paletteCount; i++)
+                        {
+                            int dr = br[p] - pr[i];
+                            int dg = bg[p] - pg[i];
+                            int db = bb[p] - pb[i];
+                            int err = dr * dr + dg * dg + db * db;
+                            if (err < bestErr) { bestErr = err; best = i; }
+                        }
+                    }
+                    cBits |= (uint)best << (2 * p);
+                }
+
+                int colorOff = format == PackagePixelFormat.Dxt1 ? off : off + 8;
+                dstMip[colorOff + 0] = (byte)(c0 & 0xFF);
+                dstMip[colorOff + 1] = (byte)(c0 >> 8);
+                dstMip[colorOff + 2] = (byte)(c1 & 0xFF);
+                dstMip[colorOff + 3] = (byte)(c1 >> 8);
+                dstMip[colorOff + 4] = (byte)(cBits & 0xFF);
+                dstMip[colorOff + 5] = (byte)((cBits >> 8) & 0xFF);
+                dstMip[colorOff + 6] = (byte)((cBits >> 16) & 0xFF);
+                dstMip[colorOff + 7] = (byte)((cBits >> 24) & 0xFF);
+            }
+        }
+    }
+
+    private static void UnpackRgb565(ushort c, out byte r, out byte g, out byte b)
+    {
+        int r5 = (c >> 11) & 31;
+        int g6 = (c >> 5) & 63;
+        int b5 = c & 31;
+        r = (byte)((r5 << 3) | (r5 >> 2));
+        g = (byte)((g6 << 2) | (g6 >> 4));
+        b = (byte)((b5 << 3) | (b5 >> 2));
+    }
+
+    private static ushort PackRgb565(byte r, byte g, byte b) =>
+        (ushort)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+
     /// <summary>
     /// Verifies if a Remastered bulk blob's exact byte length matches a clean mip-chain at 2x or 4x scale
     /// of the Original texture's dimensions and pixel format.
@@ -254,7 +575,7 @@ public static class TextureReader
     {
         remW = remH = mip0Bytes = 0;
         if (origW <= 0 || origH <= 0 || bulkSize == 0) return false;
-        if (format is not (PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Rgba8))
+        if (format is not (PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n or PackagePixelFormat.Rgba8))
             return false;
 
         foreach (int scale in new[] { 4, 2, 1 })
@@ -397,11 +718,14 @@ public static class TextureReader
         {
             for (int x = 0; x < gw; x++)
             {
-                int off = (y * gw + x) * blockBytes + colorOffset;
+                int baseOff = (y * gw + x) * blockBytes;
+                int off = baseOff + colorOffset;
                 ushort c0 = BitConverter.ToUInt16(mip.Slice(off, 2));
                 ushort c1 = BitConverter.ToUInt16(mip.Slice(off + 2, 2));
                 int dst = (y * gw + x) * 3;
-                rgb[dst + 0] = (byte)((((c0 >> 11) & 31) + ((c1 >> 11) & 31)) * 255 / 62);
+                rgb[dst + 0] = format == PackagePixelFormat.Dxt5n
+                    ? (byte)((mip[baseOff] + mip[baseOff + 1]) >> 1)
+                    : (byte)((((c0 >> 11) & 31) + ((c1 >> 11) & 31)) * 255 / 62);
                 rgb[dst + 1] = (byte)((((c0 >> 5) & 63) + ((c1 >> 5) & 63)) * 255 / 126);
                 rgb[dst + 2] = (byte)(((c0 & 31) + (c1 & 31)) * 255 / 62);
             }

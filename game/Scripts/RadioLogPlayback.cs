@@ -14,6 +14,7 @@ internal sealed class RadioLogPlayback(
     private const double FallbackPlaybackSeconds = 5.5;
 
     private double _remaining;
+    private string? _subtitle;
     private RadioLogPlaybackRequest? _dispatchingLog;
     private RadioLogAndViewTriggerSnapshot? _pendingRestore;
 
@@ -43,10 +44,9 @@ internal sealed class RadioLogPlayback(
         string speaker = !string.IsNullOrWhiteSpace(request.SpeakerName) ? request.SpeakerName : "Radio";
         Summary = $"{speaker}: {title}";
         string subtitle = !string.IsNullOrWhiteSpace(body) ? $"{speaker}: \"{body}\"" : $"{speaker}: {title}";
-        cutscenes.HandleWorldAction(new WorldActionRequest(
-            scripts.TimeSeconds, 0, 0, "ActionAISpeech",
-            new Dictionary<string, object?> { ["Subtitle"] = subtitle, ["Duration"] = Duration ?? 6.0 },
-            Array.Empty<int>()));
+        _subtitle = subtitle;
+        cutscenes.ShowTimedSubtitle(subtitle,
+            Duration is double rd && double.IsFinite(rd) && rd > 0 ? (float)rd : 0f);
     }
 
     public (Action Complete, Action<double>? Prepared, Action<double>? Started) BindSoundCallbacks(Action completeEffect)
@@ -71,8 +71,11 @@ internal sealed class RadioLogPlayback(
 
         void Started(double duration)
         {
-            if (ReferenceEquals(story.ActiveRadioLog, radio))
-                _remaining = double.IsFinite(duration) && duration > 0 ? duration : FallbackPlaybackSeconds;
+            if (!ReferenceEquals(story.ActiveRadioLog, radio))
+                return;
+            _remaining = double.IsFinite(duration) && duration > 0 ? duration : FallbackPlaybackSeconds;
+            if (double.IsFinite(duration) && duration > 0 && !string.IsNullOrWhiteSpace(_subtitle))
+                cutscenes.ShowTimedSubtitle(_subtitle, (float)duration);
         }
 
         return (Complete, Prepared, Started);
@@ -93,9 +96,15 @@ internal sealed class RadioLogPlayback(
         }
     }
 
+    public void ResetOnRestore()
+    {
+        _subtitle = null;
+    }
+
     public void QueueRestore(RadioLogAndViewTriggerSnapshot snapshot)
     {
         Summary = null;
+        _subtitle = null;
         // The app binds the map's sound sources before the first update.
         _pendingRestore = snapshot;
     }

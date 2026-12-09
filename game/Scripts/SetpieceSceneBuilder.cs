@@ -27,6 +27,11 @@ internal sealed class SetpieceSceneBuilder(
             if (!string.IsNullOrWhiteSpace(b.SourceClassName))
                 aliveSourceClasses.Add(b.SourceClassName);
         }
+        foreach (var b in level.SpawnedVisualSpawnBindings)
+        {
+            if (!string.IsNullOrWhiteSpace(b.SourceClassName))
+                aliveSourceClasses.Add(b.SourceClassName);
+        }
 
         foreach (var sk in level.PlacedSkeletalInstances)
         {
@@ -51,7 +56,13 @@ internal sealed class SetpieceSceneBuilder(
             string? startingPose = sk.ScriptedSequenceSteps.Count == 0 ? sk.StartingPoseAnimation : null;
             var nativeClipSource = sk.MeshReference;
             var nativeVisualOffset = sk.VisualMeshOriginMeters is { } visualOrigin ? -ToGodot(visualOrigin) : Vector3.Zero;
-            bool isAmbient = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
+            bool isWildlife = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
+                              meshHint.Contains("Squid", StringComparison.OrdinalIgnoreCase) ||
+                              meshHint.Contains("Whale", StringComparison.OrdinalIgnoreCase) ||
+                              sk.ClassName.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
+                              sk.ClassName.Contains("AnimatedDecor", StringComparison.OrdinalIgnoreCase) ||
+                              sk.ClassName.Contains("Int_Crab", StringComparison.OrdinalIgnoreCase);
+            bool isAmbient = isWildlife ||
                              meshHint.Contains("InteriorWires", StringComparison.OrdinalIgnoreCase) ||
                              meshHint.Contains("SecCamera", StringComparison.OrdinalIgnoreCase);
             bool isHumanoidRig = meshHint.Contains("Agg_", StringComparison.OrdinalIgnoreCase) ||
@@ -88,7 +99,9 @@ internal sealed class SetpieceSceneBuilder(
                         : (att.SkeletalMeshRef > 0 && skeletalMeshes.TryGetValue(att.SkeletalMeshRef, out var skm) ? skm : null);
                     if (attMesh is null) continue;
                     if (createdNative.AttachMeshToSocket(
-                            att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"SetpieceAtt_{att.SocketName}") is not null)
+                            att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset,
+                            $"SetpieceAtt_{att.SocketName}", attachmentLabel: att.Label,
+                            shouldCollide: att.ShouldCollide) is not null)
                     {
                         mountedAtt++;
                         attachmentCount++;
@@ -106,7 +119,8 @@ internal sealed class SetpieceSceneBuilder(
                     createdNative.Rig.Clips, startingPose, firstStepClip, isAmbient);
                 if (initialClip is not null)
                 {
-                    if (isAmbient && sk.Visible && startingPose is null)
+                    if (isAmbient && sk.Visible &&
+                        (isWildlife || startingPose is null || startingPose.Contains("Loop", StringComparison.OrdinalIgnoreCase)))
                         createdNative.Play(initialClip.Name, loop: true, blendSeconds: 0f, allowPartial: false);
                     else
                         createdNative.Park(initialClip.Name, 0.0, allowPartial: false);
@@ -120,7 +134,7 @@ internal sealed class SetpieceSceneBuilder(
             else
             {
                 var fallback = BuildFallback(sk, meshHint, new Transform3D(basis, spawnPos), isHumanoidRig,
-                    aliveSourceClasses.Contains(sk.ClassName), isAmbient, firstStepClip, startingPose, nativeVisualOffset);
+                    aliveSourceClasses.Contains(sk.ClassName), isAmbient, isWildlife, firstStepClip, startingPose, nativeVisualOffset);
                 if (fallback is null) continue;
                 setpieceRoot = fallback.Root;
                 rig = fallback.Rig;
@@ -136,6 +150,7 @@ internal sealed class SetpieceSceneBuilder(
                 sk.ActorExportRef, label, sk.ClassName, meshHint, setpieceRoot, rig, animPlayer,
                 basis, baseYaw, isChildAttachment: false, isAmbient, sk.ScriptedSequenceSteps, nativeSkeleton)
             {
+                IsWildlife = isWildlife,
                 UseExactClipNames = startingPose is not null,
                 StartingPoseAnimation = startingPose,
                 NativeClipSource = nativeClipSource,
@@ -151,7 +166,7 @@ internal sealed class SetpieceSceneBuilder(
 
     private FallbackBuild? BuildFallback(
         PlacedSkeletalInstance sk, string meshHint, Transform3D transform, bool isHumanoidRig,
-        bool isAliveSource, bool isAmbient, string? firstStepClip, string? startingPose, Vector3 nativeVisualOffset)
+        bool isAliveSource, bool isAmbient, bool isWildlife, string? firstStepClip, string? startingPose, Vector3 nativeVisualOffset)
     {
         var basis = transform.Basis;
         var spawnPos = transform.Origin;
@@ -211,7 +226,7 @@ internal sealed class SetpieceSceneBuilder(
             {
                 animPlayer = player;
                 string? resolved = cachedStartingPose ?? rigLoader.ResolveInitialAnimation(rig, meshHint, firstStepClip);
-                if (resolved is not null && isAmbient && sk.Visible && cachedStartingPose is null)
+                if (resolved is not null && isAmbient && sk.Visible && (isWildlife || cachedStartingPose is null))
                     GltfRigLoader.PlayClip(player, resolved, loop: true, blendSeconds: 0f);
                 else if (resolved is not null)
                     SetpieceRigState.ParkPose(player, resolved);

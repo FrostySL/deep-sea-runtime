@@ -7,12 +7,22 @@ namespace DeepSea.Game;
 internal sealed class SetpiecePlayback(
     IReadOnlyList<SetpieceRigState> setpieces, CutsceneDirector cutscenes, LevelScriptRuntime scripts,
     AnimationCatalog animations, Func<string?, RootMotionTrack?> findRootMotion,
-    Action<SetpieceRigState, string> enableNativeClip)
+    Action<SetpieceRigState, string> enableNativeClip,
+    Action<SetpieceRigState, NativeRigPlayer, float> advanceNativeRig)
 {
     public void StartSequence(SetpieceRigState sp, ActiveSequenceActor seq)
     {
         if (string.IsNullOrWhiteSpace(seq.ClipName) && sp.ScriptedSteps.Count > 0)
         {
+            // Do not restart an in-progress non-looping scripted root-motion track from mid-flight;
+            // re-anchoring to the moved position would stack root-motion displacement.
+            if (sp.ActiveSequence is not null &&
+                sp.ScriptedStepIndex >= 0 && sp.ScriptedStepIndex < sp.ScriptedSteps.Count &&
+                sp.ActiveRootMotion is { Loop: false, IsFinished: false })
+            {
+                cutscenes.CompleteSequence(seq);
+                return;
+            }
             sp.Root.Visible = true;
             sp.ActiveSequence = seq;
             sp.ActiveRootMotion = null;
@@ -28,6 +38,14 @@ internal sealed class SetpiecePlayback(
                 ? spNative.ResolveClipName(seq.ClipName, allowPartial: !sp.UseExactClipNames)
                 : null;
             if (resolvedNative is null) return;
+
+            if (!seq.Loop && sp.ActiveRootMotion is { Loop: false, IsFinished: false } activeRm &&
+                (activeRm.Track.ClipName.Equals(seq.ClipName, StringComparison.OrdinalIgnoreCase) ||
+                 activeRm.Track.ClipName.Equals(resolvedNative, StringComparison.OrdinalIgnoreCase)))
+            {
+                cutscenes.CompleteSequence(seq);
+                return;
+            }
 
             sp.Root.Visible = true;
             sp.ScriptedStepIndex = -1;
@@ -48,7 +66,7 @@ internal sealed class SetpiecePlayback(
             if (!sp.IsChildAttachment &&
                 (findRootMotion(seq.ClipName) ?? findRootMotion(resolvedNative)) is { } nativeTrack)
             {
-                var origin = new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+                var origin = ResolveRootMotionOrigin(sp, nativeTrack);
                 sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, nativeTrack,
                     seq.AnimationRate, seq.Loop, seq.HoldFinalPose);
             }
@@ -176,7 +194,7 @@ internal sealed class SetpiecePlayback(
                 if (sp.NativeRig is { } seqNative)
                 {
                     seqNative.Active = true;
-                    seqNative.Advance(dt);
+                    advanceNativeRig(sp, seqNative, dt);
                 }
 
                 if (sp.ScriptedStepIndex >= 0 && sp.ScriptedStepIndex < sp.ScriptedSteps.Count)
@@ -184,7 +202,8 @@ internal sealed class SetpiecePlayback(
                     var step = sp.ScriptedSteps[sp.ScriptedStepIndex];
                     if (sp.ScriptedWaitRemaining > 0f)
                         sp.ScriptedWaitRemaining = MathF.Max(0f, sp.ScriptedWaitRemaining - dt);
-                    bool animFinished = !sp.HasPlayer || string.IsNullOrWhiteSpace(step.AnimationName) || step.Loop || !sp.IsAnimPlaying;
+                    bool animFinished = (!sp.HasPlayer || string.IsNullOrWhiteSpace(step.AnimationName) || step.Loop || !sp.IsAnimPlaying) &&
+                                        (sp.ActiveRootMotion is null || step.Loop || sp.ActiveRootMotion.IsFinished);
                     if (animFinished && sp.ScriptedWaitRemaining <= 0f && !step.Loop)
                     {
                         sp.ScriptedStepIndex++;
@@ -214,19 +233,25 @@ internal sealed class SetpiecePlayback(
             }
             else if (sp.NativeRig is { } ambientNative && sp.IsAmbientLoop)
             {
-                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < 34f;
+                float ambientRange = sp.IsWildlife ? 220f : 45f;
+                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < ambientRange;
                 ambientNative.Active = shouldRun;
                 if (shouldRun)
                 {
                     if (!ambientNative.IsPlaying && ambientNative.CurrentClipName is { } ambClip)
                         ambientNative.Play(ambClip, loop: true, blendSeconds: 0f, allowPartial: false);
-                    ambientNative.Advance(dt);
+                    advanceNativeRig(sp, ambientNative, dt);
                 }
             }
             else if (sp.Player is not null && sp.IsAmbientLoop)
             {
-                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < 34f;
+                float ambientRange = sp.IsWildlife ? 220f : 45f;
+                bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < ambientRange;
                 if (sp.Player.Active != shouldRun) sp.Player.Active = shouldRun;
+            }
+            else if (sp.NativeRig is { IsPlaying: true } playingNative)
+            {
+                advanceNativeRig(sp, playingNative, dt);
             }
         }
     }
@@ -261,6 +286,19 @@ internal sealed class SetpiecePlayback(
             sp.ScriptedWaitRemaining = step.WaitSeconds;
             stepNative.Play(resolvedNativeStep, loop: step.Loop, blendSeconds: 0.08f, forceRestart: true,
                 speedScale: step.Rate, allowPartial: false);
+            if (!sp.IsChildAttachment &&
+                (findRootMotion(step.AnimationName) ?? findRootMotion(resolvedNativeStep)) is { } stepTrack)
+            {
+                var origin = sp.ScriptedStepIndex == 0
+                    ? sp.SpawnPosition
+                    : new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+                sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, stepTrack,
+                    step.Rate > 0.001f ? step.Rate : 1f, step.Loop, holdFinalPose: !step.Loop);
+            }
+            else
+            {
+                sp.ActiveRootMotion = null;
+            }
         }
         else if (sp.Player is not null && !string.IsNullOrWhiteSpace(step.AnimationName) &&
             GltfRigLoader.ResolveAnimName(sp.Player, step.AnimationName) is { } resolved)
@@ -269,16 +307,39 @@ internal sealed class SetpiecePlayback(
             sp.ScriptedWaitRemaining = step.WaitSeconds;
             GltfRigLoader.PlayClip(sp.Player, resolved, loop: step.Loop,
                 blendSeconds: 0.08f, forceRestart: true, speedScale: step.Rate);
+            if (!sp.IsChildAttachment &&
+                (findRootMotion(step.AnimationName) ?? findRootMotion(resolved)) is { } stepTrack)
+            {
+                var origin = sp.ScriptedStepIndex == 0
+                    ? sp.SpawnPosition
+                    : new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
+                sp.ActiveRootMotion = new RootMotionInstance(origin, sp.BaseYawRadians, stepTrack,
+                    step.Rate > 0.001f ? step.Rate : 1f, step.Loop, holdFinalPose: !step.Loop);
+            }
+            else
+            {
+                sp.ActiveRootMotion = null;
+            }
         }
         else if (step.WaitSeconds > 0f)
         {
+            sp.ActiveRootMotion = null;
             sp.ScriptedWaitRemaining = step.WaitSeconds;
         }
         else
         {
+            sp.ActiveRootMotion = null;
             sp.ScriptedStepIndex++;
             StartScriptedStep(sp);
         }
+    }
+
+    private static System.Numerics.Vector3 ResolveRootMotionOrigin(SetpieceRigState sp, RootMotionTrack track)
+    {
+        if (sp.ActiveRootMotion is { } active &&
+            active.Track.ClipName.Equals(track.ClipName, StringComparison.OrdinalIgnoreCase))
+            return active.OriginPosition;
+        return new System.Numerics.Vector3(sp.Root.Position.X, sp.Root.Position.Y, sp.Root.Position.Z);
     }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);

@@ -13,6 +13,8 @@ public sealed record ActiveVisualEffect(
     public CameraAnimationBinding? CameraAnimation { get; init; }
     public FacingEmissionEffectBinding? FacingEmission { get; init; }
     public DepthOfFieldEffectBinding? DepthOfField { get; init; }
+    public VisualEffectLightBinding? Light { get; init; }
+    public VisualEffectMeshBinding? Mesh { get; init; }
     public float? DepthOfFieldReleaseTime { get; init; }
 
     /// <summary>The lifetime of a one-shot effect. A null lifetime requires an explicit stop.</summary>
@@ -27,6 +29,7 @@ public sealed record SoundEffectRequest(
     public bool AttachToSource { get; init; }
     public bool IsLocal { get; init; }
     public EffectScalarRange DelaySeconds { get; init; }
+    public bool TrackCompletion { get; init; }
 }
 
 public sealed record DepthOfFieldFrame(float NearDepthMeters, float FocusDepthMeters, float FarDepthMeters, float Radius);
@@ -75,10 +78,26 @@ public sealed record WorldEffectsSnapshot(IReadOnlyList<ActiveVisualEffect> Acti
 }
 
 public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
-    Func<SoundEffectRequest, EffectPlaybackStart?, Task>? playSound = null)
+    Func<SoundEffectRequest, EffectPlaybackStart?, Task>? playSound = null,
+    IReadOnlyDictionary<string, EffectEmitterTemplate>? effectEmitters = null)
 {
+    private sealed class PeriodicSoundState(
+        string tag, int actorRef, string actorLabel, SoundEffectBinding binding,
+        bool voice, float nextDelaySeconds, long lastRequestId)
+    {
+        public string Tag { get; } = tag;
+        public int ActorRef { get; } = actorRef;
+        public string ActorLabel { get; } = actorLabel;
+        public SoundEffectBinding Binding { get; } = binding;
+        public bool Voice { get; } = voice;
+        public float DelayRemaining { get; set; } = nextDelaySeconds;
+        public long LastRequestId { get; set; } = lastRequestId;
+        public int PlayIndex { get; set; } = 1;
+    }
+
     private readonly Dictionary<long, ActiveVisualEffect> _visuals = [];
     private readonly Dictionary<long, SoundEffectRequest> _sounds = [];
+    private readonly List<PeriodicSoundState> _periodicSounds = [];
     private readonly List<ActiveCameraEffect> _cameraEffects = [];
     private readonly ConditionalWeakTable<WorldActionRequest, EffectPlaybackStart> _effectStarts = new();
     private readonly List<WorldActionRequest> _pendingStarts = [];
@@ -91,6 +110,36 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
 
     /// <summary>A request ID of zero stops speech by the supplied actor and tag scope.</summary>
     public event Action<SoundEffectRequest>? SoundEffectStopRequested;
+
+    public event Action<string>? ScreenWaterEffectTriggered;
+
+    public static bool IsWaterScreenEffect(string? tagOrClassName)
+    {
+        if (string.IsNullOrWhiteSpace(tagOrClassName))
+            return false;
+        string name = tagOrClassName.Trim();
+        int dot = name.LastIndexOf('.');
+        if (dot >= 0)
+            name = name[(dot + 1)..];
+        return name.Equals("WaveWash", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("Int_SheetingWater", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("UnderwaterScreenTrigger", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("WaterOnCamera", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool TryGetEmitterTemplate(string? tagOrClassName, out EffectEmitterTemplate? template)
+    {
+        template = null;
+        if (effectEmitters is null || string.IsNullOrWhiteSpace(tagOrClassName))
+            return false;
+        string key = tagOrClassName.Trim();
+        if (effectEmitters.TryGetValue(key, out template))
+            return true;
+        if (!key.Contains('.'))
+            return effectEmitters.TryGetValue("FXClass." + key, out template);
+        int dot = key.LastIndexOf('.');
+        return dot >= 0 && effectEmitters.TryGetValue(key[(dot + 1)..], out template);
+    }
 
     public bool HasEffectStarted(WorldActionRequest request) =>
         _effectStarts.TryGetValue(request, out var start) && start.TryStart();
@@ -140,8 +189,12 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         if (visuals.Count == 0)
         {
             var kind = EffectsCatalogReader.ClassifyVisualEffect(tag);
-            if (kind != VisualEffectKind.Generic)
+            if (TryGetEmitterTemplate(tag, out var emitterTemplate) && emitterTemplate is not null)
+                visuals = [new(tag, tag, emitterTemplate.ClassName, kind, null, AttachToSource: false)];
+            else if (kind != VisualEffectKind.Generic)
                 visuals = [new(tag, "", null, kind, null, AttachToSource: false)];
+            else if (IsWaterScreenEffect(tag))
+                visuals = [new(tag, tag, tag, VisualEffectKind.WaterSplash, null, AttachToSource: false)];
         }
 
         bool hasCameraEffect = mods.Any(HasCameraFeedback);
@@ -181,6 +234,19 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             _effectStarts.AddOrUpdate(request, start);
             _pendingStarts.Add(request);
         }
+
+        string? waterScreenName = IsWaterScreenEffect(tag) ? tag : null;
+        if (waterScreenName is null)
+        {
+            foreach (var v in visuals)
+            {
+                if (IsWaterScreenEffect(v.EffectClassName)) { waterScreenName = v.EffectClassName; break; }
+                if (IsWaterScreenEffect(v.SpecName)) { waterScreenName = v.SpecName; break; }
+            }
+        }
+        if (waterScreenName is not null)
+            ScreenWaterEffectTriggered?.Invoke(waterScreenName);
+
         return true;
     }
 
@@ -213,6 +279,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         var cameraAnimation = playerEffect ? binding.CameraAnimation : null;
         var depthOfField = playerEffect ? binding.DepthOfField : null;
         double duration = ScriptActionArgs.Number(args, 0, "DurationSeconds", "Duration", "EffectDuration");
+        double fallbackDuration = ScriptActionArgs.Number(args, 0, "FallbackDurationSeconds");
         bool? looping = ScriptActionArgs.Boolean(args.GetValueOrDefault("Loop"))
             ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("bLoop"))
             ?? ScriptActionArgs.Boolean(args.GetValueOrDefault("Looping"));
@@ -221,12 +288,69 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             lifetime = (float)duration;
         else if (depthOfField is not null)
             lifetime = looping != true ? depthOfField.DurationSeconds : null;
+        else if (binding.SpawnedLight is { } spawnedLight)
+            lifetime = PositiveFinite(spawnedLight.LifeSpanSeconds) ? spawnedLight.LifeSpanSeconds : null;
+        else if (binding.SpawnedMesh is { } spawnedMesh)
+            lifetime = PositiveFinite(spawnedMesh.LifeSpanSeconds) ? spawnedMesh.LifeSpanSeconds : null;
         else if (looping != true && cameraAnimation is null)
         {
-            // Rumble and screen classes are catalogued as visuals as well as camera feedback.
-            float? feedbackDuration = mods.FirstOrDefault(mod => SameName(mod.SpecName, binding.SpecName) &&
-                HasCameraFeedback(mod) && PositiveFinite(mod.DurationSeconds))?.DurationSeconds;
-            lifetime = GetVisualLifetime(binding.Kind) ?? feedbackDuration ?? (looping == false ? 1f : null);
+            // Derive finite or continuous emitter lifetime from the authored UE2 package template
+            // before falling back to heuristic visual-kind durations so multi-second dynamic wakes
+            // (e.g. plunging underwater bubbles/foam) are never cut short at 1.25s.
+            EffectEmitterTemplate? emitterTpl = null;
+            bool hasEmitterTpl =
+                (!string.IsNullOrWhiteSpace(binding.EffectClassName) &&
+                 TryGetEmitterTemplate(binding.EffectClassName, out emitterTpl) &&
+                 emitterTpl is { SubEmitters.Count: > 0 }) ||
+                (TryGetEmitterTemplate(tag, out emitterTpl) &&
+                 emitterTpl is { SubEmitters.Count: > 0 });
+            if (hasEmitterTpl)
+            {
+                lifetime = ComputeEmitterTemplateLifetime(emitterTpl);
+            }
+            else
+            {
+                // Rumble and screen classes are catalogued as visuals as well as camera feedback.
+                float? feedbackDuration = mods.FirstOrDefault(mod => SameName(mod.SpecName, binding.SpecName) &&
+                    HasCameraFeedback(mod) && PositiveFinite(mod.DurationSeconds))?.DurationSeconds;
+                lifetime = GetVisualLifetime(binding.Kind) ?? feedbackDuration ?? (looping == false ? 1f : null);
+            }
+        }
+
+        // Fallback duration applies only to spawned dynamic lights lacking an authored LifeSpan
+        // (e.g., looping animation-notify spark lights), never cutting short multi-second particle emitters.
+        if (lifetime is null && binding.SpawnedLight is not null && fallbackDuration is > 0 and <= float.MaxValue)
+            lifetime = (float)fallbackDuration;
+
+        // Deduplicate re-triggered spawned lights/meshes and untriggered animation-notify visuals
+        // for the same actor + spec so looping animation notifies never stack leaked lights or emitters.
+        bool shouldDeduplicate = binding.SpawnedLight is not null ||
+                                 binding.SpawnedMesh is not null ||
+                                 lifetime is null ||
+                                 fallbackDuration > 0;
+        if (shouldDeduplicate)
+        {
+            List<ActiveVisualEffect>? replaced = null;
+            foreach (var existing in _visuals.Values)
+            {
+                if (existing.ActorRef == actorRef &&
+                    SameName(existing.ActorLabel, label) &&
+                    SameName(existing.Tag, tag) &&
+                    SameName(existing.SpecName, binding.SpecName) &&
+                    SameName(existing.EffectClassName, binding.EffectClassName))
+                {
+                    replaced ??= [];
+                    replaced.Add(existing);
+                }
+            }
+            if (replaced is not null)
+            {
+                foreach (var prev in replaced)
+                {
+                    _visuals.Remove(prev.InstanceId);
+                    VisualEffectStopped?.Invoke(prev);
+                }
+            }
         }
 
         var effect = new ActiveVisualEffect(++_lastVisualId, tag, actorRef, label, binding.Kind,
@@ -237,6 +361,8 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             CameraAnimation = cameraAnimation,
             FacingEmission = binding.FacingEmission,
             DepthOfField = depthOfField,
+            Light = binding.SpawnedLight,
+            Mesh = binding.SpawnedMesh,
             DurationSeconds = lifetime
         };
         _visuals.Add(effect.InstanceId, effect);
@@ -255,17 +381,82 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         EffectPlaybackStart? start = null)
     {
         if (binding.SoundNames.Count == 0) return Task.CompletedTask;
-        var sound = new SoundEffectRequest(++_lastSoundId, tag, binding.SpecName, binding.SoundNames,
+
+        bool preventDuplicate = !binding.Retriggerable || binding.Looping || binding.LoopSoundLimit == 1;
+        if (preventDuplicate && HasActiveSoundInstance(tag, binding.SpecName, actorRef, label))
+            return Task.CompletedTask;
+
+        bool isPeriodic = !binding.Looping && binding.RepeatIntervalSeconds.Max > 0f;
+        var playback = DispatchSoundRequest(tag, actorRef, label, binding, voice, clipOffset: 0, start, out long requestId);
+        if (isPeriodic)
+        {
+            float nextDelay = ComputePeriodicDelay(binding.RepeatIntervalSeconds, binding.SpecName, 1);
+            _periodicSounds.Add(new PeriodicSoundState(tag, actorRef, label, binding, voice, nextDelay, requestId));
+        }
+        return playback;
+    }
+
+    private bool HasActiveSoundInstance(string tag, string specName, int actorRef, string label)
+    {
+        foreach (var active in _sounds.Values)
+        {
+            if (SameName(active.Tag, tag) && SameName(active.SpecName, specName) &&
+                active.ActorRef == actorRef && SameName(active.ActorLabel, label))
+                return true;
+        }
+        foreach (var periodic in _periodicSounds)
+        {
+            if (SameName(periodic.Tag, tag) && SameName(periodic.Binding.SpecName, specName) &&
+                periodic.ActorRef == actorRef && SameName(periodic.ActorLabel, label))
+                return true;
+        }
+        return false;
+    }
+
+    private Task DispatchSoundRequest(
+        string tag, int actorRef, string label, SoundEffectBinding binding, bool voice,
+        int clipOffset, EffectPlaybackStart? start, out long requestId)
+    {
+        IReadOnlyList<string> candidates = RotateCandidates(binding.SoundNames, clipOffset);
+        var sound = new SoundEffectRequest(++_lastSoundId, tag, binding.SpecName, candidates,
             actorRef, label, binding.Volume, binding.InnerRadiusMeters, binding.OuterRadiusMeters,
             binding.Looping, voice || IsVoice(binding.SpecName) || binding.SoundNames.Any(IsVoice))
         {
             AttachToSource = binding.AttachToSource,
             IsLocal = binding.IsLocal,
-            DelaySeconds = binding.DelaySeconds
+            DelaySeconds = clipOffset == 0 ? binding.DelaySeconds : default,
+            TrackCompletion = !binding.Looping &&
+                              (!binding.Retriggerable || binding.LoopSoundLimit == 1 || binding.RepeatIntervalSeconds.Max > 0f)
         };
+        requestId = sound.RequestId;
         _sounds.Add(sound.RequestId, sound);
         SoundEffectRequested?.Invoke(sound);
         return playSound?.Invoke(sound, start) ?? Task.CompletedTask;
+    }
+
+    private static IReadOnlyList<string> RotateCandidates(IReadOnlyList<string> names, int offset)
+    {
+        if (names.Count <= 1 || offset <= 0)
+            return names;
+        int shift = offset % names.Count;
+        if (shift == 0)
+            return names;
+        var rotated = new string[names.Count];
+        for (int i = 0; i < names.Count; i++)
+            rotated[i] = names[(i + shift) % names.Count];
+        return rotated;
+    }
+
+    private static float ComputePeriodicDelay(EffectScalarRange range, string specName, int step)
+    {
+        float min = MathF.Max(0.25f, range.Min);
+        float max = MathF.Max(min, range.Max);
+        if (max - min <= 1e-4f)
+            return min;
+        uint hash = (uint)StringComparer.OrdinalIgnoreCase.GetHashCode(specName ?? "");
+        hash = unchecked(hash * 2654435761u + (uint)step * 2246822519u);
+        float frac = (hash & 0xFFFFu) / 65535f;
+        return min + (max - min) * frac;
     }
 
     /// <summary>Releases a request after the audio host finishes playback or fails to resolve a clip.</summary>
@@ -302,6 +493,9 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
              (SameName(tag, effect.Tag) || SameName(tag, effect.SpecName)))).ToArray();
         var stoppedSounds = _sounds.Values.Where(sound => (!speechOnly || sound.IsVoiceOrSpeech) &&
             Matches(sound.Tag, sound.SpecName, sound.ActorRef, sound.ActorLabel)).ToArray();
+        _periodicSounds.RemoveAll(periodic =>
+            (!speechOnly || periodic.Voice || IsVoice(periodic.Binding.SpecName)) &&
+            Matches(periodic.Tag, periodic.Binding.SpecName, periodic.ActorRef, periodic.ActorLabel));
         if (!speechOnly)
             _cameraEffects.RemoveAll(effect => Matches(effect.Tag, effect.SpecName, effect.ActorRef, effect.ActorLabel));
 
@@ -362,6 +556,23 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             }
             else
                 _visuals[id] = effect with { ElapsedSeconds = elapsed };
+        }
+
+        for (int i = 0; i < _periodicSounds.Count; i++)
+        {
+            var periodic = _periodicSounds[i];
+            if (periodic.Binding.LoopSoundLimit == 1 && _sounds.ContainsKey(periodic.LastRequestId))
+                continue;
+            periodic.DelayRemaining -= dt;
+            if (periodic.DelayRemaining <= 0f)
+            {
+                DispatchSoundRequest(periodic.Tag, periodic.ActorRef, periodic.ActorLabel,
+                    periodic.Binding, periodic.Voice, periodic.PlayIndex, start: null, out long nextReqId);
+                periodic.LastRequestId = nextReqId;
+                periodic.PlayIndex++;
+                periodic.DelayRemaining = ComputePeriodicDelay(
+                    periodic.Binding.RepeatIntervalSeconds, periodic.Binding.SpecName, periodic.PlayIndex);
+            }
         }
 
         for (int i = _cameraEffects.Count - 1; i >= 0; i--)
@@ -428,6 +639,7 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         var sounds = _sounds.Values.ToArray();
         _visuals.Clear();
         _sounds.Clear();
+        _periodicSounds.Clear();
         _pendingStarts.Clear();
         _effectStarts.Clear();
         _cameraEffects.Clear();
@@ -523,6 +735,33 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         IReadOnlyList<string> names = tag.StartsWith("vo_S_", StringComparison.OrdinalIgnoreCase)
             ? [tag] : ["vo_S_" + tag, tag];
         return new(tag, tag, names, 1f, 0f, 0f, Looping: false, AttachToSource: false) { IsLocal = true };
+    }
+
+    /// <summary>
+    /// Computes the authored finite lifetime of a UE2 EffectEmitterTemplate from its sub-emitters,
+    /// or returns null if any sub-emitter is continuous and respawns dead particles.
+    /// </summary>
+    public static float? ComputeEmitterTemplateLifetime(EffectEmitterTemplate? template)
+    {
+        if (template is not { SubEmitters.Count: > 0 })
+            return null;
+
+        float maxDuration = 0f;
+        foreach (var sub in template.SubEmitters)
+        {
+            if (!sub.IsOneShot && sub.RespawnDeadParticles)
+                return null;
+
+            float emitSeconds = sub.ParticlesPerSecond > 0.01f && sub.MaxParticles > 0
+                ? Math.Clamp(sub.MaxParticles / sub.ParticlesPerSecond, 0f, 12f)
+                : 0f;
+            float lifeSeconds = sub.LifetimeMax > 0f
+                ? Math.Clamp(sub.LifetimeMax, 0.25f, 10f)
+                : 1f;
+            maxDuration = MathF.Max(maxDuration, emitSeconds + lifeSeconds);
+        }
+
+        return maxDuration > 0f ? Math.Clamp(maxDuration, 0.5f, 18f) : null;
     }
 
     private static float? GetVisualLifetime(VisualEffectKind kind) => kind switch

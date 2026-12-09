@@ -20,8 +20,10 @@ internal sealed class SetpieceRigState
     public bool IsAnimPlaying => NativeRig?.IsPlaying == true || Player?.IsPlaying() == true;
     public Basis BaseBasis { get; }
     public float BaseYawRadians { get; }
+    public System.Numerics.Vector3 SpawnPosition { get; }
     public bool IsChildAttachment { get; }
     public bool IsAmbientLoop { get; }
+    public bool IsWildlife { get; init; }
     public bool UseExactClipNames { get; init; }
     public string? StartingPoseAnimation { get; init; }
     public PackageObjectReference? NativeClipSource { get; init; }
@@ -34,6 +36,10 @@ internal sealed class SetpieceRigState
     public RootMotionInstance? ActiveRootMotion { get; set; }
     public int ScriptedStepIndex { get; set; } = -1;
     public float ScriptedWaitRemaining { get; set; }
+    public IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>>? AnimNotifies { get; set; }
+    public bool AnimNotifiesResolved { get; set; }
+    public string? LastNotifyClipName { get; set; }
+    public float LastNotifyTimeSeconds { get; set; } = -1f;
 
     public SetpieceRigState(
         int actorExportRef, string label, string className, string meshHint, Node3D root,
@@ -45,7 +51,9 @@ internal sealed class SetpieceRigState
     {
         ActorExportRef = actorExportRef; Label = label; ClassName = className; MeshHint = meshHint;
         Root = root; Rig = rig; NativeSkeleton = nativeSkeleton; Player = player;
-        BaseBasis = baseBasis; BaseYawRadians = baseYawRadians; IsChildAttachment = isChildAttachment;
+        BaseBasis = baseBasis; BaseYawRadians = baseYawRadians;
+        SpawnPosition = new System.Numerics.Vector3(root.Position.X, root.Position.Y, root.Position.Z);
+        IsChildAttachment = isChildAttachment;
         IsAmbientLoop = isAmbientLoop;
         ScriptedSteps = scriptedSteps ?? Array.Empty<ScriptedSequenceStep>();
     }

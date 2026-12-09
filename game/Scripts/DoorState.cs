@@ -9,6 +9,7 @@ internal sealed class DoorState
 {
     public LevelDoor Data { get; }
     public Node3D Root { get; }
+    public Node3D Panel => _panel;
     public Vector3 LocalCenter { get; }
     public ScriptedDoorPlayback? ScriptedPlayback { get; }
     public bool Locked { get; private set; }
@@ -51,6 +52,12 @@ internal sealed class DoorState
         _splitLeaves = splitLeaves;
     }
 
+    public void InitializeInitiallyOpen()
+    {
+        Open = true;
+        OpenFraction = 1f;
+    }
+
     public bool TryStartScriptedSequence(ActiveSequenceActor sequence)
     {
         if (ScriptedPlayback?.TryStart(sequence) != true) return false;
@@ -65,7 +72,7 @@ internal sealed class DoorState
         if (ScriptedPlayback is { } playback)
         {
             bool canPass = playback.CanPass(Open);
-            _collider.Disabled = canPass;
+            _collider.Disabled = !Data.BlocksPlayers ? !Data.CanBeUsed : canPass;
             OpenFraction = canPass ? 1f : 0f;
             return playback.CompletedSequence;
         }
@@ -77,7 +84,7 @@ internal sealed class DoorState
             if (!UsesSkeletalAnim)
                 ApplySlidePose();
         }
-        _collider.Disabled = OpenFraction > 0.55f;
+        _collider.Disabled = !Data.BlocksPlayers ? !Data.CanBeUsed : OpenFraction > 0.55f;
         return null;
     }
 
@@ -142,7 +149,7 @@ internal sealed class DoorState
         {
             ApplySlidePose();
         }
-        _collider.Disabled = open;
+        _collider.Disabled = !Data.BlocksPlayers ? !Data.CanBeUsed : open;
     }
 
     private void ApplySlidePose()

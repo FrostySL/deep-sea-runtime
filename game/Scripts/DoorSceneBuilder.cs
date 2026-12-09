@@ -148,15 +148,27 @@ internal sealed class DoorSceneBuilder(
             Shape = new BoxShape3D { Size = boxSize },
             Position = boxCenter
         };
+        if (!d.BlocksPlayers)
+        {
+            col.Disabled = !d.CanBeUsed;
+            if (!d.CanBeUsed)
+                body.CollisionLayer = 0u;
+        }
         body.AddChild(col);
         panel.AddChild(body);
 
         root.AddChild(panel);
         runtimeRoot.AddChild(root);
 
+        bool usesScriptedDoorPlayback = (isLoadRoomDoor || d.ScriptedSequenceSteps.Count > 0) && rig?.NativeRig is not null;
         var state = new DoorState(d, root, panel, col, statusMat, boxCenter, slideOffset,
             rig?.AnimationPlayer, rig?.OpenClipName, rig?.CloseClipName, rig?.SplitLeaves ?? [], rig?.NativeRig,
-            isLoadRoomDoor && rig?.NativeRig is { } nativeRig ? new ScriptedDoorPlayback(nativeRig) : null);
+            usesScriptedDoorPlayback ? new ScriptedDoorPlayback(rig!.NativeRig!, d.ScriptedSequenceSteps, rig.CloseClipName) : null);
+        if (!isLoadRoomDoor && d.ScriptedSequenceSteps.Count > 0 && !d.BlocksPlayers && !d.CanBeUsed &&
+            rig?.OpenClipName is not null && rig.OpenClipName.EndsWith("Open", StringComparison.OrdinalIgnoreCase))
+        {
+            state.InitializeInitiallyOpen();
+        }
         return new BuiltDoor(state, body, hasAuthenticMesh, rig?.OpenClipName is not null, attachmentCount);
     }
 
@@ -197,7 +209,8 @@ internal sealed class DoorSceneBuilder(
             if (FindAttachmentMesh(att) is not { } attMesh) continue;
 
             var holder = createdDoor.AttachMeshToSocket(
-                att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset, $"DoorLeaf_{att.SocketName}");
+                att.SocketName, attMesh, att.LocationOffsetMeters, att.RotationOffset,
+                $"DoorLeaf_{att.SocketName}", attachmentLabel: att.Label, shouldCollide: att.ShouldCollide);
             if (holder is not null)
             {
                 mountedLeafNodes.Add((att.SocketName, holder));

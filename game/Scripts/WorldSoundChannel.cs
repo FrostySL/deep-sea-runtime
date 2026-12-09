@@ -12,6 +12,7 @@ internal sealed class WorldSoundChannel
     private Func<Vector3?>? _followSource;
     private bool _positioned;
     private float _gain;
+    private float _currentOcclusion;
     private long _generation;
 
     private long _reservedId;
@@ -21,11 +22,17 @@ internal sealed class WorldSoundChannel
 
     public WorldSoundChannel(Node owner, string name, Action? finished = null)
     {
-        _flat = new AudioStreamPlayer { Name = name };
+        _flat = new AudioStreamPlayer
+        {
+            Name = name,
+            Bus = AudioManager.MasterBusName
+        };
         _spatial = new AudioStreamPlayer3D
         {
             Name = $"{name}3D",
+            Bus = AudioManager.WorldReverbBusName,
             AttenuationModel = AudioStreamPlayer3D.AttenuationModelEnum.Disabled,
+            AttenuationFilterCutoffHz = AudioDirector.DryCutoffHz,
             AttenuationFilterDb = 0f
         };
         owner.AddChild(_flat);
@@ -36,6 +43,7 @@ internal sealed class WorldSoundChannel
             _positioned = false;
             _followSource = null;
             _request = null;
+            _currentOcclusion = 0f;
             finished?.Invoke();
         }
         _flat.Finished += OnFinished;
@@ -44,7 +52,7 @@ internal sealed class WorldSoundChannel
 
     public Action<AudioStream> Prepare(float volumeDb, SoundEffectRequest? request = null,
         Func<Vector3?>? locateSource = null, EffectPlaybackStart? start = null, Action<AudioStream>? onStarted = null,
-        double delaySeconds = 0, float fromPosition = 0f)
+        double delaySeconds = 0, float fromPosition = 0f, bool isRadio = false)
     {
         if (start is not null && request is not null)
         {
@@ -60,7 +68,7 @@ internal sealed class WorldSoundChannel
                 {
                     if (_generation != reservation) return;
                     _cancelStart = null;
-                    Prepare(volumeDb, request, locateSource, onStarted: onStarted, fromPosition: fromPosition)(stream);
+                    Prepare(volumeDb, request, locateSource, onStarted: onStarted, fromPosition: fromPosition, isRadio: isRadio)(stream);
                     if (!request.Looping)
                     {
                         _clock = start;
@@ -71,6 +79,8 @@ internal sealed class WorldSoundChannel
         }
         Stop();
         _request = request;
+        _flat.Bus = isRadio ? AudioManager.RadioBusName : AudioManager.MasterBusName;
+        _spatial.Bus = isRadio ? AudioManager.RadioBusName : AudioManager.WorldReverbBusName;
         if (request is not null && SoundEffectRange.IsBounded(request) && locateSource?.Invoke() is Vector3 position)
         {
             _positioned = true;
@@ -120,17 +130,31 @@ internal sealed class WorldSoundChannel
         else _flat.StreamPaused = hold;
     }
 
-    public void UpdatePosition()
+    public void UpdatePosition(float dt = 0f, Func<Vector3, Vector3, float>? occlusionProbe = null)
     {
         if (!_positioned || _request is null) return;
         if (_followSource?.Invoke() is Vector3 source)
             _spatial.GlobalPosition = source;
 
         var viewport = _spatial.GetViewport();
-        var listener = viewport.GetAudioListener3D()?.GetListenerTransform().Origin ??
-            viewport.GetCamera3D()?.GetCameraTransform().Origin;
+        var listener = viewport?.GetAudioListener3D()?.GetListenerTransform().Origin ??
+            viewport?.GetCamera3D()?.GetCameraTransform().Origin;
         if (listener is Vector3 position)
-            _spatial.VolumeLinear = _gain * SoundEffectRange.Gain(_request, position.DistanceTo(_spatial.GlobalPosition));
+        {
+            float dist = position.DistanceTo(_spatial.GlobalPosition);
+            float targetOcclusion = occlusionProbe is not null ? occlusionProbe(position, _spatial.GlobalPosition) : 0f;
+            float safeDt = float.IsFinite(dt) && dt >= 0f ? dt : 0f;
+            AudioDirector.ComputeOccludedChannelGainAndCutoff(
+                _currentOcclusion,
+                targetOcclusion,
+                safeDt,
+                out _currentOcclusion,
+                out float occGain,
+                out float cutoffHz);
+            _spatial.VolumeLinear = _gain * SoundEffectRange.Gain(_request, dist) * occGain;
+            _spatial.AttenuationFilterCutoffHz = cutoffHz;
+            _spatial.AttenuationFilterDb = _currentOcclusion > 0.02f ? -14f * _currentOcclusion : 0f;
+        }
     }
 
     public bool Stop(long requestId = 0)
@@ -149,6 +173,9 @@ internal sealed class WorldSoundChannel
         _request = null;
         _followSource = null;
         _positioned = false;
+        _currentOcclusion = 0f;
+        _spatial.AttenuationFilterCutoffHz = AudioDirector.DryCutoffHz;
+        _spatial.AttenuationFilterDb = 0f;
         _flat.Stop();
         _flat.Stream = null;
         _spatial.Stop();

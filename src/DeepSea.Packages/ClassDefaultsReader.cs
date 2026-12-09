@@ -50,7 +50,7 @@ public sealed class ClassDefaultsReader
         "FOV", "SightDistance", "DefaultPitchDegrees", "StartHackedByPlayer", "bVisionEnabled",
         "AIBaseInspectionTimerAmount", "LensDamageMultiplierBone", "HackedSearchingSpotlightColor",
         "NotHackedSearchingSpotlightColor", "HackedSearchingSpotlightBrightness", "NotHackedSearchingSpotlightBrightness",
-        "LightCone", "LightRadius", "LightBrightness", "LightColor", "ShadowProjectionMask", "LifeSpan",
+        "LightCone", "LightRadius", "LightBrightness", "LightColor", "LightEffect", "LightPhase", "ShadowProjectionMask", "LifeSpan",
         "StartValue", "DurationValue", "EndValue", "ParameterName", "IntroDuration", "OutroDuration",
         "Duration", "FadeInTime", "FadeOutTime", "MaxBlurNearDepth", "FocalDepth", "MaxBlurFarDepth", "BlurMultiplier",
         "Settings", "AnimationName", "AnimationBehavior", "CategoryName", "RotationMotionType",

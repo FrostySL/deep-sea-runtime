@@ -14,18 +14,25 @@ public sealed class GodotMaterialFactory
     private readonly Dictionary<int, ImageTexture?> _textureCache = new();
     private readonly Dictionary<(int MaterialRef, bool ForceTwoSided), Material> _materialCache = new();
     private readonly Dictionary<(int MaterialRef, MaterialBlendMode Blend), Material> _firstPersonEffectMaterials = new();
+    private readonly Dictionary<string, int> _namedTextureRefCache = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Shader _pbrOpaque;
     private readonly Shader _pbrOpaque2S;
     private readonly Shader _pbrCutout;
     private readonly Shader _pbrTransparent;
+    private readonly Shader _pbrTransparent2S;
     private readonly Shader _pbrAdditive;
     private readonly Shader _modulate;
     private readonly Shader _waterShader;
+    private readonly Shader _oceanSurfaceShader;
     private readonly Shader _beamShader;
     private readonly Shader _refractionShader;
+    private readonly Shader _highlightOutlineShader;
+    private readonly Shader _projector35mmShader;
     internal const string FacingColorEmissionMeta = "facing_color_emission";
     private ImageTexture? _emissionWhite;
+    private ShaderMaterial? _highlightOutlineMaterial;
+    private BsmLevelData? _namedCacheLevel;
 
     public int DirectVramDxtCount { get; private set; }
     public int CpuFallbackTextureCount { get; private set; }
@@ -36,11 +43,15 @@ public sealed class GodotMaterialFactory
         _pbrOpaque2S = GD.Load<Shader>("res://shaders/PbrOpaque2S.gdshader");
         _pbrCutout = GD.Load<Shader>("res://shaders/PbrCutout.gdshader");
         _pbrTransparent = GD.Load<Shader>("res://shaders/PbrTransparent.gdshader");
+        _pbrTransparent2S = GD.Load<Shader>("res://shaders/PbrTransparent2S.gdshader");
         _pbrAdditive = GD.Load<Shader>("res://shaders/PbrAdditive.gdshader");
         _modulate = GD.Load<Shader>("res://shaders/Modulate.gdshader");
         _waterShader = GD.Load<Shader>("res://shaders/Water.gdshader");
+        _oceanSurfaceShader = GD.Load<Shader>("res://shaders/OceanSurface.gdshader");
         _beamShader = GD.Load<Shader>("res://shaders/LightBeam.gdshader");
         _refractionShader = GD.Load<Shader>("res://shaders/Refraction.gdshader");
+        _highlightOutlineShader = GD.Load<Shader>("res://shaders/HighlightOutline.gdshader");
+        _projector35mmShader = GD.Load<Shader>("res://shaders/Projector35mm.gdshader");
     }
 
     public static bool IsHiddenEditorMaterial(ResolvedMaterial m) =>
@@ -80,6 +91,151 @@ public sealed class GodotMaterialFactory
         return _materialCache[key] = created;
     }
 
+    public static Material CloneForDynamicLightBinding(Material source)
+    {
+        if (source is ShaderMaterial shaderMat)
+            return (ShaderMaterial)shaderMat.Duplicate(false);
+        return (Material)source.Duplicate(false);
+    }
+
+    public ShaderMaterial CreateHighlightOutlineMaterial()
+    {
+        if (_highlightOutlineMaterial is not null && GodotObject.IsInstanceValid(_highlightOutlineMaterial))
+            return _highlightOutlineMaterial;
+
+        var mat = new ShaderMaterial { Shader = _highlightOutlineShader };
+        mat.SetShaderParameter("outline_color", new Color(1.0f, 0.82f, 0.38f, 1.0f));
+        mat.SetShaderParameter("highlight_intensity", 1.0f);
+        mat.SetShaderParameter("rim_power", 2.6f);
+        return _highlightOutlineMaterial = mat;
+    }
+
+    public ShaderMaterial CreateProjector35mmMaterial()
+    {
+        var mat = new ShaderMaterial { Shader = _projector35mmShader };
+        mat.SetShaderParameter("has_slide_tex", false);
+        mat.SetShaderParameter("has_mask_tex", false);
+        mat.SetShaderParameter("lamp_on", 0f);
+        mat.SetShaderParameter("shutter_open", 0f);
+        mat.SetShaderParameter("flash_white", 0f);
+        mat.SetShaderParameter("time_sec", 0f);
+        mat.SetShaderParameter("invert_v", false);
+        return mat;
+    }
+
+    public ImageTexture? GetOrResolveEmissiveMaskByMaterialName(string materialName, BsmLevelData level)
+    {
+        if (string.IsNullOrWhiteSpace(materialName) || level is null)
+            return null;
+
+        string normalized = NormalizeObjectLookupName(materialName);
+        if (normalized.Length == 0)
+            return null;
+        string leaf = ExtractLeafName(normalized);
+
+        foreach (var mat in level.Materials.Values)
+        {
+            if (mat.EmissiveMaskRef > 0 &&
+                (string.Equals(mat.FullName, normalized, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ExtractLeafName(mat.FullName), leaf, StringComparison.OrdinalIgnoreCase)))
+            {
+                return GetTexture(mat.EmissiveMaskRef, level);
+            }
+        }
+        return null;
+    }
+
+    public ImageTexture? GetOrResolveTextureByName(string materialOrTextureName, BsmLevelData level)
+    {
+        if (string.IsNullOrWhiteSpace(materialOrTextureName) || level is null)
+            return null;
+
+        if (!ReferenceEquals(_namedCacheLevel, level))
+        {
+            _namedTextureRefCache.Clear();
+            _namedCacheLevel = level;
+        }
+
+        string normalized = NormalizeObjectLookupName(materialOrTextureName);
+        if (normalized.Length == 0)
+            return null;
+
+        if (_namedTextureRefCache.TryGetValue(normalized, out int cachedTexRef))
+            return cachedTexRef > 0 ? GetTexture(cachedTexRef, level) : null;
+
+        int resolvedTexRef = FindTextureRefByName(normalized, level);
+        _namedTextureRefCache[normalized] = resolvedTexRef;
+        return resolvedTexRef > 0 ? GetTexture(resolvedTexRef, level) : null;
+    }
+
+    private static int FindTextureRefByName(string normalized, BsmLevelData level)
+    {
+        string leaf = ExtractLeafName(normalized);
+
+        // 1) Exact FullName match in decoded textures
+        foreach (var (texRef, tex) in level.Textures)
+        {
+            if (string.Equals(tex.FullName, normalized, StringComparison.OrdinalIgnoreCase))
+                return texRef;
+        }
+
+        // 2) Exact FullName match in resolved materials
+        foreach (var mat in level.Materials.Values)
+        {
+            if (!string.Equals(mat.FullName, normalized, StringComparison.OrdinalIgnoreCase))
+                continue;
+            int matTex = PickMaterialTextureRef(mat);
+            if (matTex > 0)
+                return matTex;
+        }
+
+        // 3) Leaf name match in decoded textures
+        foreach (var (texRef, tex) in level.Textures)
+        {
+            if (string.Equals(ExtractLeafName(tex.FullName), leaf, StringComparison.OrdinalIgnoreCase))
+                return texRef;
+        }
+
+        // 4) Leaf name match in resolved materials
+        foreach (var mat in level.Materials.Values)
+        {
+            if (!string.Equals(ExtractLeafName(mat.FullName), leaf, StringComparison.OrdinalIgnoreCase))
+                continue;
+            int matTex = PickMaterialTextureRef(mat);
+            if (matTex > 0)
+                return matTex;
+        }
+
+        return 0;
+    }
+
+    private static int PickMaterialTextureRef(ResolvedMaterial m)
+    {
+        if (m.AlbedoTextureRef > 0) return m.AlbedoTextureRef;
+        if (m.EmissionTextureRef > 0) return m.EmissionTextureRef;
+        if (m.OpacityTextureRef > 0) return m.OpacityTextureRef;
+        return 0;
+    }
+
+    private static string NormalizeObjectLookupName(string raw)
+    {
+        string trimmed = raw.Trim();
+        int quoteStart = trimmed.IndexOf('\'');
+        if (quoteStart >= 0)
+        {
+            int quoteEnd = trimmed.LastIndexOf('\'');
+            if (quoteEnd > quoteStart + 1)
+                trimmed = trimmed[(quoteStart + 1)..quoteEnd].Trim();
+        }
+        return trimmed;
+    }
+
+    private static string ExtractLeafName(string name)
+    {
+        int dot = name.LastIndexOf('.');
+        return dot >= 0 && dot + 1 < name.Length ? name[(dot + 1)..] : name;
+    }
+
     internal Material GetFirstPersonEffect(int materialRef, BsmLevelData level, MaterialBlendMode? emitterBlend)
     {
         if (!level.Materials.TryGetValue(materialRef, out var source))
@@ -102,7 +258,7 @@ public sealed class GodotMaterialFactory
                 OpacityChannel = source.OpacityTextureRef != 0 ? source.OpacityChannel : source.EmissiveMaskChannel
             };
         }
-        var material = BuildPbrMaterial(display, level);
+        var material = BuildPbrMaterial(display, level, isFirstPersonEffect: true);
         material.ResourceName = source.FullName;
         return _firstPersonEffectMaterials[key] = material;
     }
@@ -112,7 +268,11 @@ public sealed class GodotMaterialFactory
         var mat = new ShaderMaterial { Shader = _refractionShader };
         var norm = GetTexture(m.NormalTextureRef, level);
         mat.SetShaderParameter("has_normal", norm is not null);
-        if (norm is not null) mat.SetShaderParameter("normal_tex", norm);
+        if (norm is not null)
+        {
+            mat.SetShaderParameter("normal_tex", norm);
+            mat.SetShaderParameter("normal_is_dxt5n", IsDxt5nTexture(m.NormalTextureRef, level));
+        }
         var op = GetTexture(m.OpacityTextureRef, level);
         mat.SetShaderParameter("has_opacity", op is not null);
         if (op is not null)
@@ -126,11 +286,81 @@ public sealed class GodotMaterialFactory
 
     private Material BuildWaterMaterial(ResolvedMaterial m, BsmLevelData level)
     {
-        var mat = new ShaderMaterial { Shader = _waterShader };
         var norm = GetTexture(m.NormalTextureRef, level);
+        var pan = m.DiffuseUvAnimator is { } anim
+            ? new Vector2(anim.UPan, anim.VPan)
+            : Vector2.Zero;
+
+        // 1) Opaque dark reflective ocean surface (e.g. OilyOcean_Shader / Ocean_Cube):
+        //    no albedo or opacity mask, dark authored DiffuseColor, animated wave normals ->
+        //    opaque depth draw conceals sunken submerged props and enables real Forward+ SSR reflections.
+        bool isOpaqueDarkOcean =
+            m.AlbedoTextureRef == 0 &&
+            m.OpacityTextureRef == 0 &&
+            m.NormalTextureRef > 0 &&
+            m.DiffuseColor.R < 32 &&
+            m.DiffuseColor.G < 32 &&
+            m.DiffuseColor.B < 32;
+        if (isOpaqueDarkOcean)
+        {
+            var oceanMat = new ShaderMaterial { Shader = _oceanSurfaceShader };
+            oceanMat.SetShaderParameter("has_normal", norm is not null);
+            if (norm is not null)
+            {
+                oceanMat.SetShaderParameter("normal_tex", norm);
+                oceanMat.SetShaderParameter("normal_is_dxt5n", IsDxt5nTexture(m.NormalTextureRef, level));
+            }
+            var spec = GetTexture(m.SpecularTextureRef, level);
+            oceanMat.SetShaderParameter("has_spec", spec is not null);
+            if (spec is not null) oceanMat.SetShaderParameter("spec_tex", spec);
+            if (pan.LengthSquared() > 1e-6f)
+                oceanMat.SetShaderParameter("uv_pan_speed", pan);
+            return oceanMat;
+        }
+
+        var mat = new ShaderMaterial { Shader = _waterShader };
         mat.SetShaderParameter("has_normal", norm is not null);
-        if (norm is not null) mat.SetShaderParameter("normal_tex", norm);
-        mat.SetShaderParameter("water_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, Math.Clamp(m.Opacity, 0.55f, 0.9f)));
+        if (norm is not null)
+        {
+            mat.SetShaderParameter("normal_tex", norm);
+            mat.SetShaderParameter("normal_is_dxt5n", IsDxt5nTexture(m.NormalTextureRef, level));
+        }
+        if (pan.LengthSquared() > 1e-6f)
+            mat.SetShaderParameter("uv_pan_speed", pan);
+
+        // 2) Underwater surface underside (e.g. OceanUnderwater_Shader):
+        //    no albedo/opacity mask, specular map present, mid-gray DiffuseColor ->
+        //    Snell's window wavy refractive ocean ceiling from beneath the water.
+        bool isUnderwaterUnderside =
+            m.AlbedoTextureRef == 0 &&
+            m.OpacityTextureRef == 0 &&
+            m.SpecularTextureRef > 0 &&
+            m.DiffuseColor.R >= 64;
+        if (isUnderwaterUnderside)
+        {
+            mat.RenderPriority = 2;
+            mat.SetShaderParameter("is_underwater_underside", true);
+            mat.SetShaderParameter("water_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, Math.Clamp(m.Opacity, 0.65f, 0.96f)));
+            return mat;
+        }
+
+        // 3) Textured swirling foam / bubble / cascade fluids (e.g. BubblesIntro_Shader, WindowSpew, StairPour)
+        //    and opacity-masked floor puddles/sheets (e.g. RoundPuddleCalm, FloorFlowA).
+        var alb = GetTexture(m.AlbedoTextureRef, level);
+        var op = GetTexture(m.OpacityTextureRef, level);
+        mat.SetShaderParameter("has_albedo", alb is not null);
+        if (alb is not null) mat.SetShaderParameter("albedo_tex", alb);
+        mat.SetShaderParameter("has_opacity", op is not null);
+        if (op is not null)
+        {
+            mat.SetShaderParameter("opacity_tex", op);
+            mat.SetShaderParameter("opacity_ch", m.OpacityChannel);
+        }
+        bool isTexturedFoam = alb is not null && op is not null;
+        if (isTexturedFoam)
+            mat.RenderPriority = 3;
+        mat.SetShaderParameter("is_textured_foam", isTexturedFoam);
+        mat.SetShaderParameter("water_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, Math.Clamp(m.Opacity, 0.55f, 0.92f)));
         return mat;
     }
 
@@ -141,13 +371,23 @@ public sealed class GodotMaterialFactory
         mat.SetShaderParameter("has_beam_tex", tex is not null);
         if (tex is not null) mat.SetShaderParameter("beam_tex", tex);
         mat.SetShaderParameter("beam_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
-        mat.SetShaderParameter("beam_energy", Math.Clamp(m.EmissiveBrightness * 0.35f, 0.08f, 0.55f));
+        float beamEnergy = m.EmissiveBrightness <= 0.85f
+            ? Math.Clamp(m.EmissiveBrightness * 0.48f, 0.14f, 0.58f)
+            : (m.EmissiveBrightness <= 1.5f
+                ? Math.Clamp(0.68f + (m.EmissiveBrightness - 0.85f) * 0.40f, 0.68f, 0.80f)
+                : (m.EmissiveBrightness >= 2.5f
+                    ? Math.Clamp(0.28f + MathF.Log2(m.EmissiveBrightness) * 0.040f, 0.28f, 0.39f)
+                    : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.66f)));
+        mat.SetShaderParameter("beam_energy", beamEnergy);
+        ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true);
         return mat;
     }
 
-    private Material BuildPbrMaterial(ResolvedMaterial m, BsmLevelData level)
+    private Material BuildPbrMaterial(ResolvedMaterial m, BsmLevelData level, bool isFirstPersonEffect = false)
     {
-        bool isGlass = m.ShaderKind == MaterialShaderKind.Glass;
+        bool isGlass = m.ShaderKind == MaterialShaderKind.Glass ||
+                       (m.BlendMode == MaterialBlendMode.Transparent &&
+                        m.SurfaceType is "ThickGlass" or "ThinGlass" or "ExteriorGlass" or "Glass");
 
         if (m.BlendMode == MaterialBlendMode.Modulate)
         {
@@ -174,20 +414,33 @@ public sealed class GodotMaterialFactory
                 addMat.SetShaderParameter("opacity_ch", m.OpacityChannel);
             }
             addMat.SetShaderParameter("diffuse_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
-            addMat.SetShaderParameter("energy", Math.Clamp(m.EmissiveBrightness > 0 ? m.EmissiveBrightness * 0.45f : 0.45f, 0.12f, 1.2f));
+            float maxEnergy = isFirstPersonEffect ? 1.85f : 4.0f;
+            addMat.SetShaderParameter("energy", Math.Clamp(m.EmissiveBrightness > 0 ? m.EmissiveBrightness * 0.45f : 0.45f, 0.12f, maxEnergy));
+            addMat.SetShaderParameter("compress_hdr", !isFirstPersonEffect);
+            ApplyMaterialAnimators(addMat, m, preferEmissiveAnimator: true, isAdditive: true);
             return addMat;
         }
+
+        // Opaque-backed emissive neon signs authored with BlendMode.Transparent (e.g. NeonA_New)
+        // must write to the depth buffer so additive LightBeams behind the sign never bleed through.
+        bool isOpaqueBackedEmissiveSign = !isGlass &&
+                                          m.BlendMode == MaterialBlendMode.Transparent &&
+                                          m.EmissionTextureRef > 0 &&
+                                          m.EmissiveBrightness >= 2.0f;
 
         Shader shader = m.BlendMode switch
         {
             MaterialBlendMode.Cutout => _pbrCutout,
-            MaterialBlendMode.Transparent => _pbrTransparent,
-            _ when isGlass => _pbrTransparent,
+            MaterialBlendMode.Transparent when isOpaqueBackedEmissiveSign => _pbrCutout,
+            MaterialBlendMode.Transparent => m.TwoSided ? _pbrTransparent2S : _pbrTransparent,
+            _ when isGlass => m.TwoSided ? _pbrTransparent2S : _pbrTransparent,
             _ when m.TwoSided => _pbrOpaque2S,
             _ => _pbrOpaque
         };
 
         var mat = new ShaderMaterial { Shader = shader };
+        if (isOpaqueBackedEmissiveSign)
+            mat.SetShaderParameter("alpha_scissor", 0.06f);
         mat.SetShaderParameter("diffuse_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
 
         if (GetTexture(m.AlbedoTextureRef, level) is { } albedo)
@@ -200,28 +453,32 @@ public sealed class GodotMaterialFactory
         {
             mat.SetShaderParameter("has_normal", true);
             mat.SetShaderParameter("normal_tex", normal);
+            mat.SetShaderParameter("normal_is_dxt5n", IsDxt5nTexture(m.NormalTextureRef, level));
         }
 
-        if (GetTexture(m.SpecularMaskRef, level) is { } specMask)
+        bool hasBoundSpecMask = false;
+        if (!IsDxt5nTexture(m.SpecularMaskRef, level) && GetTexture(m.SpecularMaskRef, level) is { } specMask)
         {
             mat.SetShaderParameter("has_spec_mask", true);
             mat.SetShaderParameter("spec_mask_tex", specMask);
-            mat.SetShaderParameter("spec_mask_ch", m.SpecularMaskChannel);
+            mat.SetShaderParameter("spec_mask_ch", ResolveMaskChannel(m.SpecularMaskRef, m.SpecularMaskChannel, m.NormalTextureRef, level));
+            hasBoundSpecMask = true;
         }
-        else if (GetTexture(m.SpecularTextureRef, level) is { } specTex)
+        else if (!IsDxt5nTexture(m.SpecularTextureRef, level) && GetTexture(m.SpecularTextureRef, level) is { } specTex)
         {
             // UE2.5 materials can store specular intensity in SpecularColorMap.
             // Bind it with channel = -1 (luminance) so matte cloth/skin stays matte while buckles/highlights stay crisp!
             mat.SetShaderParameter("has_spec_mask", true);
             mat.SetShaderParameter("spec_mask_tex", specTex);
             mat.SetShaderParameter("spec_mask_ch", -1);
+            hasBoundSpecMask = true;
         }
 
-        if (GetTexture(m.GlossMaskRef, level) is { } glossMask)
+        if (!IsDxt5nTexture(m.GlossMaskRef, level) && GetTexture(m.GlossMaskRef, level) is { } glossMask)
         {
             mat.SetShaderParameter("has_gloss_mask", true);
             mat.SetShaderParameter("gloss_mask_tex", glossMask);
-            mat.SetShaderParameter("gloss_mask_ch", m.GlossMaskChannel);
+            mat.SetShaderParameter("gloss_mask_ch", ResolveMaskChannel(m.GlossMaskRef, m.GlossMaskChannel, m.NormalTextureRef, level));
         }
 
         // Convert BioShock UE2.5 Glossiness + SpecularBrightness into physically-grounded PBR Roughness, Metallic & Specular.
@@ -230,28 +487,65 @@ public sealed class GodotMaterialFactory
         float glossNorm = Math.Clamp((float)Math.Log2(Math.Max(2f, m.Glossiness)) / 8.0f, 0f, 1f) * MathF.Sqrt(specFactor);
         float roughness = Math.Clamp(0.94f - glossNorm * 0.56f - specFactor * 0.10f, 0.24f, 0.96f);
 
-        bool looksCharacterOrSkin = m.ShaderKind == MaterialShaderKind.Facing ||
-                                    ContainsAny(m.FullName, "agg_", "aggressor", "toasty", "rosebud", "ladysmith",
-                                        "babyjane", "thug", "splicer", "gatherer", "cohen", "steinman", "atlas",
-                                        "ryan", "skin", "face", "hair", "hand", "human", "corpse", "body");
-        bool looksMatteTextileOrStone = ContainsAny(m.FullName, "carpet", "rug", "cloth", "fabric", "velvet",
+        string leafName = ExtractLeafName(m.FullName);
+        bool isMetalSurfaceType = m.SurfaceType is "ThickMetal" or "ThinMetal" or "ElectricalMetal" or "Metal";
+        bool isStoneSurfaceType = m.SurfaceType is "Stone" or "Concrete";
+        bool looksStatueOrDecorativeMetal = ContainsAny(leafName, "bust", "statue", "plaque", "medallion", "trophy");
+        bool looksCharacterOrSkin = !isMetalSurfaceType && !looksStatueOrDecorativeMetal &&
+                                    (m.ShaderKind == MaterialShaderKind.Facing ||
+                                     ContainsAny(leafName, "agg_", "aggressor", "toasty", "rosebud", "ladysmith",
+                                         "babyjane", "thug", "splicer", "gatherer", "cohen", "steinman", "atlas",
+                                         "ryan", "skin", "face", "hair", "hand", "human", "corpse", "body"));
+        bool looksExplicitNonMetal = ContainsAny(leafName, "travertine", "granite", "marble", "stone", "slate",
+                                         "concrete", "plaster", "stucco", "brick", "carpet", "rug", "cloth",
+                                         "fabric", "wood", "mahogany", "oak", "paper", "cardboard", "wall_",
+                                         "bench", "seat", "cushion", "interior");
+        bool hasSpecDetail = m.SpecularBrightness >= 1.5f || m.SpecularTextureRef > 0 || m.SpecularMaskRef > 0;
+        bool looksMatteTextileOrStone = ContainsAny(leafName, "carpet", "rug", "cloth", "fabric", "velvet",
                                             "curtain", "drape", "paper", "poster", "cardboard", "book", "wood",
-                                            "plaster", "stucco", "brick", "concrete", "dirt", "rubble", "debris",
-                                            "leather", "luggage", "suitcase", "couch", "sofa", "chair", "bed",
-                                            "towel", "pillow", "mattress", "canvas", "chalk", "wall_");
-        bool looksPolishedStone = ContainsAny(m.FullName, "marble", "granite", "tile", "porcelain", "ceramic");
+                                            "mahogany", "oak", "plaster", "stucco", "brick", "dirt", "rubble", "debris",
+                                            "leather", "luggage", "suitcase", "couch", "sofa", "chair", "bench", "bed",
+                                            "towel", "pillow", "mattress", "canvas", "chalk", "wall_") ||
+                                        (ContainsAny(leafName, "concrete") && !hasSpecDetail);
+        bool looksRoughMasonryOrConcrete = ContainsAny(leafName, "masonry", "scumble", "heavygranite", "granitebrick",
+                                               "granite", "travertine", "slate", "stone", "concrete") &&
+                                           !ContainsAny(leafName, "polished", "wet", "marble", "tile", "porcelain", "ceramic");
+        bool isClothSurfaceType = m.SurfaceType is "ThickCloth" or "ThinCloth" or "Carpet";
+        bool looksWetOrPolishedStone = !isClothSurfaceType &&
+                                       (ContainsAny(leafName, "marble", "tile", "porcelain", "ceramic", "wet", "polished") ||
+                                        (isStoneSurfaceType && hasSpecDetail && !looksRoughMasonryOrConcrete));
+        bool looksWetCloth = isClothSurfaceType && ContainsAny(leafName, "wet");
         bool looksMetallic = !looksCharacterOrSkin && !looksMatteTextileOrStone &&
-                             ContainsAny(m.FullName, "metal", "brass", "gold", "chrome", "steel", "pipe",
-                                 "iron", "copper", "bronze", "bathysphere", "bouncer", "drill", "wrench",
-                                 "pistol", "gunmetal", "shutter", "elevator", "grate", "grille", "railing", "gear");
+                             ((isMetalSurfaceType && !looksExplicitNonMetal) ||
+                              looksStatueOrDecorativeMetal ||
+                              ContainsAny(leafName, "metal", "brass", "gold", "chrome", "steel", "pipe",
+                                  "iron", "copper", "bronze", "bathysphere", "bouncer", "drill", "wrench",
+                                  "pistol", "gunmetal", "shutter", "elevator", "grate", "grille", "railing", "gear"));
 
         if (isGlass)
         {
-            mat.SetShaderParameter("base_roughness", 0.08f);
-            mat.SetShaderParameter("base_metallic", 0.10f);
-            mat.SetShaderParameter("opacity_scale", 0.55f);
+            bool selfChannelGlassMask = m.OpacityTextureRef > 0 &&
+                                        m.OpacityTextureRef == m.AlbedoTextureRef &&
+                                        m.OpacityChannel != 0;
+            var glass = DeepSea.Core.Ue2PbrMaterialRules.ComputeGlassParameters(m.DistortionStrength, selfChannelGlassMask);
+            mat.SetShaderParameter("base_roughness", glass.Roughness);
+            mat.SetShaderParameter("base_metallic", glass.Metallic);
+            mat.SetShaderParameter("base_specular", glass.Specular);
+            mat.SetShaderParameter("opacity_scale", glass.OpacityScale);
+            mat.SetShaderParameter("glass_fresnel", glass.Fresnel);
+            mat.SetShaderParameter("glass_grime_power", glass.GrimePower);
+            mat.SetShaderParameter("glass_backlight", glass.Backlight);
+            mat.SetShaderParameter("glass_tint", new Vector3(glass.TintR, glass.TintG, glass.TintB));
         }
-        else if (looksMatteTextileOrStone && !looksPolishedStone)
+        else if (looksWetCloth)
+        {
+            // Waterlogged cloth/leather debris (e.g. Debris_Luggage*_Wet with high legacy Phong
+            // specBr=20, gloss=512) retains subtle damp sheen without turning into glowing plastic.
+            mat.SetShaderParameter("base_roughness", 0.78f);
+            mat.SetShaderParameter("base_metallic", 0.0f);
+            mat.SetShaderParameter("base_specular", 0.12f);
+        }
+        else if (looksMatteTextileOrStone && !looksWetOrPolishedStone)
         {
             mat.SetShaderParameter("base_roughness", Math.Clamp(MathF.Max(roughness, 0.85f), 0.85f, 0.96f));
             mat.SetShaderParameter("base_metallic", 0.0f);
@@ -266,15 +560,37 @@ public sealed class GodotMaterialFactory
         }
         else if (looksMetallic)
         {
-            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.68f, 0.22f, 0.58f));
-            mat.SetShaderParameter("base_metallic", 0.68f);
-            mat.SetShaderParameter("base_specular", 0.55f);
+            // Keep weathered UE2-to-PBR metals moderate in metallic response when no baked
+            // environment reflection probes exist so dark interiors and shafts retain diffuse detail.
+            // High-gloss colored-specular metals (e.g. gold/bronze embossed doors with SpecularColor
+            // tint, SpecularBrightness >= 5, Glossiness >= 64) use decorative brass/bronze tuning.
+            var scMetal = m.SpecularColor;
+            float metalSpecSpread = MathF.Max(
+                MathF.Abs(scMetal.Rf - scMetal.Gf),
+                MathF.Max(MathF.Abs(scMetal.Gf - scMetal.Bf), MathF.Abs(scMetal.Rf - scMetal.Bf)));
+            bool highGlossTintedMetal = isMetalSurfaceType && m.SpecularBrightness >= 5.0f &&
+                                        m.Glossiness >= 64f && metalSpecSpread > 0.15f;
+            bool decorativeMetal = looksStatueOrDecorativeMetal ||
+                                   highGlossTintedMetal ||
+                                   ContainsAny(leafName, "brass", "bronze", "gold", "chrome", "lamp");
+            float metalBase = highGlossTintedMetal ? 0.46f : (decorativeMetal ? 0.42f : 0.28f);
+            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * (highGlossTintedMetal ? 0.58f : 0.68f), 0.22f, 0.52f));
+            mat.SetShaderParameter("base_metallic", metalBase);
+            mat.SetShaderParameter("base_specular", Math.Clamp((highGlossTintedMetal ? 0.48f : 0.42f) + specFactor * 0.18f, 0.40f, 0.64f));
         }
-        else if (looksPolishedStone)
+        else if (looksWetOrPolishedStone)
         {
-            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.88f, 0.34f, 0.68f));
+            mat.SetShaderParameter("base_roughness", Math.Clamp(roughness * 0.84f, 0.34f, 0.66f));
             mat.SetShaderParameter("base_metallic", 0.0f);
-            mat.SetShaderParameter("base_specular", Math.Clamp(0.24f + specFactor * 0.22f, 0.22f, 0.46f));
+            mat.SetShaderParameter("base_specular", Math.Clamp(0.24f + specFactor * 0.20f, 0.22f, 0.44f));
+        }
+        else if (looksRoughMasonryOrConcrete)
+        {
+            // Keep architectural stone/granite masonry blocks subtly satin-matte so nearby point
+            // lights do not stamp mirror-like circular specular glare hotspots onto stone walls.
+            mat.SetShaderParameter("base_roughness", Math.Clamp(0.62f + (1f - glossNorm) * 0.24f, 0.60f, 0.86f));
+            mat.SetShaderParameter("base_metallic", 0.0f);
+            mat.SetShaderParameter("base_specular", Math.Clamp(0.14f + specFactor * 0.14f, 0.12f, 0.28f));
         }
         else
         {
@@ -284,7 +600,7 @@ public sealed class GodotMaterialFactory
             mat.SetShaderParameter("base_specular", Math.Clamp(0.12f + specFactor * 0.28f, 0.10f, 0.42f));
         }
 
-        if (!isGlass && m.BlendMode == MaterialBlendMode.Transparent)
+        if (!isGlass && !isOpaqueBackedEmissiveSign && m.BlendMode == MaterialBlendMode.Transparent)
             mat.SetShaderParameter("opacity_scale", Math.Clamp(m.Opacity, 0.25f, 0.92f));
 
         if (m.BlendMode is MaterialBlendMode.Cutout or MaterialBlendMode.Transparent || isGlass)
@@ -298,28 +614,60 @@ public sealed class GodotMaterialFactory
         }
 
         // Exact masked emission: never light up entire pillars/frames when EmissiveMask selects only a tiny sconce!
+        bool boundEmissiveMask = false;
         bool maskedColorEmission = m.HasFacingColorEmission && m.EmissiveMaskRef > 0;
-        if ((m.EmissionTextureRef > 0 || maskedColorEmission) && m.EmissiveBrightness > 0.01f)
+        bool windowColorEmission = isGlass && m.HasWindowColorEmission && m.EmissiveMaskRef > 0;
+        if ((m.EmissionTextureRef > 0 || maskedColorEmission || windowColorEmission) && m.EmissiveBrightness > 0.01f)
         {
-            var emTex = maskedColorEmission ? GetEmissionWhite() : GetTexture(m.EmissionTextureRef, level);
+            var emTex = (maskedColorEmission || windowColorEmission) ? GetEmissionWhite() : GetTexture(m.EmissionTextureRef, level);
             var emMask = m.EmissiveMaskRef > 0 ? GetTexture(m.EmissiveMaskRef, level) : null;
             bool maskMissing = m.EmissiveMaskRef > 0 && emMask is null;
 
             if (emTex is not null && !maskMissing)
             {
+                bool hasDedicatedEmissionMap = m.EmissionTextureRef > 0 && m.EmissionTextureRef != m.AlbedoTextureRef;
+                Color emissiveColor;
+                float emissiveEnergy;
+                if (windowColorEmission)
+                {
+                    // Architectural frosted WindowShader materials (e.g. TunnelGlassDist_Shader) author a
+                    // dark sRGB EmissiveColor + EmissiveMask to provide subtle backlit seafoam-teal glow.
+                    float r = Math.Clamp(m.EmissiveColor.Rf, 0f, 1f);
+                    float g = Math.Clamp(m.EmissiveColor.Gf, 0f, 1f);
+                    float b = Math.Clamp(m.EmissiveColor.Bf, 0f, 1f);
+                    float peak = MathF.Max(0.01f, MathF.Max(r, MathF.Max(g, b)));
+                    emissiveColor = new Color(r / peak, g / peak, b / peak, 1f);
+                    emissiveEnergy = Math.Clamp(peak * m.EmissiveBrightness * 1.45f, 0.12f, 0.42f);
+                }
+                else
+                {
+                    var emParams = DeepSea.Core.Ue2PbrMaterialRules.ComputeEmissiveParameters(
+                        m.EmissiveColor, m.EmissiveBrightness, emMask is not null || hasDedicatedEmissionMap, maskedColorEmission);
+                    emissiveColor = new Color(emParams.ColorR, emParams.ColorG, emParams.ColorB, 1f);
+                    emissiveEnergy = emParams.Energy;
+                }
+
                 mat.SetShaderParameter("has_emissive", true);
                 mat.SetShaderParameter("emissive_tex", emTex);
-                mat.SetShaderParameter("emissive_color", new Color(m.EmissiveColor.Rf, m.EmissiveColor.Gf, m.EmissiveColor.Bf, 1f));
-                mat.SetShaderParameter("emissive_energy", maskedColorEmission
-                    ? m.EmissiveBrightness : Math.Clamp(m.EmissiveBrightness * 0.45f, 0.22f, 3.0f));
+                mat.SetShaderParameter("emissive_color", emissiveColor);
+                mat.SetShaderParameter("emissive_energy", emissiveEnergy);
                 if (maskedColorEmission) mat.SetMeta(FacingColorEmissionMeta, true);
                 if (emMask is not null)
                 {
                     mat.SetShaderParameter("has_emissive_mask", true);
                     mat.SetShaderParameter("emissive_mask_tex", emMask);
                     mat.SetShaderParameter("emissive_mask_ch", m.EmissiveMaskChannel);
+                    boundEmissiveMask = true;
                 }
             }
+        }
+
+        if (!boundEmissiveMask && m.EmissiveMaskRef > 0 && (shader == _pbrOpaque || shader == _pbrOpaque2S) &&
+            GetTexture(m.EmissiveMaskRef, level) is { } dynamicEmMask)
+        {
+            mat.SetShaderParameter("has_emissive_mask", true);
+            mat.SetShaderParameter("emissive_mask_tex", dynamicEmMask);
+            mat.SetShaderParameter("emissive_mask_ch", m.EmissiveMaskChannel);
         }
 
         // FacingShader grazing-angle Fresnel rim highlight — keep subtle so skin/cloth doesn't look like shiny latex!
@@ -334,7 +682,56 @@ public sealed class GodotMaterialFactory
             }
         }
 
+        if (shader == _pbrOpaque || shader == _pbrOpaque2S)
+        {
+            if (hasBoundSpecMask)
+            {
+                float maskGain = DeepSea.Core.Ue2PbrMaterialRules.ComputeSpecularMaskGain(m.SpecularBrightness);
+                if (looksWetCloth)
+                    maskGain = MathF.Min(maskGain, 1.15f);
+                mat.SetShaderParameter("spec_mask_gain", maskGain);
+            }
+            // UE2 tinted SpecularColor (e.g. warm golden specular on wet shaft stone/relief metal
+            // and brass medallions) tints direct specular reflection in light() without altering
+            // neutral white materials.
+            var sc = m.SpecularColor;
+            float specTintSpread = MathF.Max(MathF.Abs(sc.Rf - sc.Gf), MathF.Max(MathF.Abs(sc.Gf - sc.Bf), MathF.Abs(sc.Rf - sc.Bf)));
+            if (specTintSpread > 0.08f && m.SpecularBrightness >= 1.0f && (sc.R > 0 || sc.G > 0 || sc.B > 0))
+            {
+                float peak = MathF.Max(0.001f, MathF.Max(sc.Rf, MathF.Max(sc.Gf, sc.Bf)));
+                mat.SetShaderParameter("specular_color_tint", new Vector3(sc.Rf / peak, sc.Gf / peak, sc.Bf / peak));
+                mat.SetShaderParameter("specular_tint_strength", Math.Clamp(0.55f + specFactor * 0.38f, 0.55f, 0.93f));
+                float specBoost = 1.0f + Math.Clamp(MathF.Log2(MathF.Max(1.0f, m.SpecularBrightness)) * 0.38f, 0f, 1.45f);
+                mat.SetShaderParameter("specular_energy_boost", specBoost);
+            }
+            ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false);
+        }
+
         return mat;
+    }
+
+    private static void ApplyMaterialAnimators(
+        ShaderMaterial mat, ResolvedMaterial m, bool preferEmissiveAnimator, bool isAdditive = false)
+    {
+        var anim = preferEmissiveAnimator
+            ? (m.EmissiveUvAnimator ?? m.DiffuseUvAnimator)
+            : (m.DiffuseUvAnimator ?? m.EmissiveUvAnimator);
+        if (anim is not null)
+        {
+            mat.SetShaderParameter("uv_pan_speed", new Vector2(anim.UPan, anim.VPan));
+            float oscU = anim.ScaleWaveformU > 0 ? Math.Clamp(anim.ScaleU, 0f, 2f) : 0f;
+            float oscV = anim.ScaleWaveformV > 0 ? Math.Clamp(anim.ScaleV, 0f, 2f) : 0f;
+            mat.SetShaderParameter("uv_scale_amp", new Vector2(oscU, oscV));
+            mat.SetShaderParameter("uv_rotate_speed", anim.RotateSpeedRadPerSec);
+        }
+
+        if (m.EmissiveColorCycle is { Colors.Count: >= 2 } cycle)
+        {
+            var pair = DeepSea.Core.Ue2PbrMaterialRules.ComputeColorCyclePair(cycle.Colors, isAdditive);
+            mat.SetShaderParameter("color_cycle_a", new Color(pair.ColorA.Rf, pair.ColorA.Gf, pair.ColorA.Bf, 1f));
+            mat.SetShaderParameter("color_cycle_b", new Color(pair.ColorB.Rf, pair.ColorB.Gf, pair.ColorB.Bf, 1f));
+            mat.SetShaderParameter("color_cycle_freq", 1f / Math.Max(0.05f, cycle.DurationSeconds));
+        }
     }
 
     private ImageTexture GetEmissionWhite()
@@ -344,6 +741,15 @@ public sealed class GodotMaterialFactory
         pixel.Fill(Colors.White);
         return _emissionWhite = ImageTexture.CreateFromImage(pixel);
     }
+
+    private static int ResolveMaskChannel(int textureRef, int rawChannel, int normalTextureRef, BsmLevelData level)
+    {
+        PackagePixelFormat? format = level.Textures.TryGetValue(textureRef, out var tex) ? tex.Format : null;
+        return DeepSea.Core.Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(textureRef, rawChannel, normalTextureRef, format);
+    }
+
+    private static bool IsDxt5nTexture(int textureRef, BsmLevelData level) =>
+        textureRef > 0 && level.Textures.TryGetValue(textureRef, out var tex) && tex.Format == PackagePixelFormat.Dxt5n;
 
     private static bool ContainsAny(string text, params string[] tokens)
     {
@@ -384,7 +790,8 @@ public sealed class GodotMaterialFactory
         {
             case PackagePixelFormat.Dxt1: fmt = Image.Format.Dxt1; break;
             case PackagePixelFormat.Dxt3: fmt = Image.Format.Dxt3; break;
-            case PackagePixelFormat.Dxt5: fmt = Image.Format.Dxt5; break;
+            case PackagePixelFormat.Dxt5:
+            case PackagePixelFormat.Dxt5n: fmt = Image.Format.Dxt5; break;
             case PackagePixelFormat.Rgba8:
                 // UE2.5 stores BGRA8; swap B <-> R for Godot RGBA8
                 var rgba = new byte[data.Length];

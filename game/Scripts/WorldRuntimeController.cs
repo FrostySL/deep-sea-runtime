@@ -10,6 +10,7 @@ namespace DeepSea.Game;
 public sealed class WorldRuntimeController : IScriptWorldHost
 {
     private readonly BsmLevelData _level;
+    private readonly GodotLevelBuilder.BuiltLevel? _builtLevel;
     private readonly Dictionary<int, List<Node3D>> _actorNodes;
     private readonly ScriptedPropDynamics _propDynamics;
     private readonly Dictionary<int, ArrayMesh> _sharedStaticMeshes;
@@ -33,6 +34,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly AudioDiaryPlayback _diaries;
     private readonly PickupInteraction _pickupInteraction;
     private readonly SetpieceSceneBuilder _setpieceBuilder;
+    private readonly AliveSetpieceSpawner _aliveSpawner;
     private readonly SetpiecePlayback _setpiecePlayback;
     private readonly List<SetpieceRigState> _setpieces = new();
     private readonly Dictionary<int, SetpieceRigState> _setpiecesByRef = new();
@@ -40,11 +42,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly ActorNodeLookup _actors;
     private readonly SceneLocationLookup _locations;
     private readonly RootMotionTrackLookup _rootMotionTracks;
-    private readonly AnimatedLightRuntime _animatedLights = new();
+    private readonly AnimatedLightRuntime _animatedLights;
+    private readonly Dictionary<long, (Light3D Node, int LightRef)> _effectLights = new();
+    private readonly Dictionary<long, Node3D> _effectMeshes = new();
+    private readonly Dictionary<long, Node3D> _effectBoneAnchors = new();
     private readonly Dictionary<Node3D, SpotLight3D> _cameraSpotlights = new();
     private readonly ScriptActionWaits _actionWaits;
     private readonly Predicate<WorldActionRequest> _isWaitingForAction;
     private readonly HashSet<int> _dispatchedWorldActions = new();
+    private readonly HashSet<int> _triggerRefs = new();
     private readonly TriggerVolumeRuntime _triggerVolumes;
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
 
@@ -53,6 +59,81 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly RadioLogPlayback _radioLogs;
     private Vector3 _lastPlayerPos;
     private bool _playerOnFloor = true;
+    private readonly List<MeshInstance3D> _highlightedMeshes = new();
+    private ShaderMaterial? _highlightOutlineMat;
+
+    private sealed class ProjectorSurfaceBinding
+    {
+        public MeshInstance3D Instance { get; }
+        public int SurfaceSlot { get; }
+        public ShaderMaterial Material { get; }
+        public Vector3 SurfaceLocalCenter { get; }
+        public Vector3 SurfaceLocalRight { get; }
+        public bool OverrideActive { get; set; }
+
+        public ProjectorSurfaceBinding(MeshInstance3D instance, int surfaceSlot, ShaderMaterial material)
+        {
+            Instance = instance;
+            SurfaceSlot = surfaceSlot;
+            Material = material;
+            (SurfaceLocalCenter, SurfaceLocalRight) = ComputeSurfaceLocalFrame(instance, surfaceSlot);
+        }
+
+        private static (Vector3 Center, Vector3 Right) ComputeSurfaceLocalFrame(MeshInstance3D instance, int surfaceSlot)
+        {
+            Vector3 fallbackCenter = instance.GetAabb().GetCenter();
+            if (instance.Mesh is null || surfaceSlot < 0 || surfaceSlot >= instance.Mesh.GetSurfaceCount())
+                return (fallbackCenter, Vector3.Right);
+
+            var arrays = instance.Mesh.SurfaceGetArrays(surfaceSlot);
+            if (arrays.Count <= (int)Mesh.ArrayType.Vertex)
+                return (fallbackCenter, Vector3.Right);
+
+            var verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            if (verts is null || verts.Length == 0)
+                return (fallbackCenter, Vector3.Right);
+
+            Vector3 min = verts[0];
+            Vector3 max = verts[0];
+            for (int i = 1; i < verts.Length; i++)
+            {
+                min = min.Min(verts[i]);
+                max = max.Max(verts[i]);
+            }
+            Vector3 center = (min + max) * 0.5f;
+
+            Vector3 localRight = Vector3.Right;
+            if (arrays.Count > (int)Mesh.ArrayType.TexUV)
+            {
+                var uvs = arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array();
+                if (uvs is not null && uvs.Length == verts.Length)
+                {
+                    Vector3 leftSum = Vector3.Zero, rightSum = Vector3.Zero;
+                    int leftCnt = 0, rightCnt = 0;
+                    for (int i = 0; i < verts.Length; i++)
+                    {
+                        if (uvs[i].X <= 0.35f) { leftSum += verts[i]; leftCnt++; }
+                        else if (uvs[i].X >= 0.65f) { rightSum += verts[i]; rightCnt++; }
+                    }
+                    if (leftCnt > 0 && rightCnt > 0)
+                    {
+                        Vector3 diff = (rightSum / rightCnt) - (leftSum / leftCnt);
+                        if (diff.LengthSquared() > 1e-6f)
+                            localRight = diff.Normalized();
+                    }
+                }
+            }
+            return (center, localRight);
+        }
+    }
+
+    private readonly List<ProjectorSurfaceBinding> _projectorBindings = new();
+    private string? _lastProjectorSlideKey;
+    private readonly ClassDefaultsReader _classDefaults;
+    private readonly Dictionary<(UnrealPackage Package, string OuterName), IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>>> _setpieceNotifyCache = new();
+    private readonly Dictionary<int, List<(MeshInstance3D Instance, int SurfaceIndex, bool ForceTwoSided)>> _dynamicMaterialTargets = new();
+    private readonly Dictionary<string, List<int>> _materialSequenceRefsByKey = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<int>> _materialSwitchRefsByKey = new(StringComparer.OrdinalIgnoreCase);
 
     public LevelScriptRuntime ScriptRuntime { get; }
     public DiagnosticEventRingBuffer DiagnosticsBuffer { get; } = new();
@@ -62,13 +143,18 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public CutsceneDirector CutsceneDirector { get; }
     public SceneChoreographyDirector ChoreographyDirector { get; }
     public ActorStateDirector ActorStateDirector { get; }
+    public VolumeStateDirector VolumeDirector { get; }
+    public AtmosphereDirector AtmosphereDirector { get; }
     public SecurityCameraRig SecurityCameras { get; }
     public RadioLogAndViewTriggerDirector StoryDirector { get; }
     public RootMotionLibrary RootMotionLibrary { get; }
     public WorldEffectsDirector EffectsDirector { get; }
+    public PackageEmitterPlayer PackageEmitters { get; }
     public WorldEffectsRenderer EffectsRenderer { get; }
     public EffectsCatalog EffectsCatalog { get; }
     public LocalizationReader Localization { get; }
+    public VehicleAttachmentDirector VehicleDirector { get; } = new();
+    public MaterialRuntimeDirector MaterialDirector { get; } = new();
     public CameraFeedbackState LatestCameraFeedback { get; private set; } = new(System.Numerics.Vector3.Zero, 0f, 0f, false);
     public string CurrentPrompt { get; private set; } = "";
     public int FiredScriptActions { get; private set; }
@@ -77,12 +163,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public int AnimatedDoorCount { get; private set; }
     public int DoorAttachmentCount { get; private set; }
     public int SetpieceAttachmentCount { get; private set; }
-    public int AliveSpawnCount { get; private set; }
+    public int AliveSpawnCount => _aliveSpawner.SpawnCount;
     public int AnimatedSetpieceCount => _setpieces.Count;
     public int MoverCount => _movers.Count;
     public int InteractableCount => _interactables.Count;
 
     public event Action<string>? LevelChangeRequested;
+    public event Action<string>? ScreenWaterEffectTriggered;
     public event Action<ActiveSequenceActor>? SequenceStarted;
     public event Action<ActiveSequenceActor>? SequenceStopped;
     public event Action<IReadOnlyList<int>, string?, bool>? ActorVisibilityChanged;
@@ -105,9 +192,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Action<string> toast,
         HandControlProfile? handProfile = null,
         CharacterBody3D? player = null,
-        ConfigIniArchive? config = null)
+        ConfigIniArchive? config = null,
+        GodotLevelBuilder.BuiltLevel? builtLevel = null)
     {
         _level = level;
+        _builtLevel = builtLevel;
         _actorNodes = actorNodes;
         _actors = new ActorNodeLookup(level.ActorsByLabel, actorNodes);
         _sharedStaticMeshes = sharedStaticMeshes;
@@ -128,6 +217,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _destructibles = new DestructiblePropRuntime(level.Destructibles);
 
         var classDefaults = BsmLevelLoader.CreateClassDefaultsReader(originalRoot);
+        _classDefaults = classDefaults;
 
         string contentDir = Path.Combine(originalRoot, "Content");
         string lbfPath = Path.Combine(contentDir, "Localizedint.lbf");
@@ -139,7 +229,22 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         RootMotionLibrary = HavokRootMotionReader.ReadFromPackage(level.Package);
         _rootMotionTracks = new RootMotionTrackLookup(RootMotionLibrary);
         CutsceneDirector = new CutsceneDirector(Localization, Directory.Exists(contentDir) ? contentDir : null,
-            RootMotionLibrary.GetAnimationDuration);
+            RootMotionLibrary.GetAnimationDuration, config);
+
+        VolumeDirector = new VolumeStateDirector(level);
+        foreach (var tz in level.TriggerZones)
+            _triggerRefs.Add(tz.ActorExportRef);
+
+        BspModel? bsp = null;
+        try
+        {
+            var link = BspModelReader.ReadLevelLink(level.Package);
+            bsp = BspModelReader.ReadBspModel(level.Package, link.ModelExportRef);
+        }
+        catch
+        {
+        }
+        AtmosphereDirector = new AtmosphereDirector(level, bsp);
 
         ChoreographyDirector = new SceneChoreographyDirector();
         ChoreographyDirector.ReactiveActorSpawnRequested += OnReactiveActorSpawnRequested;
@@ -151,26 +256,36 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ActorStateDirector.LightChanged += OnActorStateLightChanged;
         ActorStateDirector.CameraSpotlightChanged += OnCameraSpotlightChanged;
         ActorStateDirector.CollisionChanged += OnActorStateCollisionChanged;
+        ActorStateDirector.CollisionChanged += ch => VolumeDirector.ApplyActorCollisionChange(ch);
+        ActorStateDirector.PropertyChanged += OnActorStatePropertyChanged;
 
         var radioLogs = StoryTriggerAndLogReader.ReadRadioLogs(level.Package, classDefaults);
         var viewTriggers = StoryTriggerAndLogReader.ReadViewTriggers(level.Package, classDefaults);
         StoryDirector = new RadioLogAndViewTriggerDirector(radioLogs, viewTriggers);
         StoryDirector.ViewTriggerFired += OnViewTriggerFired;
+        StoryDirector.SetHudHidden(ChoreographyDirector.IsHudHidden);
+        ChoreographyDirector.HudDisplayStateChanged += StoryDirector.SetHudHidden;
 
         EffectsCatalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, classDefaults);
-        EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested);
+        _audio.SetEffectsCatalog(EffectsCatalog);
+        EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested, level.EffectEmitters);
         _actionWaits = new ScriptActionWaits(CutsceneDirector, StoryDirector, EffectsDirector);
         CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
         CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;
-        EffectsRenderer = new WorldEffectsRenderer(levelRoot);
+        PackageEmitters = new PackageEmitterPlayer(levelRoot);
+        EffectsRenderer = new WorldEffectsRenderer(levelRoot, PackageEmitters, level.EffectEmitters);
+        PackageEmitters.BuildPlacedEmitters(level, matFactory, sharedStaticMeshes);
         EffectsDirector.VisualEffectStarted += OnVisualEffectStarted;
-        EffectsDirector.VisualEffectStopped += EffectsRenderer.OnEffectStopped;
+        EffectsDirector.VisualEffectStopped += OnVisualEffectStopped;
         EffectsDirector.SoundEffectStopRequested += _audio.StopWorldSound;
+        EffectsDirector.ScreenWaterEffectTriggered += tag => ScreenWaterEffectTriggered?.Invoke(tag);
 
         _runtimeRoot = new Node3D { Name = "InteractiveRuntime" };
         levelRoot.AddChild(_runtimeRoot);
 
-        _locations = new SceneLocationLookup(level.MarkersByLabel, _actors, FindDoorLocation, FindDoorLocation);
+        _locations = new SceneLocationLookup(
+            level, _actors, FindDoorLocation, FindDoorLocation, FindSetpieceRootByRef, FindSetpieceRootByLabel);
+        _animatedLights = new AnimatedLightRuntime(level, builtLevel);
 
         BuildDoors();
         _interactables = PickupSceneBuilder.BuildPlaced(level, _actorNodes, _dynamicColliderMetadata, _runtimeRoot);
@@ -179,10 +294,18 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         SetpieceAttachmentCount = _setpieceBuilder.BuildPlaced(RegisterPlacedSetpiece);
         SecurityCameras = new(level, classDefaults, RootMotionLibrary, _runtimeRoot, _actorNodes, _matFactory);
         ActorStateDirector.VisionChanged += SecurityCameras.SetVision;
-        var aliveSpawner = new AliveSetpieceSpawner(level, _rigLoader, _matFactory, RootMotionLibrary,
-            _sharedStaticMeshes, _sharedSkeletalMeshes, _sharedStaticShapes, RegisterAliveNode, RegisterSetpieceState);
-        AliveSpawnCount = aliveSpawner.Build(_setpieces);
-        _animatedLights.Initialize(level.Lights, _actorNodes);
+        _aliveSpawner = new AliveSetpieceSpawner(
+            level, _rigLoader, _matFactory, RootMotionLibrary, Localization, PackageEmitters,
+            _sharedStaticMeshes, _sharedSkeletalMeshes, _sharedStaticShapes,
+            _dynamicColliderMetadata, _interactables, _actors.AllocateDynamicRef,
+            RegisterAliveNode, RegisterSetpieceState, AttachSpawnedLight, SetCollisionShapesDisabledRecursive);
+        _aliveSpawner.Build(_setpieces);
+        _animatedLights.Initialize(_actorNodes);
+        MaterialDirector.MaterialSequenceFrameChanged += OnMaterialSequenceFrameChanged;
+        MaterialDirector.MaterialSwitchChanged += OnMaterialSwitchChanged;
+        MaterialDirector.SkinOverrideChanged += OnSkinOverrideChanged;
+        MaterialDirector.ProjectorStateChanged += UpdateProjector35mmVisuals;
+        InitializeDynamicMaterials();
 
         var movers = ScriptableMoverReader.Read(level.Package, classDefaults);
         _movers = new MoverRuntimeHost(
@@ -210,7 +333,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _pickupInteraction = new PickupInteraction(_interactables, _actorNodes, _audio, _diaries, _playerState,
             InventoryDirector, Localization, ScriptRuntime, ShowToast);
         _setpiecePlayback = new SetpiecePlayback(_setpieces, CutsceneDirector, ScriptRuntime,
-            _rigLoader.Catalog, TryGetRootMotionTrack, _setpieceBuilder.TryEnableNativeClip);
+            _rigLoader.Catalog, TryGetRootMotionTrack, _setpieceBuilder.TryEnableNativeClip, AdvanceSetpieceNativeRig);
         _isWaitingForAction = ScriptRuntime.IsWaitingForWorldAction;
         ScriptRuntime.MessagePublished += (time, messageClass, senderLabel, sourceRef) =>
             DiagnosticsBuffer.RecordWorldMessage(time, "Message", messageClass, senderLabel,
@@ -244,6 +367,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             _actorNodes[sk.ActorExportRef] = new List<Node3D> { state.Root };
         }
 
+        if (!sk.Visible)
+            SetCollisionShapesDisabledRecursive(state.Root, true);
         RegisterSetpieceState(state, sk.Label, sk.ActorName, sk.Tag);
     }
 
@@ -320,8 +445,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         string classLeaf = req.ActorClassName[(req.ActorClassName.LastIndexOf('.') + 1)..];
         if (_setpieceBuilder.TrySpawnNative(label, req.ActorClassName, classLeaf, pos, yaw,
-                (name, node) => _actors.RegisterDynamicNode(name, node), RegisterSetpieceState) is not null)
+                (name, node) => _actors.RegisterDynamicNode(name, node), RegisterSetpieceState) is { } spawnedNative)
+        {
+            _aliveSpawner.AttachForDynamic(spawnedNative);
             return;
+        }
 
         string? glbRel = _rigLoader.Catalog.TryResolveGlbPathForMesh(req.ActorClassName)
                       ?? _rigLoader.Catalog.TryResolveGlbPathForMesh(classLeaf)
@@ -342,29 +470,20 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _actors.RegisterDynamicNode(label, anchor);
         _locations.SetMarker(label, pos, yaw);
 
-        // Synthesize visual atmosphere for dynamic FX reactive actors (e.g. FXClass.Wel_SheetingWater -> water cascade!)
-        VisualEffectKind? fxKind = null;
-        if (req.ActorClassName.Contains("Water", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.WaterSplash;
-        else if (req.ActorClassName.Contains("Fire", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.Fire;
-        else if (req.ActorClassName.Contains("Spark", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.Sparks;
-        else if (req.ActorClassName.Contains("Smoke", StringComparison.OrdinalIgnoreCase) || req.ActorClassName.Contains("Steam", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.DustDebris;
-        else if (req.ActorClassName.Contains("Blood", StringComparison.OrdinalIgnoreCase)) fxKind = VisualEffectKind.Blood;
-
-        if (fxKind is { } kind)
+        // Only spawn authored package EffectEmitterTemplates for non-mesh reactive FX actors
+        // (never synthesize generic white-dot particle clouds when a class is a static/mesh effect).
+        var reactiveFx = new ActiveVisualEffect(
+            _actors.AllocateDynamicRef(), label, 0, label, VisualEffectKind.Generic,
+            AttachmentBone: null, AttachToSource: true, ElapsedSeconds: 0f)
         {
-            var syntheticFx = new ActiveVisualEffect(
-                _actors.AllocateDynamicRef(), label, 0, label, kind, AttachmentBone: null, AttachToSource: true, ElapsedSeconds: 0f)
-            {
-                SpecName = classLeaf,
-                EffectClassName = req.ActorClassName,
-                DurationSeconds = 18f
-            };
-            EffectsRenderer.OnEffectStarted(syntheticFx, pos, anchor);
-        }
+            SpecName = classLeaf,
+            EffectClassName = req.ActorClassName
+        };
+        EffectsRenderer.OnEffectStarted(reactiveFx, pos, anchor);
     }
 
     private SetpieceRigState? TrySpawnDynamicSetpieceRig(string label, string glbRel, string targetMarkerLabel, string? alias = null) =>
-        _setpieceBuilder.TrySpawnCached(label, glbRel, targetMarkerLabel, alias, ResolveMarkerTransform,
+        _setpieceBuilder.TrySpawnCached(label, glbRel, targetMarkerLabel, alias, lbl => ResolveMarkerTransform(lbl),
             (name, node) => _actors.RegisterDynamicNode(name, node), RegisterSetpieceState);
 
     private void OnPickupSpawnRequested(PickupSpawnRequest req)
@@ -376,8 +495,57 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _actors.RegisterDynamicNode(pickup.Data.Label, pickup.Root, dynRef);
     }
 
-    public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label) =>
-        _locations.ResolveMarkerTransform(label, _lastPlayerPos);
+    public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label, string? boneName = null)
+    {
+        if (!string.IsNullOrWhiteSpace(label) &&
+            !string.IsNullOrWhiteSpace(boneName) &&
+            !boneName.Equals("None", StringComparison.OrdinalIgnoreCase) &&
+            ResolveNativeRigByLabel(label) is { } boneRig &&
+            boneRig.TryGetBoneWorldTransform(boneName, out var boneXform))
+        {
+            float socketYaw = ExtractSocketForwardYaw(boneXform,
+                GodotObject.IsInstanceValid(boneRig.Root) ? boneRig.Root.GlobalRotation.Y : 0f);
+            return (boneXform.Origin, socketYaw);
+        }
+        return _locations.ResolveMarkerTransform(label, _lastPlayerPos);
+    }
+
+    private NativeRigPlayer? ResolveNativeRigByLabel(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+            return null;
+        string trimmed = label.Trim();
+        if (_setpiecesByLabel.TryGetValue(trimmed, out var sps))
+        {
+            foreach (var sp in sps)
+                if (sp.NativeRig is { } nr && GodotObject.IsInstanceValid(nr.Root))
+                    return nr;
+        }
+        if (_level.ActorsByLabel.TryGetValue(trimmed, out var refs))
+        {
+            foreach (int r in refs)
+                if (_setpiecesByRef.TryGetValue(r, out var sp) && sp.NativeRig is { } nr && GodotObject.IsInstanceValid(nr.Root))
+                    return nr;
+        }
+        foreach (var sp in _setpieces)
+        {
+            if (sp.NativeRig is { } nr && GodotObject.IsInstanceValid(nr.Root) &&
+                (string.Equals(sp.Label, trimmed, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(sp.ClassName, trimmed, StringComparison.OrdinalIgnoreCase)))
+            {
+                return nr;
+            }
+        }
+        return null;
+    }
+
+    private Node3D? FindSetpieceRootByRef(int actorRef) =>
+        _setpiecesByRef.TryGetValue(actorRef, out var sp) && GodotObject.IsInstanceValid(sp.Root) ? sp.Root : null;
+
+    private Node3D? FindSetpieceRootByLabel(string label) =>
+        _setpiecesByLabel.TryGetValue(label, out var sps)
+            ? sps.FirstOrDefault(sp => GodotObject.IsInstanceValid(sp.Root))?.Root
+            : null;
 
     private (Vector3 Position, Node3D Root)? FindDoorLocation(string label) =>
         _doorsByLabel.TryGetValue(label, out var door) ? (GetDoorWorldCenter(door), door.Root) : null;
@@ -387,8 +555,320 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnVisualEffectStarted(ActiveVisualEffect effect)
     {
-        var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel);
-        EffectsRenderer.OnEffectStarted(effect, pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f), parent);
+        if (effect.Light is { } lightSpec)
+        {
+            SpawnEffectLight(effect, lightSpec);
+            return;
+        }
+
+        if (effect.Mesh is { } meshSpec)
+        {
+            SpawnEffectMesh(effect, meshSpec);
+            return;
+        }
+
+        Node3D? attachParent = null;
+        Vector3? effectPos = null;
+        if (effect.AttachToSource && !string.IsNullOrWhiteSpace(effect.AttachmentBone))
+        {
+            SetpieceRigState? targetRig = _setpieces.FirstOrDefault(sp =>
+                (effect.ActorRef > 0 && sp.ActorExportRef == effect.ActorRef) ||
+                (!string.IsNullOrWhiteSpace(effect.ActorLabel) &&
+                 (string.Equals(sp.Label, effect.ActorLabel, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(sp.ClassName, effect.ActorLabel, StringComparison.OrdinalIgnoreCase))));
+            if (targetRig?.NativeRig is { } rig)
+            {
+                Node3D? resolvedAttach = rig.FindSocket(effect.AttachmentBone);
+                if (resolvedAttach is null)
+                {
+                    var boneAnchor = new Node3D { Name = $"EffectAnchor_{effect.AttachmentBone}_{effect.InstanceId}" };
+                    if (rig.AttachChildNodeToBone(effect.AttachmentBone, boneAnchor, System.Numerics.Vector3.Zero,
+                            new UnrealRotator(0, 0, 0), $"EffectBoneHolder_{effect.AttachmentBone}_{effect.InstanceId}") is { } holder)
+                    {
+                        _effectBoneAnchors[effect.InstanceId] = holder;
+                        resolvedAttach = boneAnchor;
+                    }
+                    else
+                    {
+                        boneAnchor.QueueFree();
+                    }
+                }
+                if (resolvedAttach is not null)
+                {
+                    rig.SyncBoneAttachments();
+                    attachParent = resolvedAttach;
+                    effectPos = resolvedAttach.IsInsideTree() ? resolvedAttach.GlobalPosition : targetRig.Root.GlobalPosition;
+                }
+            }
+        }
+
+        if (attachParent is null)
+        {
+            Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
+                ? _audio.GetViewport()?.GetCamera3D()
+                : null;
+            (effectPos, attachParent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
+        }
+
+        EffectsRenderer.OnEffectStarted(effect, effectPos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f), attachParent);
+    }
+
+    private void OnVisualEffectStopped(ActiveVisualEffect effect)
+    {
+        if (_effectLights.Remove(effect.InstanceId, out var spawned))
+        {
+            _animatedLights.RemoveLight(spawned.LightRef);
+            if (GodotObject.IsInstanceValid(spawned.Node))
+                spawned.Node.QueueFree();
+        }
+        if (_effectMeshes.Remove(effect.InstanceId, out var spawnedMesh) &&
+            GodotObject.IsInstanceValid(spawnedMesh))
+        {
+            spawnedMesh.QueueFree();
+        }
+        if (_effectBoneAnchors.Remove(effect.InstanceId, out var boneHolder) &&
+            GodotObject.IsInstanceValid(boneHolder))
+        {
+            boneHolder.QueueFree();
+        }
+        EffectsRenderer.OnEffectStopped(effect);
+    }
+
+    private void AttachSpawnedLight(SetpieceRigState parent, AliveVisualSpawnBinding binding, string label)
+    {
+        var unrealColor = binding.SpawnedLightColor ?? new UnrealColor(255, 255, 255, 255);
+        var lightColor = new Color(unrealColor.Rf, unrealColor.Gf, unrealColor.Bf);
+        float brightness = Math.Max(0f, binding.SpawnedLightBrightness);
+        // In UE2/BioShock, only LightEffect == LE_Spotlight (2) creates a spotlight; LE_None (0) is an omni light.
+        bool isSpot = binding.SpawnedLightEffect == 2;
+        bool enabled = binding.SpawnedLightType != 0 && brightness > 0.001f;
+        var scaling = Ue2PbrMaterialRules.ComputeAttachedSpawnedLightScaling(
+            isSpot, enabled, binding.AttachmentBone, binding.SpawnedLightType, binding.SpawnedLightRadius, brightness);
+        float range = scaling.RangeMeters;
+        float baseEnergy = (isSpot
+            ? GodotLevelBuilder.SpotEnergy(brightness)
+            : GodotLevelBuilder.OmniEnergy(brightness)) * scaling.EnergyScale;
+
+        Light3D lightNode = isSpot
+            ? new SpotLight3D
+            {
+                Name = $"SpawnedSpot_{label}",
+                LightColor = lightColor,
+                LightEnergy = enabled ? baseEnergy : 0f,
+                SpotRange = range,
+                SpotAngle = GodotLevelBuilder.SpotAngle(binding.SpawnedLightConeDegrees),
+                SpotAttenuation = GodotLevelBuilder.SpotAttenuation(range),
+                Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
+                Visible = enabled
+            }
+            : new OmniLight3D
+            {
+                Name = $"SpawnedOmni_{label}",
+                LightColor = lightColor,
+                LightEnergy = enabled ? baseEnergy : 0f,
+                OmniRange = range,
+                OmniAttenuation = scaling.AttenuationOverride ?? GodotLevelBuilder.OmniAttenuation(range),
+                ShadowEnabled = scaling.EnableShadows,
+                OmniShadowMode = OmniLight3D.ShadowMode.Cube,
+                ShadowBias = 0.03f,
+                ShadowNormalBias = 0.85f,
+                ShadowBlur = 1.4f,
+                Visible = enabled
+            };
+
+        AliveSetpieceSpawner.AttachAliveChildNode(parent, binding, lightNode, $"AliveLight_{label}", label);
+        parent.NativeRig?.SyncBoneAttachments();
+
+        int lightRef = RegisterAliveNode(label, binding.EffectClassName, lightNode);
+        var levelLight = new LevelLight(
+            lightRef, label, isSpot ? LevelLightKind.Spot : LevelLightKind.Omni,
+            System.Numerics.Vector3.Zero, System.Numerics.Vector3.UnitZ,
+            unrealColor, brightness, range, binding.SpawnedLightConeDegrees, CastShadows: scaling.EnableShadows)
+        {
+            LightType = binding.SpawnedLightType,
+            LightPeriod = binding.SpawnedLightPeriod,
+            LightPhase = 0,
+            PaletteTextureRef = binding.SpawnedLightPaletteRef
+        };
+
+        int dot = binding.EffectClassName.LastIndexOf('.');
+        string? classLeaf = dot >= 0 && dot + 1 < binding.EffectClassName.Length
+            ? binding.EffectClassName[(dot + 1)..]
+            : null;
+        _animatedLights.RegisterDynamicLight(
+            lightRef, levelLight, lightNode, isSpot, baseEnergy, lightColor,
+            binding.SpawnedLightPaletteRef, null, scaling.EnergyScale, _bobTime,
+            label, binding.SpawnedLabel, binding.EffectClassName, classLeaf);
+    }
+
+    private void SpawnEffectMesh(ActiveVisualEffect effect, VisualEffectMeshBinding spec)
+    {
+        if (spec.StaticMeshRef <= 0 || !_sharedStaticMeshes.TryGetValue(spec.StaticMeshRef, out var arrayMesh) ||
+            arrayMesh.GetSurfaceCount() == 0)
+            return;
+
+        string label = !string.IsNullOrWhiteSpace(spec.SpawnedLabel) ? spec.SpawnedLabel : (effect.EffectClassName ?? effect.Tag);
+        var meshNode = new MeshInstance3D
+        {
+            Name = $"EffectMesh_{label}_{effect.InstanceId}",
+            Mesh = arrayMesh,
+            Scale = new Vector3(
+                spec.DrawScale * spec.DrawScale3D.X,
+                spec.DrawScale * spec.DrawScale3D.Y,
+                spec.DrawScale * spec.DrawScale3D.Z),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+        };
+
+        Node3D trackedNode = meshNode;
+        bool attached = false;
+        if (effect.AttachToSource && !string.IsNullOrWhiteSpace(effect.AttachmentBone))
+        {
+            SetpieceRigState? targetRig = _setpieces.FirstOrDefault(sp =>
+                (effect.ActorRef > 0 && sp.ActorExportRef == effect.ActorRef) ||
+                (!string.IsNullOrWhiteSpace(effect.ActorLabel) &&
+                 (string.Equals(sp.Label, effect.ActorLabel, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(sp.ClassName, effect.ActorLabel, StringComparison.OrdinalIgnoreCase))));
+            if (targetRig?.NativeRig is { } rig &&
+                rig.AttachChildNodeToBone(effect.AttachmentBone, meshNode, System.Numerics.Vector3.Zero,
+                    new UnrealRotator(0, 0, 0), $"EffectMeshHolder_{label}_{effect.InstanceId}", label) is { } holder)
+            {
+                rig.SyncBoneAttachments();
+                trackedNode = holder;
+                attached = true;
+            }
+        }
+
+        if (!attached)
+        {
+            Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
+                ? _audio.GetViewport()?.GetCamera3D()
+                : null;
+            var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
+            if (effect.AttachToSource && parent is not null && GodotObject.IsInstanceValid(parent))
+            {
+                parent.AddChild(meshNode);
+            }
+            else
+            {
+                meshNode.Position = pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f);
+                _runtimeRoot.AddChild(meshNode);
+            }
+        }
+
+        _effectMeshes[effect.InstanceId] = trackedNode;
+    }
+
+    private void SpawnEffectLight(ActiveVisualEffect effect, VisualEffectLightBinding spec)
+    {
+        var lightColor = new Color(spec.Color.Rf, spec.Color.Gf, spec.Color.Bf);
+        float brightness = Math.Max(0f, spec.Brightness);
+        bool isSpot = spec.LightEffect == 2;
+        bool enabled = spec.LightType != 0 && brightness > 0.001f;
+        var scaling = Ue2PbrMaterialRules.ComputeEffectLightScaling(isSpot, spec.RadiusMeters);
+        float range = scaling.RangeMeters;
+        float baseEnergy = (isSpot
+            ? GodotLevelBuilder.SpotEnergy(brightness)
+            : GodotLevelBuilder.OmniEnergy(brightness)) * scaling.EnergyScale;
+        string label = !string.IsNullOrWhiteSpace(spec.SpawnedLabel) ? spec.SpawnedLabel : (effect.EffectClassName ?? effect.Tag);
+
+        Light3D lightNode = isSpot
+            ? new SpotLight3D
+            {
+                Name = $"EffectSpot_{label}_{effect.InstanceId}",
+                LightColor = lightColor,
+                LightEnergy = enabled ? baseEnergy : 0f,
+                SpotRange = range,
+                SpotAngle = GodotLevelBuilder.SpotAngle(spec.ConeDegrees),
+                SpotAttenuation = scaling.AttenuationOverride ?? GodotLevelBuilder.SpotAttenuation(range),
+                SpotAngleAttenuation = scaling.SpotAngleAttenuationOverride ?? 1.0f,
+                Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
+                Visible = enabled
+            }
+            : new OmniLight3D
+            {
+                Name = $"EffectOmni_{label}_{effect.InstanceId}",
+                LightColor = lightColor,
+                LightEnergy = enabled ? baseEnergy : 0f,
+                OmniRange = range,
+                OmniAttenuation = GodotLevelBuilder.OmniAttenuation(range),
+                Visible = enabled
+            };
+
+        bool attached = false;
+        if (effect.AttachToSource && !string.IsNullOrWhiteSpace(effect.AttachmentBone))
+        {
+            SetpieceRigState? targetRig = _setpieces.FirstOrDefault(sp =>
+                (effect.ActorRef > 0 && sp.ActorExportRef == effect.ActorRef) ||
+                (!string.IsNullOrWhiteSpace(effect.ActorLabel) &&
+                 (string.Equals(sp.Label, effect.ActorLabel, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(sp.ClassName, effect.ActorLabel, StringComparison.OrdinalIgnoreCase))));
+            if (targetRig?.NativeRig is { } rig &&
+                rig.AttachChildNodeToBone(effect.AttachmentBone, lightNode, System.Numerics.Vector3.Zero,
+                    new UnrealRotator(0, 0, 0), $"EffectLight_{label}_{effect.InstanceId}", label) is { } lightHolder)
+            {
+                _effectBoneAnchors[effect.InstanceId] = lightHolder;
+                rig.SyncBoneAttachments();
+                attached = true;
+            }
+        }
+
+        if (!attached)
+        {
+            Node3D? playerHead = effect.AttachToSource && _audio.IsInsideTree()
+                ? _audio.GetViewport()?.GetCamera3D()
+                : null;
+            var (pos, parent) = ResolveEffectLocation(effect.ActorRef, effect.ActorLabel, playerHead);
+            if (effect.AttachToSource && parent is not null && GodotObject.IsInstanceValid(parent))
+            {
+                parent.AddChild(lightNode);
+            }
+            else
+            {
+                lightNode.Position = pos ?? _lastPlayerPos + new Vector3(0f, 1.4f, 0f);
+                _runtimeRoot.AddChild(lightNode);
+            }
+        }
+
+        int lightRef = _actors.RegisterDynamicNode(label, lightNode);
+        var levelLight = new LevelLight(
+            lightRef, label, isSpot ? LevelLightKind.Spot : LevelLightKind.Omni,
+            System.Numerics.Vector3.Zero, System.Numerics.Vector3.UnitZ,
+            spec.Color, brightness, range, spec.ConeDegrees, CastShadows: false)
+        {
+            LightType = spec.LightType,
+            LightPeriod = spec.LightPeriod,
+            LightPhase = 0,
+            PaletteTextureRef = spec.PaletteTextureRef
+        };
+        _animatedLights.RegisterDynamicLight(
+            lightRef, levelLight, lightNode, isSpot, baseEnergy, lightColor,
+            spec.PaletteTextureRef, spec.PaletteTextureReference, scaling.EnergyScale, _bobTime,
+            label, effect.Tag);
+        _effectLights[effect.InstanceId] = (lightNode, lightRef);
+    }
+
+    private void ResetLightsToInitial()
+    {
+        foreach (var (_, (node, lightRef)) in _effectLights)
+        {
+            _animatedLights.RemoveLight(lightRef);
+            if (GodotObject.IsInstanceValid(node))
+                node.QueueFree();
+        }
+        _effectLights.Clear();
+        foreach (var (_, node) in _effectMeshes)
+        {
+            if (GodotObject.IsInstanceValid(node))
+                node.QueueFree();
+        }
+        _effectMeshes.Clear();
+        foreach (var (_, anchor) in _effectBoneAnchors)
+        {
+            if (GodotObject.IsInstanceValid(anchor))
+                anchor.QueueFree();
+        }
+        _effectBoneAnchors.Clear();
+        _animatedLights.ResetToInitial();
     }
 
     private Task OnSoundEffectRequested(SoundEffectRequest req, EffectPlaybackStart? start)
@@ -445,7 +925,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Action<Vector3>? carryPlayer = null,
         Rid? playerFloorRid = null,
         bool playerOnFloor = true,
-        Vector3? playerCollisionCenter = null)
+        Vector3? playerCollisionCenter = null,
+        Action<Vector3, float, float, bool>? carryVehicleSocket = null)
     {
         _lastPlayerPos = playerPos;
         _playerOnFloor = playerOnFloor;
@@ -453,8 +934,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _radioLogs.ApplyPendingRestore();
         ScriptRuntime.Advance(dt);
         CutsceneDirector.Update(dt);
+        MaterialDirector.Update(dt);
+        UpdateProjector35mmVisuals();
+        AtmosphereDirector.Update(dt, ToNumerics(camPos));
         LatestCameraFeedback = EffectsDirector.Update(dt, _isWaitingForAction);
-        EffectsRenderer.Update(dt);
 
         _radioLogs.Advance(dt);
 
@@ -464,11 +947,27 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             new System.Numerics.Vector3(camPos.X, camPos.Y, camPos.Z),
             new System.Numerics.Vector3(camForward.X, camForward.Y, camForward.Z));
 
-        _animatedLights.Update(_bobTime);
+        _animatedLights.Update(dt, _bobTime);
 
         _setpiecePlayback.Advance(dt, playerPos);
 
-        _movers.Advance(dt, playerPos, playerFloorRid, carryPlayer);
+        // Update particle/visual effects after setpiece root motion & bone sockets advance
+        // so socket-followed world emitters track moving vehicles with zero frame lag.
+        EffectsRenderer.Update(dt, camPos);
+
+        _movers.Advance(dt, playerPos, playerFloorRid, VehicleDirector.IsAttachedToVehicle ? null : carryPlayer);
+
+        if (VehicleDirector.IsAttachedToVehicle &&
+            ResolveNativeRigByLabel(VehicleDirector.TargetActorLabel) is { } vehicleRig &&
+            vehicleRig.TryGetBoneWorldTransform(VehicleDirector.MarkerBoneName ?? "PlayerSocket", out var socketXform))
+        {
+            var socketPos = socketXform.Origin;
+            float socketYaw = ExtractSocketForwardYaw(socketXform,
+                GodotObject.IsInstanceValid(vehicleRig.Root) ? vehicleRig.Root.GlobalRotation.Y : 0f);
+            bool snap = VehicleDirector.HasPendingTeleportSnap;
+            if (VehicleDirector.ComputeStepCarry(ToNumerics(playerPos), ToNumerics(socketPos), socketYaw, out _, out _, out float yawDelta))
+                carryVehicleSocket?.Invoke(socketPos, socketYaw, yawDelta, snap);
+        }
 
         foreach (var door in _doors)
             if (door.Advance(dt) is { } sequence)
@@ -498,9 +997,120 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         }
 
         _triggerVolumes.Update(ToNumerics(playerPos),
-            playerCollisionCenter is Vector3 center ? ToNumerics(center) : null);
+            playerCollisionCenter is Vector3 center ? ToNumerics(center) : null,
+            VolumeDirector.IsTriggerDisabled);
         _soundZones.Update(playerPos);
         UpdateCrosshairPrompt(camPos, camForward);
+    }
+
+    public bool TryQueryWaterAt(Vector3 playerPos, out float surfaceY) =>
+        VolumeDirector.TryQueryWaterAt(ToNumerics(playerPos), out surfaceY);
+
+    public float QueryDamagePerSecondAt(Vector3 playerPos) =>
+        VolumeDirector.QueryDamagePerSecondAt(ToNumerics(playerPos));
+
+    public bool IsCameraInDenseUnderwaterZone =>
+        AtmosphereDirector.DistanceFogEnabled &&
+        float.IsFinite(AtmosphereDirector.FogEndMeters) &&
+        AtmosphereDirector.FogEndMeters > 0f &&
+        AtmosphereDirector.FogEndMeters <= 30f &&
+        AtmosphereDirector.MaxFogContribution >= 0.85f &&
+        string.IsNullOrWhiteSpace(AtmosphereDirector.ActiveReverbName);
+
+    public void ApplyCurrentAtmosphere()
+    {
+        if (_builtLevel is null || AtmosphereDirector.ActiveZone is null)
+            return;
+
+        var amb = new UnrealColor(
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.AmbientColor.X * 255f), 0f, 255f),
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.AmbientColor.Y * 255f), 0f, 255f),
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.AmbientColor.Z * 255f), 0f, 255f),
+            255);
+        var fog = new UnrealColor(
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.X * 255f), 0f, 255f),
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.Y * 255f), 0f, 255f),
+            (byte)Math.Clamp(MathF.Round(AtmosphereDirector.FogColor.Z * 255f), 0f, 255f),
+            255);
+        bool isOutdoorZone = string.IsNullOrWhiteSpace(AtmosphereDirector.ActiveReverbName);
+        bool suppressOutdoorAmbient = VehicleDirector.IsAttachedToVehicle && MaterialDirector.IsProjectorLampOn;
+        _builtLevel.ApplyAtmosphere(
+            amb,
+            fog,
+            AtmosphereDirector.DistanceFogEnabled,
+            AtmosphereDirector.FogStartMeters,
+            AtmosphereDirector.FogEndMeters,
+            AtmosphereDirector.MaxFogContribution,
+            isOutdoorZone,
+            AtmosphereDirector.AmbientEnergyScale,
+            suppressOutdoorAmbient);
+
+        _animatedLights.ApplyDirectionalZoneVisibility(AtmosphereDirector.ActiveZoneNumber);
+    }
+
+    public void OnPlayerFootstep(
+        ulong? floorColliderId,
+        Vector3 playerPos,
+        bool isInWater,
+        float waterSurfaceY,
+        float currentWetness)
+    {
+        string? surfaceType = floorColliderId is ulong id ? _builtLevel?.GetColliderSurfaceType(id) : null;
+        bool inFluidVolume = TryQueryWaterAt(playerPos, out float queriedSurfaceY);
+        bool isInFluid = isInWater || inFluidVolume;
+        float waterDepthMeters = isInWater
+            ? MathF.Max(0f, waterSurfaceY - playerPos.Y)
+            : (inFluidVolume ? MathF.Max(0f, queriedSurfaceY - playerPos.Y) : 0f);
+        bool isWetSurface = currentWetness > 0.12f || isInFluid;
+        _audio.PlaySurfaceFootstep(surfaceType, isWetSurface, waterDepthMeters);
+    }
+
+    public void UpdateAcoustics(
+        float dt,
+        PhysicsDirectSpaceState3D? spaceState,
+        Vector3 listenerEyePos,
+        bool isEyeSubmerged)
+    {
+        _ = listenerEyePos;
+        Func<Vector3, Vector3, float>? occlusionProbe = null;
+        if (spaceState is not null)
+        {
+            const uint mask = ScriptedPropSurfaces.WorldLayer | ScriptedPropSurfaces.BlockingVolumeLayer;
+            occlusionProbe = (listenerPos, sourcePos) =>
+            {
+                Vector3 delta = sourcePos - listenerPos;
+                float dist = delta.Length();
+                if (!float.IsFinite(dist) || dist <= 0.65f)
+                    return 0f;
+
+                Vector3 dir = delta / dist;
+                var horiz = new Vector3(dir.X, 0f, dir.Z);
+                Vector3 lateral = horiz.LengthSquared() > 1e-6f
+                    ? new Vector3(-horiz.Z, 0f, horiz.X).Normalized() * 0.30f
+                    : Vector3.Right * 0.30f;
+
+                int hits = 0;
+                for (int s = -1; s <= 1; s++)
+                {
+                    Vector3 origin = listenerPos + lateral * s;
+                    float rayLen = (sourcePos - origin).Length();
+                    if (!float.IsFinite(rayLen) || rayLen <= 0.65f)
+                        continue;
+
+                    var query = PhysicsRayQueryParameters3D.Create(origin, sourcePos, mask);
+                    var hit = spaceState.IntersectRay(query);
+                    if (hit.Count > 0 && hit.TryGetValue("position", out var posVar))
+                    {
+                        Vector3 hitPos = posVar.AsVector3();
+                        if (origin.DistanceTo(hitPos) >= 0.25f && sourcePos.DistanceTo(hitPos) >= 0.40f)
+                            hits++;
+                    }
+                }
+                return hits / 3f;
+            };
+        }
+
+        _audio.UpdateAcoustics(dt, AtmosphereDirector.ActiveReverbName, isEyeSubmerged, occlusionProbe);
     }
 
     public IReadOnlyList<string> GetInsideTriggerLabels(Vector3 playerPos, Vector3? playerCollisionCenter) =>
@@ -537,6 +1147,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         foreach (var d in _doors)
         {
+            if (!d.Data.CanBeUsed) continue;
             var center = GetDoorWorldCenter(d);
             float dist = camPos.DistanceTo(center);
             if (dist > 4.0f) continue;
@@ -552,7 +1163,14 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void UpdateCrosshairPrompt(Vector3 camPos, Vector3 camForward)
     {
+        if (CutsceneDirector.IsPlayerInputLocked)
+        {
+            ClearLookHighlight();
+            CurrentPrompt = "";
+            return;
+        }
         var (door, pickup) = FindLookTarget(camPos, camForward);
+        ApplyLookHighlight(door, pickup);
         if (door is not null)
         {
             string niceName = Localization.ResolveDisplayName(door.Data.Label);
@@ -561,11 +1179,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 string hint = !string.IsNullOrEmpty(door.Data.LinkedSwitchLabel)
                     ? $"Shock {Localization.ResolveDisplayName(door.Data.LinkedSwitchLabel)} with Electro Bolt"
                     : "Zap with Electro Bolt or find Switch";
-                CurrentPrompt = $"[LOCKED] {niceName} — {hint}";
+                CurrentPrompt = GameplayHud.FormatTwoLinePrompt(niceName, hint, "LOCKED");
             }
             else
             {
-                CurrentPrompt = door.Open ? $"[E] Close {niceName}" : $"[E] Open {niceName}";
+                CurrentPrompt = GameplayHud.FormatTwoLinePrompt(niceName, door.Open ? "Close" : "Open");
             }
         }
         else if (pickup is not null)
@@ -576,6 +1194,87 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             CurrentPrompt = "";
         }
+    }
+
+    private void ClearLookHighlight()
+    {
+        if (_highlightedMeshes.Count == 0)
+            return;
+        foreach (var mi in _highlightedMeshes)
+        {
+            if (GodotObject.IsInstanceValid(mi) && mi.MaterialOverlay == _highlightOutlineMat)
+                mi.MaterialOverlay = null;
+        }
+        _highlightedMeshes.Clear();
+    }
+
+    private void ApplyLookHighlight(DoorState? door, PickupState? pickup)
+    {
+        var nextMeshes = new List<MeshInstance3D>(4);
+        if (door is not null && door.Data.CanBeUsed)
+        {
+            CollectVisibleMeshes(door.Panel, nextMeshes);
+        }
+        else if (pickup is not null)
+        {
+            if (_actorNodes.TryGetValue(pickup.Data.ActorExportRef, out var origNodes))
+            {
+                foreach (var n in origNodes)
+                    CollectVisibleMeshes(n, nextMeshes);
+            }
+            if (nextMeshes.Count == 0)
+                CollectVisibleMeshes(pickup.Root, nextMeshes);
+        }
+
+        if (nextMeshes.Count == 0)
+        {
+            ClearLookHighlight();
+            return;
+        }
+
+        _highlightOutlineMat ??= _matFactory.CreateHighlightOutlineMaterial();
+
+        for (int i = _highlightedMeshes.Count - 1; i >= 0; i--)
+        {
+            var oldMi = _highlightedMeshes[i];
+            if (!GodotObject.IsInstanceValid(oldMi) || !nextMeshes.Contains(oldMi))
+            {
+                if (GodotObject.IsInstanceValid(oldMi) && oldMi.MaterialOverlay == _highlightOutlineMat)
+                    oldMi.MaterialOverlay = null;
+                _highlightedMeshes.RemoveAt(i);
+            }
+        }
+
+        foreach (var mi in nextMeshes)
+        {
+            if (mi.MaterialOverlay != _highlightOutlineMat)
+                mi.MaterialOverlay = _highlightOutlineMat;
+            if (!_highlightedMeshes.Contains(mi))
+                _highlightedMeshes.Add(mi);
+        }
+    }
+
+    private static void CollectVisibleMeshes(Node node, List<MeshInstance3D> output)
+    {
+        if (!GodotObject.IsInstanceValid(node))
+            return;
+        if (node is MeshInstance3D mi)
+        {
+            if (mi.Visible && mi.Mesh is not null && !output.Contains(mi))
+                output.Add(mi);
+        }
+        foreach (Node child in node.GetChildren())
+            CollectVisibleMeshes(child, output);
+    }
+
+    private static void CollectMeshes(Node node, List<MeshInstance3D> output)
+    {
+        if (!GodotObject.IsInstanceValid(node))
+            return;
+        if (node is MeshInstance3D mi)
+            output.Add(mi);
+        foreach (Node child in node.GetChildren())
+            CollectMeshes(child, output);
     }
 
     public void TryInteract(Vector3 camPos, Vector3 camForward)
@@ -602,7 +1301,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         if (pickup.Data.Kind == InteractableKind.Switch)
             ActivateSwitch(pickup, viaShock: false);
         else
+        {
+            if (pickup.Data.Kind != InteractableKind.VendingOrStation)
+                ClearLookHighlight();
             _pickupInteraction.Use(pickup);
+        }
     }
 
     private void OnInventoryReceived(InventoryReceivedNotification note)
@@ -702,9 +1405,25 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         return ToGodot(prop.Position);
     }
 
+    public void MarkOneShotSwitchTriggered(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return;
+        foreach (var item in _interactables)
+        {
+            if (item.IsOneShotSwitch &&
+                (string.Equals(item.Data.Label, label, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(item.Data.ActorName, label, StringComparison.OrdinalIgnoreCase)))
+            {
+                item.Activated = true;
+            }
+        }
+    }
+
     private void ActivateSwitch(PickupState sw, bool viaShock)
     {
-        _pickupInteraction.ActivateSwitch(sw, viaShock);
+        if (!_pickupInteraction.ActivateSwitch(sw, viaShock))
+            return;
+        ClearLookHighlight();
 
         // First unlock any door explicitly linked to this switch via ClassDefaults / ScriptGraph metadata!
         var linkedDoors = _doors.Where(d =>
@@ -721,6 +1440,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
             string verb = viaShock ? "Short-circuited" : "Activated";
             ShowToast($"{verb} {sw.Data.Label} -> Opened {string.Join(", ", linkedDoors.Select(x => x.Data.Label))}");
+            ScriptRuntime.Advance(0);
             return;
         }
 
@@ -738,12 +1458,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         {
             ShowToast($"Activated {sw.Data.Label}");
         }
+        ScriptRuntime.Advance(0);
     }
 
     private void SetDoorOpen(DoorState d, bool open)
     {
         if (!d.TrySetOpen(open, CutsceneDirector)) return;
-        _audio.PlaySfx("door_slide");
+        _audio.PlayDoorSound(open ? d.Data.OpenSoundSchema : d.Data.CloseSoundSchema, open);
         ShowToast($"{(open ? "Opened" : "Closed")} {d.Data.Label}");
     }
 
@@ -790,7 +1511,10 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         bool choreographyHandled = ChoreographyDirector.HandleWorldAction(req);
         if (req.ActionClass == "ActionForcePlayerMove" && choreographyHandled)
             _actionWaits.RecordForcedMoveCompleted(req.ActionRef);
+        bool vehicleHandled = VehicleDirector.HandleWorldAction(req);
         bool actorStateHandled = ActorStateDirector.HandleWorldAction(req);
+        bool materialHandled = MaterialDirector.HandleWorldAction(req);
+        bool volumeHandled = VolumeDirector.HandleWorldAction(req);
         _propDynamics.HandleWorldAction(req);
         bool storyHandled = StoryDirector.HandleWorldAction(req);
         bool inventoryHandled = (!storyHandled && req.ActionClass == "ActionGiveItemsToPlayer") ||
@@ -801,7 +1525,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         bool effectsHandled = EffectsDirector.HandleWorldAction(req);
 
         bool moverHandled = _movers.HandleWorldAction(req);
-        _ = choreographyHandled || actorStateHandled;
+        _ = choreographyHandled || vehicleHandled || actorStateHandled || materialHandled || volumeHandled;
 
         switch (req.ActionClass)
         {
@@ -847,6 +1571,44 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         if (soundName is not null)
                             _audio.TryPlaySchemaSound(soundName);
                     }
+                    if (req.ActionClass == "ActionAISpeech" &&
+                        TryResolveAudioSyncedSpeechSubtitle(req.Args, out var speechSubtitle, out float streamDuration))
+                    {
+                        CutsceneDirector.ShowTimedSubtitle(speechSubtitle, streamDuration);
+                    }
+                    break;
+                }
+
+            case "ActionSetProperty":
+                {
+                    _animatedLights.HandleSetProperty(req, ResolveTargetNodes, _bobTime);
+                    HandleSwitchSetProperty(req);
+                    break;
+                }
+
+            case "ActionFadeVolumeOverride":
+                {
+                    if (req.Args.ContainsKey("FadeToVolume") || req.Args.ContainsKey("Time"))
+                    {
+                        float targetVol = ReadActionFloat(req.Args, 0f,
+                            "TargetVolume", "Volume", "FadeToVolume", "VolumeOverride", "NewVolume", "TargetLinearVolume");
+                        if (targetVol > 1f) targetVol = Math.Clamp(targetVol / 100f, 0f, 1f);
+                        float duration = ReadActionFloat(req.Args, 0f,
+                            "Duration", "FadeTime", "Time", "DurationSeconds", "Seconds");
+                        _audio.FadeVolumeOverride(targetVol, duration);
+                    }
+                    else
+                    {
+                        _audio.Director.HandleWorldAction(req);
+                    }
+                    break;
+                }
+
+            case "ActionSendTriggerMessage":
+            case "ActionTriggerEvent":
+            case "ActionTrigger":
+                {
+                    _animatedLights.ToggleMatchingTriggerLights(req);
                     break;
                 }
 
@@ -881,11 +1643,15 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private void OnActorStateVisibilityChanged(ActorVisibilityChange ch)
     {
         bool visible = !ch.IsHidden && !ch.IsDestroyed;
+        if (ch.Target.ActorRef is int emitterRef && emitterRef != 0)
+            PackageEmitters.SetActorVisibility(emitterRef, visible);
+        if (!string.IsNullOrWhiteSpace(ch.Target.Label))
+            PackageEmitters.SetActorVisibility(ch.Target.Label, visible);
         foreach (var n in ResolveTargetNodes(ch.Target))
         {
             n.Visible = visible;
-            if (ch.IsDestroyed)
-                SetCollisionShapesDisabledRecursive(n, true);
+            if (ch.IsDestroyed || _setpieces.Any(sp => ReferenceEquals(sp.Root, n)))
+                SetCollisionShapesDisabledRecursive(n, ch.IsDestroyed || !visible);
         }
 
         if (!string.IsNullOrWhiteSpace(ch.Target.Label))
@@ -920,7 +1686,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     }
 
     private void OnActorStateLightChanged(ActorLightChange change) =>
-        _animatedLights.Apply(ResolveTargetNodes(change.Target), change.Properties);
+        _animatedLights.Apply(change, ResolveTargetNodes(change.Target), _bobTime);
 
     private void OnCameraSpotlightChanged(ActorCameraSpotlightChange ch)
     {
@@ -968,12 +1734,59 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             SetCollisionShapesDisabledRecursive(n, d);
     }
 
+    private void OnActorStatePropertyChanged(ActorPropertyChange ch)
+    {
+        if ((!ch.PropertyName.Equals("Disabled", StringComparison.OrdinalIgnoreCase) &&
+             !ch.PropertyName.Equals("bDisabled", StringComparison.OrdinalIgnoreCase)) ||
+            ch.Value is not bool disabled)
+        {
+            return;
+        }
+
+        if (ch.Target.ActorRef is int directRef && _triggerRefs.Contains(directRef))
+            VolumeDirector.SetTriggerDisabled(directRef, disabled);
+
+        if (!string.IsNullOrWhiteSpace(ch.Target.Label))
+        {
+            foreach (int r in ResolveActorsByLabel(ch.Target.Label))
+            {
+                if (_triggerRefs.Contains(r))
+                    VolumeDirector.SetTriggerDisabled(r, disabled);
+            }
+            foreach (var tz in _level.TriggerZones)
+            {
+                if (tz.Label.Equals(ch.Target.Label, StringComparison.OrdinalIgnoreCase) ||
+                    tz.ActorName.Equals(ch.Target.Label, StringComparison.OrdinalIgnoreCase))
+                {
+                    VolumeDirector.SetTriggerDisabled(tz.ActorExportRef, disabled);
+                }
+            }
+        }
+    }
+
+    private static float ReadActionFloat(IReadOnlyDictionary<string, object?> args, float fallback, params string[] keys)
+    {
+        foreach (string key in keys)
+        {
+            if (args.TryGetValue(key, out var raw) && raw is not null &&
+                double.TryParse(Convert.ToString(raw, System.Globalization.CultureInfo.InvariantCulture),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out double d) &&
+                double.IsFinite(d))
+            {
+                return (float)d;
+            }
+        }
+        return fallback;
+    }
+
     private void SetCollisionShapesDisabledRecursive(Node node, bool disabled)
     {
         if (node is CollisionShape3D cs)
         {
             cs.Disabled = disabled;
-            _propDynamics.SetSurfaceDisabled(cs, disabled);
+            _propDynamics?.SetSurfaceDisabled(cs, disabled);
         }
         foreach (Node child in node.GetChildren())
             SetCollisionShapesDisabledRecursive(child, disabled);
@@ -1075,11 +1888,26 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         InventoryDirector.CaptureSnapshot(),
         CutsceneDirector.CaptureHandSnapshot(),
         _propDynamics.CaptureSnapshot(),
-        _setpieces.Select(setpiece => setpiece.CapturePose()).OfType<SetpiecePoseSnapshot>().ToList());
+        _setpieces.Select(setpiece => setpiece.CapturePose()).OfType<SetpiecePoseSnapshot>().ToList())
+    {
+        VolumeSnapshot = VolumeDirector.CaptureSnapshot(),
+        ActivatedSwitches = _interactables
+            .Where(i => i.Data.Kind == InteractableKind.Switch && i.Activated)
+            .Select(i => i.Data.Label)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList(),
+        TriggerEnterCounts = _triggerVolumes.CaptureEnterCounts()
+    };
 
     public void RestoreSave(PlayerSaveState save)
     {
         DiagnosticsBuffer.Clear();
+        ClearLookHighlight();
+        VehicleDirector.ResetOnMapLoad();
+        MaterialDirector.ResetOnMapLoad();
+        RegisterMaterialSequencesInDirector();
+        UpdateProjector35mmVisuals();
+        _radioLogs.ResetOnRestore();
         SecurityCameras.Reset();
         CutsceneDirector.ResetPlayerRestrictions();
         foreach (var setpiece in _setpieces)
@@ -1097,9 +1925,19 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             d.RestoreOpenState(opened.Contains(d.Data.Label));
         }
         var collected = new HashSet<string>(save.CollectedPickups, StringComparer.OrdinalIgnoreCase);
+        var activatedSwitches = save.ActivatedSwitches is not null
+            ? new HashSet<string>(save.ActivatedSwitches, StringComparer.OrdinalIgnoreCase)
+            : null;
         foreach (var p in _interactables)
         {
             p.Collected = collected.Contains(p.Data.Label);
+            if (p.Data.Kind == InteractableKind.Switch)
+            {
+                p.Activated = activatedSwitches is not null
+                    ? activatedSwitches.Contains(p.Data.Label)
+                    : !p.Data.InitiallyUsable;
+                p.LastActivatedTime = double.NegativeInfinity;
+            }
             p.Root.Visible = !p.Collected && p.InitiallyHiddenPickupMesh is null;
             if (_actorNodes.TryGetValue(p.Data.ActorExportRef, out var nodes))
                 foreach (var node in nodes)
@@ -1110,7 +1948,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         SetCollisionShapesDisabledRecursive(body, false);
                 }
         }
-        _triggerVolumes.RestoreTriggeredOnceZones(save.TriggeredOnceZones);
+        _triggerVolumes.RestoreTriggeredOnceZones(save.TriggeredOnceZones, save.TriggerEnterCounts);
         if (save.ScriptSnapshot is not null)
             ScriptRuntime.RestoreSnapshot(save.ScriptSnapshot);
         if (save.MoverSnapshot is not null)
@@ -1120,11 +1958,13 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             ChoreographyDirector.RestoreSnapshot(save.ChoreographySnapshot);
         else
             ChoreographyDirector.RestorePlayerPhysics(null);
+        StoryDirector.SetHudHidden(ChoreographyDirector.IsHudHidden);
         if (save.EffectsSnapshot is not null)
             EffectsDirector.RestoreSnapshot(save.EffectsSnapshot);
         else
             EffectsDirector.StopAll();
         LatestCameraFeedback = EffectsDirector.Update(0f);
+        ResetLightsToInitial();
         if (save.ActorStateSnapshot is not null)
         {
             ActorStateDirector.RestoreSnapshot(save.ActorStateSnapshot);
@@ -1142,8 +1982,665 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     OnActorStateCollisionChanged(new ActorCollisionChange(st.Target, col));
             }
         }
+        if (save.VolumeSnapshot is not null)
+            VolumeDirector.RestoreSnapshot(save.VolumeSnapshot);
+        else if (save.DisabledTriggers is not null || save.DisabledVolumes is not null || save.EnabledVolumes is not null)
+            VolumeDirector.RestoreDeltaLabels(save.DisabledTriggers, save.DisabledVolumes, save.EnabledVolumes);
         if (save.StorySnapshot is not null)
             _radioLogs.QueueRestore(save.StorySnapshot);
+        ScriptRuntime.PublishMessage("MessageSavegameRestored", Path.GetFileNameWithoutExtension(_level.MapPath), null);
+    }
+
+    private void InitializeDynamicMaterials()
+    {
+        _dynamicMaterialTargets.Clear();
+        _materialSequenceRefsByKey.Clear();
+        _materialSwitchRefsByKey.Clear();
+        _projectorBindings.Clear();
+        _lastProjectorSlideKey = null;
+
+        // Projector screen surfaces are bound lazily using the exact authored SkinIndex from
+        // ActionChangeSkinAtIndex so multi-surface frames (e.g. surface 0 Art-Deco surround) keep
+        // their native material while only the slide canvas surface receives the 35mm shader.
+        UpdateProjector35mmVisuals();
+
+        // 2) Index surfaces using MaterialSequence / MaterialSwitch for live runtime frame and switch updates.
+        var materialLookup = new Dictionary<Material, (int MatRef, bool ForceTwoSided)>();
+        foreach (var rm in _level.Materials.Values)
+        {
+            bool hasSeq = rm.SequenceFrames is { Count: > 0 };
+            bool hasSw = rm.SwitchMaterialRefs is { Count: > 0 };
+            if (!hasSeq && !hasSw) continue;
+
+            var mat1 = _matFactory.GetOrCreate(rm.ExportRef, _level, forceTwoSided: false);
+            materialLookup.TryAdd(mat1, (rm.ExportRef, false));
+            if (!rm.TwoSided)
+            {
+                var mat2 = _matFactory.GetOrCreate(rm.ExportRef, _level, forceTwoSided: true);
+                materialLookup.TryAdd(mat2, (rm.ExportRef, true));
+            }
+
+            if (hasSw)
+                IndexDynamicMaterialKeys(_materialSwitchRefsByKey, rm.FullName, rm.ExportRef);
+        }
+
+        RegisterMaterialSequencesInDirector();
+
+        if (materialLookup.Count > 0 && _builtLevel is not null && GodotObject.IsInstanceValid(_builtLevel.Root))
+            ScanSceneDynamicMaterialTargets(_builtLevel.Root, materialLookup);
+    }
+
+    private void RegisterMaterialSequencesInDirector()
+    {
+        foreach (var rm in _level.Materials.Values)
+        {
+            if (rm.SequenceFrames is not { Count: > 0 } frames) continue;
+            var coreFrames = new DeepSea.Core.MaterialSequenceFrame[frames.Count];
+            for (int i = 0; i < frames.Count; i++)
+            {
+                var f = frames[i];
+                coreFrames[i] = new DeepSea.Core.MaterialSequenceFrame(
+                    f.MaterialRef > 0 ? $"#{f.MaterialRef}" : "",
+                    f.DurationSeconds,
+                    f.Action.ToString());
+            }
+            MaterialDirector.RegisterMaterialSequence(rm.FullName, coreFrames, looping: rm.LoopSequence, startPaused: false);
+            IndexDynamicMaterialKeys(_materialSequenceRefsByKey, rm.FullName, rm.ExportRef);
+        }
+    }
+
+    private static void IndexDynamicMaterialKeys(Dictionary<string, List<int>> dict, string fullName, int matRef)
+    {
+        void AddKey(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return;
+            if (!dict.TryGetValue(key, out var list))
+                dict[key] = list = new List<int>(1);
+            if (!list.Contains(matRef))
+                list.Add(matRef);
+        }
+        AddKey(fullName);
+        AddKey($"#{matRef}");
+        int dot = fullName.LastIndexOf('.');
+        if (dot >= 0 && dot + 1 < fullName.Length)
+            AddKey(fullName[(dot + 1)..]);
+    }
+
+    private void ScanSceneDynamicMaterialTargets(
+        Node root,
+        Dictionary<Material, (int MatRef, bool ForceTwoSided)> materialLookup)
+    {
+        if (root is MeshInstance3D mi && mi.Mesh is { } mesh)
+        {
+            int count = mesh.GetSurfaceCount();
+            for (int s = 0; s < count; s++)
+            {
+                Material? mat = mi.GetSurfaceOverrideMaterial(s) ?? mesh.SurfaceGetMaterial(s);
+                if (mat is not null && materialLookup.TryGetValue(mat, out var info))
+                {
+                    if (!_dynamicMaterialTargets.TryGetValue(info.MatRef, out var targets))
+                        _dynamicMaterialTargets[info.MatRef] = targets = new List<(MeshInstance3D, int, bool)>(4);
+                    targets.Add((mi, s, info.ForceTwoSided));
+                }
+            }
+        }
+        foreach (Node child in root.GetChildren())
+            ScanSceneDynamicMaterialTargets(child, materialLookup);
+    }
+
+    private void BindProjectorSurface(string targetLabel, int skinIndex)
+    {
+        if (string.IsNullOrWhiteSpace(targetLabel) || skinIndex < 0)
+            return;
+
+        var candidates = new List<MeshInstance3D>(4);
+        foreach (var sp in _setpieces)
+        {
+            if (sp.NativeRig is not { } nr) continue;
+            foreach (var root in nr.GetLabeledAttachments(targetLabel))
+                CollectMeshes(root, candidates);
+        }
+        if (_level.ActorsByLabel.TryGetValue(targetLabel, out var screenRefs))
+        {
+            foreach (int r in screenRefs)
+            {
+                if (!_actorNodes.TryGetValue(r, out var nodes)) continue;
+                foreach (var n in nodes)
+                    CollectMeshes(n, candidates);
+            }
+        }
+        if (_actors.FindDynamicNodes(targetLabel) is { } dynNodes)
+        {
+            foreach (var n in dynNodes)
+                CollectMeshes(n, candidates);
+        }
+
+        bool addedAny = false;
+        foreach (var mi in candidates)
+        {
+            if (!GodotObject.IsInstanceValid(mi) || mi.Mesh is null) continue;
+            int surfaceCount = mi.Mesh.GetSurfaceCount();
+            if (skinIndex >= surfaceCount) continue;
+
+            bool alreadyBound = false;
+            for (int i = 0; i < _projectorBindings.Count; i++)
+            {
+                if (ReferenceEquals(_projectorBindings[i].Instance, mi) && _projectorBindings[i].SurfaceSlot == skinIndex)
+                {
+                    alreadyBound = true;
+                    break;
+                }
+            }
+            if (alreadyBound) continue;
+
+            var projMat = _matFactory.CreateProjector35mmMaterial();
+            _projectorBindings.Add(new ProjectorSurfaceBinding(mi, skinIndex, projMat));
+            addedAny = true;
+        }
+
+        if (addedAny)
+            _lastProjectorSlideKey = null;
+    }
+
+    public bool TryGetProjectorFraming(
+        Vector3 eyeWorldPos,
+        Vector3 levelCamForward,
+        Vector3 levelCamRight,
+        out float rollRadians,
+        out float yawBiasRadians)
+    {
+        rollRadians = 0f;
+        yawBiasRadians = 0f;
+        if (_projectorBindings.Count == 0)
+            return false;
+
+        foreach (var binding in _projectorBindings)
+        {
+            if (!binding.OverrideActive || !GodotObject.IsInstanceValid(binding.Instance))
+                continue;
+
+            Vector3 screenRight = (binding.Instance.GlobalBasis * binding.SurfaceLocalRight).Normalized();
+            float rightAlign = screenRight.Dot(levelCamRight);
+            if (rightAlign < 0f)
+            {
+                screenRight = -screenRight;
+                rightAlign = -rightAlign;
+            }
+            if (rightAlign >= 0.70f)
+                rollRadians = Math.Clamp(MathF.Atan2(screenRight.Y, rightAlign), -0.18f, 0.18f);
+
+            // Compute exact horizontal alignment toward the projected 4:3 surface center
+            // (SurfaceSlot vertices) when the player faces the screen, fading smoothly to zero
+            // if the player looks away with mouse look.
+            Vector3 slideCenter = binding.Instance.GlobalTransform * binding.SurfaceLocalCenter;
+            Vector3 toSlide = slideCenter - eyeWorldPos;
+            Vector3 toSlideHoriz = new Vector3(toSlide.X, 0f, toSlide.Z);
+            float horizLen = toSlideHoriz.Length();
+            if (horizLen > 0.05f)
+            {
+                Vector3 horizDir = toSlideHoriz / horizLen;
+                float fwdDot = horizDir.Dot(levelCamForward);
+                if (fwdDot > 0.65f)
+                {
+                    float facingWeight = Math.Clamp((fwdDot - 0.65f) / 0.20f, 0f, 1f);
+                    float rawYaw = -MathF.Atan2(horizDir.Dot(levelCamRight), fwdDot);
+                    yawBiasRadians = Math.Clamp(rawYaw, -0.35f, 0.35f) * facingWeight;
+                }
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private void UpdateProjector35mmVisuals()
+    {
+        if (_projectorBindings.Count == 0)
+            return;
+
+        bool lampIsOn = MaterialDirector.IsProjectorLampOn;
+        string? slideKey = MaterialDirector.ActiveSlideKey;
+        bool slideChanged = !string.Equals(_lastProjectorSlideKey, slideKey, StringComparison.OrdinalIgnoreCase);
+        ImageTexture? slideTex = null;
+        ImageTexture? maskTex = null;
+        if (slideChanged)
+        {
+            _lastProjectorSlideKey = slideKey;
+            if (!string.IsNullOrWhiteSpace(slideKey))
+            {
+                slideTex = _matFactory.GetOrResolveTextureByName(slideKey, _level);
+                maskTex = _matFactory.GetOrResolveEmissiveMaskByMaterialName(slideKey, _level);
+            }
+        }
+
+        float lampOn = lampIsOn ? 1f : 0f;
+        float shutter = MaterialDirector.ShutterProgress;
+        float flash = MaterialDirector.FlashAlpha;
+        _animatedLights.UpdateProjectorCabinDimming(lampIsOn, CollectProjectorVehicleRoots);
+
+        foreach (var binding in _projectorBindings)
+        {
+            if (!GodotObject.IsInstanceValid(binding.Instance) || !GodotObject.IsInstanceValid(binding.Material))
+                continue;
+
+            if (lampIsOn)
+            {
+                if (!binding.OverrideActive)
+                {
+                    binding.Instance.SetSurfaceOverrideMaterial(binding.SurfaceSlot, binding.Material);
+                    binding.OverrideActive = true;
+                }
+            }
+            else if (binding.OverrideActive)
+            {
+                // Restore the authored default canvas material (e.g. invisible_shader) once the projector lamp shuts off.
+                binding.Instance.SetSurfaceOverrideMaterial(binding.SurfaceSlot, null);
+                binding.OverrideActive = false;
+            }
+
+            binding.Material.SetShaderParameter("lamp_on", lampOn);
+            binding.Material.SetShaderParameter("shutter_open", shutter);
+            binding.Material.SetShaderParameter("flash_white", flash);
+            binding.Material.SetShaderParameter("time_sec", _bobTime);
+            if (slideChanged)
+            {
+                if (slideTex is not null)
+                {
+                    binding.Material.SetShaderParameter("slide_tex", slideTex);
+                    binding.Material.SetShaderParameter("has_slide_tex", true);
+                }
+                else
+                {
+                    binding.Material.SetShaderParameter("has_slide_tex", false);
+                }
+                if (maskTex is not null)
+                {
+                    binding.Material.SetShaderParameter("mask_tex", maskTex);
+                    binding.Material.SetShaderParameter("has_mask_tex", true);
+                }
+                else
+                {
+                    binding.Material.SetShaderParameter("has_mask_tex", false);
+                }
+            }
+        }
+    }
+
+    private HashSet<Node3D> CollectProjectorVehicleRoots()
+    {
+        var projectorRoots = new HashSet<Node3D>();
+        foreach (var binding in _projectorBindings)
+        {
+            if (!GodotObject.IsInstanceValid(binding.Instance)) continue;
+            foreach (var sp in _setpieces)
+            {
+                if (GodotObject.IsInstanceValid(sp.Root) && IsDescendantOf(binding.Instance, sp.Root))
+                    projectorRoots.Add(sp.Root);
+            }
+        }
+        return projectorRoots;
+    }
+
+    private static bool IsDescendantOf(Node candidate, Node ancestor)
+    {
+        Node? cur = candidate;
+        while (cur is not null)
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+            cur = cur.GetParent();
+        }
+        return false;
+    }
+
+    private void AdvanceSetpieceNativeRig(SetpieceRigState sp, NativeRigPlayer rig, float dt)
+    {
+        rig.Advance(dt);
+
+        if (!sp.AnimNotifiesResolved)
+        {
+            sp.AnimNotifiesResolved = true;
+            sp.AnimNotifies = ResolveSetpieceAnimNotifies(sp.NativeClipSource);
+        }
+        if (sp.AnimNotifies is not { Count: > 0 } notifies)
+            return;
+        if (rig.CurrentClipName is not { } currClip || !notifies.TryGetValue(currClip, out var events) || events.Count == 0)
+            return;
+
+        float currTime = rig.CurrentTimeSeconds;
+        bool clipChanged = !string.Equals(sp.LastNotifyClipName, currClip, StringComparison.OrdinalIgnoreCase);
+        bool loopedOrReset = clipChanged || currTime < sp.LastNotifyTimeSeconds - 1e-4f;
+
+        for (int i = 0; i < events.Count; i++)
+        {
+            var notify = events[i];
+            bool crossed = loopedOrReset
+                ? notify.TimeSeconds <= currTime + 1e-4f
+                : notify.TimeSeconds > sp.LastNotifyTimeSeconds + 1e-4f && notify.TimeSeconds <= currTime + 1e-4f;
+            if (crossed)
+            {
+                var args = new Dictionary<string, object?>
+                {
+                    ["EffectTag"] = notify.EventName,
+                    ["ActorLabel"] = sp.Label
+                };
+                if (!notify.Untrigger)
+                {
+                    bool hasMatchingUntrigger = false;
+                    for (int j = 0; j < events.Count; j++)
+                    {
+                        if (events[j].Untrigger &&
+                            string.Equals(events[j].EventName, notify.EventName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasMatchingUntrigger = true;
+                            break;
+                        }
+                    }
+                    if (!hasMatchingUntrigger)
+                    {
+                        float clipDur = rig.DurationSeconds > 0.05f ? rig.DurationSeconds : 1.0f;
+                        args["FallbackDurationSeconds"] = Math.Clamp(clipDur * 0.55f, 0.30f, 1.20f);
+                    }
+                }
+                EffectsDirector.HandleWorldAction(new WorldActionRequest(
+                    ScriptRuntime.TimeSeconds, 0, 0,
+                    notify.Untrigger ? "ActionStopEffect" : "ActionPlayEffect",
+                    args,
+                    sp.ActorExportRef != 0 ? [sp.ActorExportRef] : Array.Empty<int>()));
+            }
+        }
+
+        sp.LastNotifyClipName = currClip;
+        sp.LastNotifyTimeSeconds = currTime;
+    }
+
+    private IReadOnlyDictionary<string, IReadOnlyList<AnimationEffectNotify>>? ResolveSetpieceAnimNotifies(PackageObjectReference? source)
+    {
+        if (source is not { Index: > 0 } src)
+            return null;
+        if (src.Package.GetExport(src.Index) is not { } exp || exp.Outer == 0)
+            return null;
+        string outerName = src.Package.GetFullName(exp.Outer);
+        if (string.IsNullOrWhiteSpace(outerName))
+            return null;
+        var key = (src.Package, outerName);
+        if (_setpieceNotifyCache.TryGetValue(key, out var cached))
+            return cached;
+        var parsed = AnimationEffectNotifyReader.Read(src.Package, outerName, _classDefaults);
+        _setpieceNotifyCache[key] = parsed;
+        return parsed;
+    }
+
+    private void OnMaterialSequenceFrameChanged(string sequenceKey, int frameIndex, string activeMaterialRef)
+    {
+        if (!_materialSequenceRefsByKey.TryGetValue(sequenceKey, out var matRefs))
+            return;
+        if (!TryParseMaterialRefToken(activeMaterialRef, out int frameMatRef) || frameMatRef <= 0)
+            return;
+        foreach (int ownerRef in matRefs)
+        {
+            if (!_dynamicMaterialTargets.TryGetValue(ownerRef, out var targets)) continue;
+            foreach (var (mi, surfIdx, twoSided) in targets)
+            {
+                if (!GodotObject.IsInstanceValid(mi)) continue;
+                mi.SetSurfaceOverrideMaterial(surfIdx, _matFactory.GetOrCreate(frameMatRef, _level, twoSided));
+            }
+        }
+    }
+
+    private void OnMaterialSwitchChanged(string materialKey, int index)
+    {
+        string normalized = AnimatedLightRuntime.NormalizeMaterialLookupName(materialKey);
+        if (!_materialSwitchRefsByKey.TryGetValue(normalized, out var matRefs))
+        {
+            int dot = normalized.LastIndexOf('.');
+            if (dot >= 0 && dot + 1 < normalized.Length)
+                _materialSwitchRefsByKey.TryGetValue(normalized[(dot + 1)..], out matRefs);
+        }
+        if (matRefs is null) return;
+
+        foreach (int ownerRef in matRefs)
+        {
+            if (!_level.Materials.TryGetValue(ownerRef, out var rm) || rm.SwitchMaterialRefs is not { Count: > 0 } switchRefs)
+                continue;
+            int clamped = Math.Clamp(index, 0, switchRefs.Count - 1);
+            int targetMatRef = switchRefs[clamped];
+            if (targetMatRef <= 0 || !_dynamicMaterialTargets.TryGetValue(ownerRef, out var targets))
+                continue;
+            foreach (var (mi, surfIdx, twoSided) in targets)
+            {
+                if (!GodotObject.IsInstanceValid(mi)) continue;
+                mi.SetSurfaceOverrideMaterial(surfIdx, _matFactory.GetOrCreate(targetMatRef, _level, twoSided));
+            }
+        }
+    }
+
+    private void OnSkinOverrideChanged(ActorSkinOverride ch)
+    {
+        bool isProjectorTarget =
+            ch.TargetLabel.Contains("SlideShow", StringComparison.OrdinalIgnoreCase) ||
+            ch.TargetLabel.Contains("SlideScreen", StringComparison.OrdinalIgnoreCase) ||
+            ch.TargetLabel.Contains("ProjectorScreen", StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrWhiteSpace(ch.MaterialOrTextureRef) &&
+             ch.MaterialOrTextureRef.Contains("IntroSlide", StringComparison.OrdinalIgnoreCase));
+        if (isProjectorTarget)
+        {
+            if (!string.IsNullOrWhiteSpace(ch.MaterialOrTextureRef))
+                BindProjectorSurface(ch.TargetLabel, ch.SkinIndex);
+            UpdateProjector35mmVisuals();
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(ch.MaterialOrTextureRef))
+            return;
+        var mat = ResolveSkinMaterial(ch.MaterialOrTextureRef);
+        if (mat is null) return;
+
+        bool appliedLabeled = false;
+        foreach (var sp in _setpieces)
+        {
+            if (sp.NativeRig is { } nr)
+                appliedLabeled |= nr.ApplyMaterialOverrideToLabeledSubtree(ch.TargetLabel, ch.SkinIndex, mat);
+        }
+
+        if (_setpiecesByLabel.TryGetValue(ch.TargetLabel, out var sps))
+        {
+            foreach (var sp in sps)
+            {
+                if (sp.NativeRig is { } nr && nr.Mesh is { } rigMi)
+                    ApplySurfaceOverride(rigMi, ch.SkinIndex, mat);
+                else if (!appliedLabeled)
+                    ApplySurfaceOverrideRecursive(sp.Root, ch.SkinIndex, mat);
+            }
+        }
+
+        if (_actors.FindDynamicNodes(ch.TargetLabel) is { } dnodes)
+        {
+            foreach (var n in dnodes)
+                ApplySurfaceOverrideRecursive(n, ch.SkinIndex, mat);
+        }
+        if (_level.ActorsByLabel.TryGetValue(ch.TargetLabel, out var refs))
+        {
+            foreach (int r in refs)
+                if (_actorNodes.TryGetValue(r, out var nodes))
+                    foreach (var n in nodes)
+                        ApplySurfaceOverrideRecursive(n, ch.SkinIndex, mat);
+        }
+    }
+
+    private Material? ResolveSkinMaterial(string materialOrTextureRef)
+    {
+        string normalized = AnimatedLightRuntime.NormalizeMaterialLookupName(materialOrTextureRef);
+        if (normalized.Length == 0)
+            return null;
+        if (TryParseMaterialRefToken(normalized, out int directRef) && _level.Materials.ContainsKey(directRef))
+            return _matFactory.GetOrCreate(directRef, _level);
+
+        foreach (var rm in _level.Materials.Values)
+        {
+            if (string.Equals(rm.FullName, normalized, StringComparison.OrdinalIgnoreCase))
+                return _matFactory.GetOrCreate(rm.ExportRef, _level);
+        }
+        int dot = normalized.LastIndexOf('.');
+        string leaf = dot >= 0 && dot + 1 < normalized.Length ? normalized[(dot + 1)..] : normalized;
+        foreach (var rm in _level.Materials.Values)
+        {
+            int rdot = rm.FullName.LastIndexOf('.');
+            string rleaf = rdot >= 0 && rdot + 1 < rm.FullName.Length ? rm.FullName[(rdot + 1)..] : rm.FullName;
+            if (string.Equals(rleaf, leaf, StringComparison.OrdinalIgnoreCase))
+                return _matFactory.GetOrCreate(rm.ExportRef, _level);
+        }
+
+        if (_matFactory.GetOrResolveTextureByName(normalized, _level) is { } tex)
+            return new StandardMaterial3D { AlbedoTexture = tex };
+
+        return null;
+    }
+
+    private static void ApplySurfaceOverride(MeshInstance3D mi, int surfaceSlot, Material mat)
+    {
+        if (!GodotObject.IsInstanceValid(mi) || mi.Mesh is null) return;
+        int count = mi.Mesh.GetSurfaceCount();
+        if (surfaceSlot >= 0 && surfaceSlot < count)
+            mi.SetSurfaceOverrideMaterial(surfaceSlot, mat);
+    }
+
+    private static void ApplySurfaceOverrideRecursive(Node node, int surfaceSlot, Material mat)
+    {
+        if (node is MeshInstance3D mi)
+            ApplySurfaceOverride(mi, surfaceSlot, mat);
+        foreach (Node child in node.GetChildren())
+            ApplySurfaceOverrideRecursive(child, surfaceSlot, mat);
+    }
+
+    private static bool TryParseMaterialRefToken(string token, out int matRef)
+    {
+        if (!string.IsNullOrWhiteSpace(token) && token[0] == '#' && int.TryParse(token.AsSpan(1), out matRef))
+            return true;
+        matRef = 0;
+        return false;
+    }
+
+    private void HandleSwitchSetProperty(WorldActionRequest req)
+    {
+        string? prop = req.Args.TryGetValue("Property", out var pr) ? pr?.ToString()
+                     : (req.Args.TryGetValue("PropertyName", out var prn) ? prn?.ToString() : null);
+        if (string.IsNullOrWhiteSpace(prop) ||
+            (!prop.Equals("bShowHudElements", StringComparison.OrdinalIgnoreCase) &&
+             !prop.Equals("bCanBeUsed", StringComparison.OrdinalIgnoreCase) &&
+             !prop.Equals("CanBeUsed", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        object? rawVal = req.Args.TryGetValue("NewValue", out var nv) ? nv
+                       : (req.Args.TryGetValue("Value", out var v) ? v : null);
+        if (rawVal is null)
+            return;
+
+        bool parsedBool;
+        if (rawVal is bool b) parsedBool = b;
+        else if (bool.TryParse(rawVal.ToString()?.Trim(), out bool bp)) parsedBool = bp;
+        else if (int.TryParse(rawVal.ToString()?.Trim(), out int ip)) parsedBool = ip != 0;
+        else return;
+
+        string? label = null;
+        foreach (string key in new[] { "Object", "Target", "TargetLabel", "ActorLabel", "Actor", "Label" })
+        {
+            if (req.Args.TryGetValue(key, out var raw) && raw is string s &&
+                !string.IsNullOrWhiteSpace(s) && !s.Equals("None", StringComparison.OrdinalIgnoreCase))
+            {
+                label = s.Trim();
+                break;
+            }
+        }
+        int? directRef = req.TargetActorRefs.Count > 0 ? req.TargetActorRefs[0] : null;
+        if (label is null && directRef is null)
+            return;
+
+        foreach (var p in _interactables)
+        {
+            if (p.Data.Kind != InteractableKind.Switch)
+                continue;
+            bool match = (directRef is int r && p.Data.ActorExportRef == r) ||
+                         (label is not null && p.Data.Label.Equals(label, StringComparison.OrdinalIgnoreCase));
+            if (!match)
+                continue;
+            p.Activated = !parsedBool;
+            if (p.Activated)
+                ClearLookHighlight();
+        }
+    }
+
+    private bool TryResolveAudioSyncedSpeechSubtitle(
+        IReadOnlyDictionary<string, object?> args,
+        out string subtitleText,
+        out float streamDurationSeconds)
+    {
+        subtitleText = "";
+        streamDurationSeconds = 0f;
+
+        if ((args.TryGetValue("bStopSpeech", out var bs) && bool.TryParse(bs?.ToString(), out bool bsb) && bsb) ||
+            (args.TryGetValue("StopSpeech", out var ss) && bool.TryParse(ss?.ToString(), out bool ssb) && ssb))
+        {
+            return false;
+        }
+
+        string? speechKey = null;
+        foreach (string k in new[] { "SpeechKey", "SpeechEventLabel", "SchemaKey", "Schema_Name", "Schema", "Speech" })
+        {
+            if (args.TryGetValue(k, out var raw) && raw is string s &&
+                !string.IsNullOrWhiteSpace(s) && !s.Equals("None", StringComparison.OrdinalIgnoreCase))
+            {
+                speechKey = s.Trim();
+                break;
+            }
+        }
+
+        string? explicitSub = null;
+        foreach (string k in new[] { "Subtitle", "Text" })
+        {
+            if (args.TryGetValue(k, out var raw) && raw is string s && !string.IsNullOrWhiteSpace(s))
+            {
+                explicitSub = s.Trim();
+                break;
+            }
+        }
+
+        subtitleText = explicitSub
+            ?? (speechKey is not null ? Localization.TryGetSubtitle(speechKey) : null)
+            ?? "";
+        if (string.IsNullOrWhiteSpace(subtitleText) || string.IsNullOrWhiteSpace(speechKey))
+            return false;
+
+        var candidates = new List<string>(4);
+        foreach (var sound in EffectsCatalog.TryGetSounds(speechKey))
+            candidates.AddRange(sound.SoundNames);
+        candidates.Add(speechKey);
+
+        foreach (string candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            if (_audio.TryGetEmbeddedOneShot(candidate, out var stream))
+            {
+                double len = stream.GetLength();
+                if (double.IsFinite(len) && len > 0.0)
+                {
+                    streamDurationSeconds = (float)len;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static float ExtractSocketForwardYaw(Transform3D socketWorldTransform, float fallbackYaw)
+    {
+        // UE2 sockets use +X as forward; PlayerController's forward is -Z at yaw = 0.
+        Vector3 fwd = socketWorldTransform.Basis.X;
+        float horizSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
+        if (horizSq < 1e-6f || !float.IsFinite(horizSq))
+            return float.IsFinite(fallbackYaw) ? fallbackYaw : 0f;
+        return MathF.Atan2(-fwd.X, -fwd.Z);
     }
 
     private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);

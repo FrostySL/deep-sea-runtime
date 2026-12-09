@@ -12,12 +12,20 @@ namespace DeepSea.Game;
 /// </summary>
 public partial class AudioManager : Node
 {
+    internal const string MasterBusName = "Master";
+    internal const string WorldReverbBusName = "WorldReverb";
+    internal const string RadioBusName = "Radio";
+
+    private readonly AudioDirector _audioDirector = new();
     private FsbAudioCatalog? _catalog;
     private EmbeddedSoundIndex? _embeddedSounds;
+    private EffectsCatalog? _effectsCatalog;
     private AudioStreamPlayer _musicPlayer = null!;
     private AudioStreamPlayer _ambientPlayer = null!;
     private WorldSoundChannel _voiceChannel = null!;
     private AudioStreamPlayer _sfxPlayer = null!;
+    private AudioStreamPlayer _footstepPlayer = null!;
+    private string? _lastFootstepName;
     private readonly WorldSoundChannel[] _worldSfxPlayers = new WorldSoundChannel[4];
     private readonly Dictionary<long, (WorldSoundChannel Channel, Action Complete)> _sceneSounds = [];
     private int _worldSfxCursor;
@@ -46,7 +54,10 @@ public partial class AudioManager : Node
     private bool _recordingMovie;
     private readonly List<Task> _pendingDecodes = new();
     private bool _exiting;
+    private bool _busesInitialized;
+    private bool _acousticsUpdatedThisFrame;
 
+    public AudioDirector Director => _audioDirector;
     public string CurrentMusicName { get; private set; } = "None";
     public string CurrentAmbientName { get; private set; } = "None";
     public string CurrentVoiceName => _sceneVoiceId != 0 ? _sceneVoiceName : _voiceName;
@@ -54,14 +65,19 @@ public partial class AudioManager : Node
 
     public override void _Ready()
     {
+        EnsureAudioBuses();
+        _audioDirector.MasterVolumeChanged += ApplyMasterLinearVolume;
+
         _recordingMovie = !string.IsNullOrEmpty(Engine.GetWriteMoviePath());
         _musicPlayer = new AudioStreamPlayer { Name = "MusicPlayer", VolumeDb = -10.5f };
         _ambientPlayer = new AudioStreamPlayer { Name = "AmbientPlayer", VolumeDb = -11.5f };
         _voiceChannel = new WorldSoundChannel(this, "VoicePlayer", () => _voiceName = "");
         _sfxPlayer = new AudioStreamPlayer { Name = "SfxPlayer", VolumeDb = -5.0f };
+        _footstepPlayer = new AudioStreamPlayer { Name = "FootstepPlayer", Bus = WorldReverbBusName, VolumeDb = -9.0f };
         AddChild(_musicPlayer);
         AddChild(_ambientPlayer);
         AddChild(_sfxPlayer);
+        AddChild(_footstepPlayer);
         for (int i = 0; i < _worldSfxPlayers.Length; i++)
             _worldSfxPlayers[i] = new WorldSoundChannel(this, $"WorldSfxPlayer{i}");
 
@@ -98,9 +114,57 @@ public partial class AudioManager : Node
 
     public override void _Process(double delta)
     {
+        if (!_acousticsUpdatedThisFrame && _audioDirector.IsVolumeFadeActive)
+        {
+            float dt = delta > 0.0 && double.IsFinite(delta) ? (float)delta : 0f;
+            _audioDirector.Update(dt);
+        }
+        _acousticsUpdatedThisFrame = false;
+
         _voiceChannel.UpdateScenePlayback(delta, !_recordingMovie);
         foreach (var channel in _worldSfxPlayers) channel.UpdateScenePlayback(delta, !_recordingMovie);
         foreach (var sound in _sceneSounds.Values) sound.Channel.UpdateScenePlayback(delta, !_recordingMovie);
+    }
+
+    public void UpdateAcoustics(
+        float dt,
+        string? reverbName,
+        bool isSubmerged,
+        Func<Vector3, Vector3, float>? occlusionProbe = null)
+    {
+        EnsureAudioBuses();
+        float safeDt = float.IsFinite(dt) && dt >= 0f ? dt : 0f;
+        _audioDirector.Update(safeDt, reverbName, isSubmerged);
+        _acousticsUpdatedThisFrame = true;
+
+        int reverbIdx = AudioServer.GetBusIndex(WorldReverbBusName);
+        if (reverbIdx >= 0)
+        {
+            int effectCount = AudioServer.GetBusEffectCount(reverbIdx);
+            if (effectCount > 0 && AudioServer.GetBusEffect(reverbIdx, 0) is AudioEffectReverb reverbEffect)
+            {
+                var r = _audioDirector.CurrentReverb;
+                reverbEffect.RoomSize = r.RoomSize;
+                reverbEffect.Damping = r.Damping;
+                reverbEffect.Spread = r.Spread;
+                reverbEffect.Wet = r.Wet;
+                reverbEffect.Dry = r.Dry;
+                reverbEffect.PredelayFeedback = r.PredelayFeedback;
+                AudioServer.SetBusEffectEnabled(reverbIdx, 0, _audioDirector.IsReverbActive);
+            }
+
+            if (effectCount > 1 && AudioServer.GetBusEffect(reverbIdx, 1) is AudioEffectLowPassFilter lowPassEffect)
+            {
+                lowPassEffect.CutoffHz = _audioDirector.UnderwaterCutoffHz;
+                AudioServer.SetBusEffectEnabled(reverbIdx, 1, _audioDirector.UnderwaterBlend > 0.01f);
+            }
+        }
+
+        _voiceChannel.UpdatePosition(safeDt, occlusionProbe);
+        foreach (var channel in _worldSfxPlayers)
+            channel.UpdatePosition(safeDt, occlusionProbe);
+        foreach (var sound in _sceneSounds.Values)
+            sound.Channel.UpdatePosition(safeDt, occlusionProbe);
     }
 
     private void StopWorldChannels()
@@ -172,8 +236,21 @@ public partial class AudioManager : Node
         _currentMusicKey = "";
         _musicIndex = 0;
         _diaryIndex = 0;
+        CurrentMusicName = "None";
+        CurrentAmbientName = "None";
         _embeddedStreamCache.Clear();
         StopWorldChannels();
+        if (_musicPlayer is not null)
+        {
+            _musicPlayer.Stop();
+            _musicPlayer.Stream = null;
+        }
+        if (_ambientPlayer is not null)
+        {
+            _ambientPlayer.Stop();
+            _ambientPlayer.Stream = null;
+        }
+        ResetAudioBusesAndFades();
 
         _embeddedSounds = new EmbeddedSoundIndex();
         if (!string.IsNullOrWhiteSpace(localizedMapPath) && File.Exists(localizedMapPath))
@@ -181,27 +258,222 @@ public partial class AudioManager : Node
         if (mapPackage is not null)
             _embeddedSounds.AddPackage(mapPackage, isLocalizedVoice: false);
 
+        _effectsCatalog = mapPackage is not null ? EffectsCatalogReader.Read(mapPackage) : null;
+
         if (_catalog is null) return;
         _chapterMusic = _catalog.GetTracksForChapter(_currentChapter, music: true);
         _chapterDiaries = _catalog.GetAudioDiariesForChapter(_currentChapter);
 
         var ambList = _catalog.GetTracksForChapter(_currentChapter, music: false);
-        if (ambList.Count > 0)
+        if (ambList.Count > 0 && string.IsNullOrEmpty(_currentAmbientKey))
             PlayAmbientSample(ambList[0]);
-        if (_chapterMusic.Count > 0)
-            PlayMusicSample(_chapterMusic[0]);
+    }
+
+    public void SetMasterVolumeOverride(float targetLinearVolume) =>
+        FadeVolumeOverride(targetLinearVolume, 0f);
+
+    public void FadeVolumeOverride(float targetLinearVolume, float durationSeconds)
+    {
+        EnsureAudioBuses();
+        _audioDirector.StartVolumeOverrideFade(targetLinearVolume, durationSeconds);
+    }
+
+    private void ApplyMasterLinearVolume(float linearVolume)
+    {
+        int masterIdx = AudioServer.GetBusIndex(MasterBusName);
+        if (masterIdx < 0) return;
+        float clamped = float.IsFinite(linearVolume) ? Math.Clamp(linearVolume, 0f, 1f) : 1f;
+        float db = clamped <= 0.0001f ? -80f : Mathf.LinearToDb(clamped);
+        AudioServer.SetBusVolumeDb(masterIdx, db);
+    }
+
+    private void EnsureAudioBuses()
+    {
+        if (!_busesInitialized)
+        {
+            EnsureMasterLimiter();
+            EnsureWorldReverbBus();
+            EnsureRadioBus();
+            _busesInitialized = true;
+            return;
+        }
+
+        EnsureMasterLimiter();
+        if (AudioServer.GetBusIndex(WorldReverbBusName) < 0)
+            EnsureWorldReverbBus();
+        if (AudioServer.GetBusIndex(RadioBusName) < 0)
+            EnsureRadioBus();
+    }
+
+    private void ResetAudioBusesAndFades()
+    {
+        EnsureAudioBuses();
+        _audioDirector.ResetOnMapLoad();
+        _acousticsUpdatedThisFrame = false;
+
+        int masterIdx = AudioServer.GetBusIndex(MasterBusName);
+        if (masterIdx >= 0) AudioServer.SetBusVolumeDb(masterIdx, 0f);
+
+        int reverbIdx = AudioServer.GetBusIndex(WorldReverbBusName);
+        if (reverbIdx >= 0)
+        {
+            AudioServer.SetBusVolumeDb(reverbIdx, 0f);
+            int effectCount = AudioServer.GetBusEffectCount(reverbIdx);
+            if (effectCount > 0 && AudioServer.GetBusEffect(reverbIdx, 0) is AudioEffectReverb reverb)
+            {
+                reverb.RoomSize = 0f;
+                reverb.Damping = 0.5f;
+                reverb.Spread = 0f;
+                reverb.Wet = 0f;
+                reverb.Dry = 1f;
+                reverb.PredelayFeedback = 0f;
+            }
+            if (effectCount > 1 && AudioServer.GetBusEffect(reverbIdx, 1) is AudioEffectLowPassFilter lowPass)
+            {
+                lowPass.CutoffHz = AudioDirector.DryCutoffHz;
+            }
+            for (int i = 0; i < Math.Min(2, effectCount); i++)
+                AudioServer.SetBusEffectEnabled(reverbIdx, i, false);
+            if (effectCount > 2)
+                AudioServer.SetBusEffectEnabled(reverbIdx, 2, true);
+        }
+
+        int radioIdx = AudioServer.GetBusIndex(RadioBusName);
+        if (radioIdx >= 0)
+            AudioServer.SetBusVolumeDb(radioIdx, 0f);
+    }
+
+    private static int EnsureBus(string busName, string sendTo)
+    {
+        int idx = AudioServer.GetBusIndex(busName);
+        if (idx < 0)
+        {
+            idx = AudioServer.BusCount;
+            AudioServer.AddBus(idx);
+            AudioServer.SetBusName(idx, busName);
+        }
+        AudioServer.SetBusSend(idx, sendTo);
+        return idx;
+    }
+
+    private static void EnsureMasterLimiter()
+    {
+        int masterIdx = AudioServer.GetBusIndex(MasterBusName);
+        if (masterIdx < 0) return;
+        int count = AudioServer.GetBusEffectCount(masterIdx);
+        for (int i = 0; i < count; i++)
+        {
+            if (AudioServer.GetBusEffect(masterIdx, i) is AudioEffectHardLimiter existing)
+            {
+                existing.CeilingDb = -1.0f;
+                AudioServer.SetBusEffectEnabled(masterIdx, i, true);
+                return;
+            }
+        }
+        AudioServer.AddBusEffect(masterIdx, new AudioEffectHardLimiter
+        {
+            CeilingDb = -1.0f,
+            PreGainDb = 0f,
+            Release = 0.08f
+        }, count);
+        AudioServer.SetBusEffectEnabled(masterIdx, count, true);
+    }
+
+    private static void EnsureWorldReverbBus()
+    {
+        int idx = EnsureBus(WorldReverbBusName, MasterBusName);
+        int count = AudioServer.GetBusEffectCount(idx);
+        bool validOrder = count >= 3 &&
+            AudioServer.GetBusEffect(idx, 0) is AudioEffectReverb &&
+            AudioServer.GetBusEffect(idx, 1) is AudioEffectLowPassFilter &&
+            AudioServer.GetBusEffect(idx, 2) is AudioEffectHardLimiter;
+
+        if (!validOrder)
+        {
+            for (int i = count - 1; i >= 0; i--)
+                AudioServer.RemoveBusEffect(idx, i);
+
+            AudioServer.AddBusEffect(idx, new AudioEffectReverb
+            {
+                RoomSize = 0f,
+                Damping = 0.5f,
+                Spread = 0f,
+                Dry = 1.0f,
+                Wet = 0f,
+                PredelayFeedback = 0f
+            }, 0);
+            AudioServer.SetBusEffectEnabled(idx, 0, false);
+
+            AudioServer.AddBusEffect(idx, new AudioEffectLowPassFilter
+            {
+                CutoffHz = AudioDirector.DryCutoffHz,
+                Resonance = 0.5f
+            }, 1);
+            AudioServer.SetBusEffectEnabled(idx, 1, false);
+
+            AudioServer.AddBusEffect(idx, new AudioEffectHardLimiter
+            {
+                CeilingDb = -1.5f,
+                PreGainDb = 0f,
+                Release = 0.08f
+            }, 2);
+            AudioServer.SetBusEffectEnabled(idx, 2, true);
+        }
+    }
+
+    public void SetEffectsCatalog(EffectsCatalog? catalog) => _effectsCatalog = catalog;
+
+    public bool IsRadioBinding(string? tagOrSpecName)
+    {
+        if (string.IsNullOrWhiteSpace(tagOrSpecName) || _effectsCatalog is null)
+            return false;
+
+        foreach (var binding in _effectsCatalog.TryGetSounds(tagOrSpecName))
+        {
+            if (binding.VolumeCategory == 13)
+                return true;
+        }
+        return false;
+    }
+
+    private static void EnsureRadioBus()
+    {
+        int idx = EnsureBus(RadioBusName, MasterBusName);
+        int count = AudioServer.GetBusEffectCount(idx);
+        for (int i = 0; i < count; i++)
+        {
+            if (AudioServer.GetBusEffect(idx, i) is AudioEffectBandPassFilter existing)
+            {
+                existing.CutoffHz = 1450f;
+                existing.Resonance = 0.70f;
+                AudioServer.SetBusEffectEnabled(idx, i, true);
+                return;
+            }
+        }
+
+        int effectIdx = AudioServer.GetBusEffectCount(idx);
+        AudioServer.AddBusEffect(idx, new AudioEffectBandPassFilter
+        {
+            CutoffHz = 1450f,
+            Resonance = 0.70f
+        }, effectIdx);
+        AudioServer.SetBusEffectEnabled(idx, effectIdx, true);
     }
 
     public bool TryPlayWorldSound(SoundEffectRequest request, Func<Vector3?> locateSource, EffectPlaybackStart? start,
         Action complete, out Task playback, Action<double>? radioDuration = null, Action<double>? radioStarted = null)
     {
         playback = Task.CompletedTask;
-        bool radio = radioDuration is not null && request.IsVoiceOrSpeech && request.IsLocal && !request.Looping;
+        bool hasRadioCallbacks = radioDuration is not null && request.IsVoiceOrSpeech && request.IsLocal && !request.Looping;
+        bool isRadio = hasRadioCallbacks || IsRadioSoundRequest(request);
+        bool radio = hasRadioCallbacks;
         if ((_muted && !radio) || _exiting) return false;
         bool silentDriver = AudioServer.GetDriverName() == "Dummy" && !_recordingMovie;
         if (silentDriver) start = null;
-        // A local, finite scene layer owns its channel through the authored sequence.
-        bool sceneSound = radio || (start is not null && request.IsLocal && !request.Looping);
+        // Track completion on dedicated channels for radio logs, authored local scene layers,
+        // and non-retriggerable / periodic finite world sounds so LoopSoundLimit and StopEffect stay accurate.
+        bool sceneSound = radio || (!request.Looping && !silentDriver &&
+            ((start is not null && request.IsLocal) || request.TrackCompletion));
         bool simulateRadio = radio && (_muted || silentDriver);
         var candidates = new List<string>(request.CandidateSoundNames.Count + 2);
         candidates.AddRange(request.CandidateSoundNames);
@@ -219,7 +491,7 @@ public partial class AudioManager : Node
             {
                 var pooled = request.IsVoiceOrSpeech ? _voiceChannel : NextWorldSfxPlayer();
                 return pooled.Prepare(volumeDb, request, locateSource, start,
-                    request.IsVoiceOrSpeech ? _ => _voiceName = displayName : null);
+                    request.IsVoiceOrSpeech ? _ => _voiceName = displayName : null, isRadio: isRadio);
             }
 
             if (radio)
@@ -237,7 +509,7 @@ public partial class AudioManager : Node
                 _sceneVoiceId = request.RequestId;
                 _sceneVoiceName = displayName;
                 if (radio) radioStarted?.Invoke(stream.GetLength());
-            } : null, delay);
+            } : null, delay, isRadio: isRadio);
         }
 
         void CompleteWhenSubmitted()
@@ -585,12 +857,26 @@ public partial class AudioManager : Node
         }
     }
 
-    public bool TryPlaySchemaSound(string schemaName)
+    private bool IsRadioSoundRequest(SoundEffectRequest request)
+    {
+        if (!request.IsVoiceOrSpeech || request.Looping)
+            return false;
+
+        if (IsRadioBinding(request.Tag) || IsRadioBinding(request.SpecName))
+            return true;
+
+        return request.IsLocal &&
+               !SoundEffectRange.IsBounded(request) &&
+               request.ActorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase) &&
+               request.SpecName.StartsWith("vo_S_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool TryPlaySchemaSound(string schemaName, bool isRadio = false)
     {
         if (_catalog is null || string.IsNullOrWhiteSpace(schemaName)) return false;
         var match = _catalog.FindMatch(schemaName, $"streams_{_currentChapter}");
         if (match is null) return false;
-        PlayVoiceSample(match);
+        PlayVoiceSample(match, isRadio || IsRadioBinding(schemaName));
         return true;
     }
 
@@ -612,7 +898,174 @@ public partial class AudioManager : Node
         if (_exiting || _muted) return;
         if (_sfxBank.TryGetValue(name, out var wav))
         {
+            _sfxPlayer.PitchScale = 1.0f;
             _sfxPlayer.Stream = wav;
+            _sfxPlayer.Play();
+        }
+    }
+
+    public void PlaySurfaceFootstep(string? surfaceType, bool isWetSurface = false, float waterDepthMeters = 0f)
+    {
+        if (_exiting || _muted) return;
+
+        var kind = AudioDirector.ClassifyFootstep(surfaceType, isWetSurface, waterDepthMeters);
+        string[] prefixes;
+        string fallbackKey;
+
+        switch (kind)
+        {
+            case FootstepAcousticKind.ShallowWater:
+                prefixes = ["footstep_water_swim", "footstep_common_step_water", "footstep_water"];
+                fallbackKey = "step_water";
+                break;
+            case FootstepAcousticKind.WetStone:
+                prefixes = ["footstep_common_step_water", "footstep_boot_step_stone", "gatherer_footstep_marble"];
+                fallbackKey = "step_wet_stone";
+                break;
+            case FootstepAcousticKind.MetalGrate:
+                prefixes = ["footstep_catwalk", "footstep_boot_step_metal", "footstep_gumboot_metal", "footstep_dressshoe_metal"];
+                fallbackKey = "step_metal_grate";
+                break;
+            case FootstepAcousticKind.BrassMetal:
+                prefixes = ["footstep_boot_step_metal", "footstep_gumboot_metal", "footstep_dressshoe_metal"];
+                fallbackKey = "step_brass_metal";
+                break;
+            case FootstepAcousticKind.Wood:
+                prefixes = ["footstep_gumboot_wood", "footstep_dressshoe_wood", "footstep_heel_wood", "footstep_boot_step_wood"];
+                fallbackKey = "step_wood";
+                break;
+            case FootstepAcousticKind.Stone:
+                prefixes = ["footstep_boot_step_stone", "gatherer_footstep_marble"];
+                fallbackKey = "step_stone";
+                break;
+            default:
+                if (!string.IsNullOrWhiteSpace(surfaceType) &&
+                    (surfaceType.Contains("Carpet", StringComparison.OrdinalIgnoreCase) ||
+                     surfaceType.Contains("Cloth", StringComparison.OrdinalIgnoreCase)))
+                {
+                    prefixes = ["footstep_boot_step_carpet", "footstep_carpet"];
+                    fallbackKey = "step_carpet";
+                }
+                else if (!string.IsNullOrWhiteSpace(surfaceType) &&
+                         (surfaceType.Contains("Dirt", StringComparison.OrdinalIgnoreCase) ||
+                          surfaceType.Contains("Mud", StringComparison.OrdinalIgnoreCase) ||
+                          surfaceType.Contains("Plant", StringComparison.OrdinalIgnoreCase) ||
+                          surfaceType.Contains("Trash", StringComparison.OrdinalIgnoreCase) ||
+                          surfaceType.Contains("Cardboard", StringComparison.OrdinalIgnoreCase) ||
+                          surfaceType.Contains("Paper", StringComparison.OrdinalIgnoreCase)))
+                {
+                    prefixes = ["footstep_common_step_mud", "footstep_common_turn_dirt", "footstep_dirt", "footstep_boot_step_trash"];
+                    fallbackKey = "step_dirt";
+                }
+                else
+                {
+                    prefixes = ["footstep_gumboot_concrete", "footstep_dressshoe_concrete", "footstep_barefoot_concrete", "footstep_boot_step_stone"];
+                    fallbackKey = "step";
+                }
+                break;
+        }
+
+        if (_embeddedSounds is not null)
+        {
+            foreach (string prefix in prefixes)
+            {
+                var matches = _embeddedSounds.FindByPrefixOrGroup(prefix);
+                if (matches.Count == 0) continue;
+
+                int startIdx = Random.Shared.Next(matches.Count);
+                var chosen = matches[startIdx];
+                if (matches.Count > 1 && string.Equals(chosen.FullName, _lastFootstepName, StringComparison.OrdinalIgnoreCase))
+                    chosen = matches[(startIdx + 1) % matches.Count];
+
+                if (TryResolveEmbeddedStream(chosen.FullName, false, out var stream, out _))
+                {
+                    _lastFootstepName = chosen.FullName;
+                    _footstepPlayer.PitchScale = 0.94f + Random.Shared.NextSingle() * 0.12f;
+                    _footstepPlayer.Stream = stream;
+                    _footstepPlayer.Play();
+                    return;
+                }
+            }
+        }
+
+        if (_catalog is not null)
+        {
+            foreach (string prefix in prefixes)
+            {
+                var match = _catalog.FindMatch(prefix, $"streams_{_currentChapter}");
+                if (match is not null)
+                {
+                    _footstepPlayer.PitchScale = 0.94f + Random.Shared.NextSingle() * 0.12f;
+                    DecodeAndPlayAsync(match, _footstepPlayer, loop: false, maxSeconds: 3);
+                    return;
+                }
+            }
+        }
+
+        if (_sfxBank.TryGetValue(fallbackKey, out var wav) || _sfxBank.TryGetValue("step", out wav))
+        {
+            _footstepPlayer.PitchScale = 0.94f + Random.Shared.NextSingle() * 0.12f;
+            _footstepPlayer.Stream = wav;
+            _footstepPlayer.Play();
+        }
+    }
+
+    public void PlayDoorSound(string? schemaName, bool open)
+    {
+        if (_exiting || _muted) return;
+
+        if (!string.IsNullOrWhiteSpace(schemaName))
+        {
+            if (TryResolveEmbeddedStream(schemaName, false, out var exactStream, out _))
+            {
+                _sfxPlayer.PitchScale = 1.0f;
+                _sfxPlayer.Stream = exactStream;
+                _sfxPlayer.Play();
+                return;
+            }
+
+            if (_embeddedSounds is not null)
+            {
+                var matches = _embeddedSounds.FindByPrefixOrGroup(schemaName);
+                if (matches.Count > 0)
+                {
+                    string actionHint = open ? "open" : "close";
+                    var chosen = matches[Random.Shared.Next(matches.Count)];
+                    for (int i = 0; i < matches.Count; i++)
+                    {
+                        if (matches[i].Name.Contains(actionHint, StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosen = matches[i];
+                            break;
+                        }
+                    }
+
+                    if (TryResolveEmbeddedStream(chosen.FullName, false, out var stream, out _))
+                    {
+                        _sfxPlayer.PitchScale = 1.0f;
+                        _sfxPlayer.Stream = stream;
+                        _sfxPlayer.Play();
+                        return;
+                    }
+                }
+            }
+
+            if (_catalog is not null)
+            {
+                var match = _catalog.FindMatch(schemaName, $"streams_{_currentChapter}");
+                if (match is not null)
+                {
+                    _sfxPlayer.PitchScale = 1.0f;
+                    DecodeAndPlayAsync(match, _sfxPlayer, loop: false, maxSeconds: 6);
+                    return;
+                }
+            }
+        }
+
+        _sfxPlayer.PitchScale = open ? 1.0f : 0.9f;
+        if (_sfxBank.TryGetValue("door_slide", out var fallback))
+        {
+            _sfxPlayer.Stream = fallback;
             _sfxPlayer.Play();
         }
     }
@@ -642,10 +1095,10 @@ public partial class AudioManager : Node
         DecodeAndPlayAsync(sample, _ambientPlayer, loop: true, maxSeconds: 45);
     }
 
-    private void PlayVoiceSample(FsbSampleInfo sample)
+    private void PlayVoiceSample(FsbSampleInfo sample, bool isRadio = false)
     {
         _voiceName = FsbAudioCatalog.NormalizeSampleKey(sample.SampleName);
-        DecodeAndPlayAsync(sample, _voiceChannel.Prepare(-3f), loop: false, maxSeconds: 60);
+        DecodeAndPlayAsync(sample, _voiceChannel.Prepare(-3f, isRadio: isRadio), loop: false, maxSeconds: 60);
     }
 
     private void DecodeAndPlayAsync(FsbSampleInfo sample, AudioStreamPlayer player, bool loop, int maxSeconds)
@@ -739,6 +1192,24 @@ public partial class AudioManager : Node
             (MathF.Sin(t * (t < 0.09f ? 3200f : 4400f)) * 0.4f) * MathF.Exp(-t * 10f));
         _sfxBank["step"] = SynthWave(0.08f, (t, rng) =>
             ((rng.NextSingle() * 2f - 1f) * 0.22f + MathF.Sin(t * 380f) * 0.18f) * MathF.Exp(-t * 38f));
+        _sfxBank["step_water"] = SynthWave(0.26f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.45f * MathF.Sin(MathF.Min(1f, t / 0.26f) * MathF.PI)
+             + MathF.Sin(t * (220f + 90f * MathF.Sin(t * 40f))) * 0.20f * MathF.Exp(-t * 10f)) * MathF.Exp(-t * 6.0f));
+        _sfxBank["step_wet_stone"] = SynthWave(0.16f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.24f + MathF.Sin(t * 540f) * 0.24f) * MathF.Exp(-t * 32f)
+            + (t > 0.03f ? ((rng.NextSingle() * 2f - 1f) * 0.22f + MathF.Sin(t * 1350f) * 0.10f) * MathF.Exp(-(t - 0.03f) * 18f) : 0f));
+        _sfxBank["step_metal_grate"] = SynthWave(0.15f, (t, rng) =>
+            (MathF.Sin(t * 1420f) * 0.28f + MathF.Sin(t * 2380f) * 0.24f + MathF.Sin(t * 3640f) * 0.14f + (rng.NextSingle() * 2f - 1f) * 0.20f) * MathF.Exp(-t * 20f));
+        _sfxBank["step_brass_metal"] = SynthWave(0.12f, (t, rng) =>
+            (MathF.Sin(t * 240f) * 0.36f + MathF.Sin(t * 620f) * 0.20f + MathF.Sin(t * 930f) * 0.10f + (rng.NextSingle() * 2f - 1f) * 0.14f) * MathF.Exp(-t * 26f));
+        _sfxBank["step_wood"] = SynthWave(0.10f, (t, rng) =>
+            (MathF.Sin(t * 210f) * 0.36f + MathF.Sin(t * 420f) * 0.20f + (rng.NextSingle() * 2f - 1f) * 0.12f) * MathF.Exp(-t * 26f));
+        _sfxBank["step_carpet"] = SynthWave(0.09f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.14f + MathF.Sin(t * 160f) * 0.08f) * MathF.Exp(-t * 30f));
+        _sfxBank["step_stone"] = SynthWave(0.085f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.24f + MathF.Sin(t * 580f) * 0.26f + MathF.Sin(t * 1180f) * 0.12f) * MathF.Exp(-t * 36f));
+        _sfxBank["step_dirt"] = SynthWave(0.12f, (t, rng) =>
+            ((rng.NextSingle() * 2f - 1f) * 0.28f + MathF.Sin(t * 210f) * 0.10f) * MathF.Exp(-t * 22f));
         _sfxBank["save"] = SynthWave(0.26f, (t, _) =>
             (MathF.Sin(t * 2600f) * 0.3f + MathF.Sin(t * 3900f) * 0.25f) * MathF.Exp(-t * 9f));
     }

@@ -100,6 +100,9 @@ internal static class PickupSceneBuilder
                 ? originalMesh : null;
             pickups.Add(new PickupState(item, root, hasOriginalMesh, isShockable)
             {
+                Activated = item.Kind == InteractableKind.Switch && !item.InitiallyUsable,
+                IsOneShotSwitch = item.Kind == InteractableKind.Switch &&
+                                  item.ClassName.Contains("BathysphereSwitch", StringComparison.OrdinalIgnoreCase),
                 InitiallyHiddenPickupMesh = hiddenPickupMesh,
                 Aim = PickupAim.ForStaticMesh(item.Kind, hiddenPickupMesh)
             });

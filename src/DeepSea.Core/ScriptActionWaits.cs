@@ -42,6 +42,10 @@ public sealed class ScriptActionWaits(
     public double? GetExpectedDuration(WorldActionRequest request, double? radioLogDuration,
         Func<IReadOnlyList<long>, double> getDoorSequenceDuration)
     {
+        if (request.ActionClass is "ActionPlayMovie" or "ActionPlayBinkMovie" &&
+            cutscenes.GetExpectedMovieDuration(request) is double movieDuration)
+            return movieDuration;
+
         if (request.ActionClass == "ActionWaitForQuestLogToFinish" && !story.IsWorldActionComplete(request))
             return radioLogDuration;
 

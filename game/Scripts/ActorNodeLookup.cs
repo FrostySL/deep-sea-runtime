@@ -50,6 +50,9 @@ internal sealed class ActorNodeLookup(
     public Node3D? FindDynamicNode(string label) =>
         _dynamicNodesByLabel.GetValueOrDefault(label)?.FirstOrDefault(GodotObject.IsInstanceValid);
 
+    public IReadOnlyList<Node3D>? FindDynamicNodes(string label) =>
+        _dynamicNodesByLabel.GetValueOrDefault(label);
+
     public Node3D? FindPlacedNode(string label) =>
         EnumeratePlacedNodes(label).FirstOrDefault(GodotObject.IsInstanceValid);
 

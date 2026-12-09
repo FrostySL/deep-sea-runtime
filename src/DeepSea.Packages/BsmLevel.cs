@@ -3,6 +3,8 @@ using static DeepSea.Packages.ScriptedSequenceReader;
 
 namespace DeepSea.Packages;
 
+public readonly record struct MaterialLightBinding(int LightExportRef, int MaterialSlot);
+
 public sealed record PlacedMeshInstance(
     int ActorExportRef,
     string ActorName,
@@ -18,6 +20,7 @@ public sealed record PlacedMeshInstance(
 {
     /// <summary>Level material keys by native mesh slot. Missing and zero slots use the mesh material.</summary>
     public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
+    public IReadOnlyList<MaterialLightBinding>? MaterialLightBindings { get; init; }
     public string? Tag { get; init; }
     public string? AttachTag { get; init; }
 
@@ -89,6 +92,12 @@ public sealed record LevelLight(
     public byte LightPeriod { get; init; } = 32;
     public byte LightPhase { get; init; }
     public int ProjectionTextureRef { get; init; }
+    public int PaletteTextureRef { get; init; }
+    public string? AttachTag { get; init; }
+    public Vector3? RotationRateDegreesPerSec { get; init; }
+    public bool IsHeroBeacon { get; init; }
+    public int ZoneNumber { get; init; } = -1;
+    public int SpecialLitChannel { get; init; }
 }
 
 public sealed record LevelAtmosphere(
@@ -113,7 +122,11 @@ public sealed record ActorAttachment(
     int SkeletalMeshRef,
     string SocketName,
     Vector3 LocationOffsetMeters,
-    UnrealRotator RotationOffset);
+    UnrealRotator RotationOffset)
+{
+    public string? Label { get; init; }
+    public bool ShouldCollide { get; init; }
+}
 
 /// <summary>Mesh and skin keys in the level dictionaries for a scripted hand attachment class.</summary>
 public sealed record ScriptedHandAttachmentVisual(
@@ -145,6 +158,11 @@ public sealed record LevelDoor(
     public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? OpenAnimationName { get; init; }
     public string? CloseAnimationName { get; init; }
+    public bool CanBeUsed { get; init; } = true;
+    public bool BlocksPlayers { get; init; } = true;
+    public string? OpenSoundSchema { get; init; }
+    public string? CloseSoundSchema { get; init; }
+    public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
 }
 
 public enum InteractableKind
@@ -169,6 +187,7 @@ public sealed record LevelInteractable(
     public string? FriendlyName { get; init; }
     public string? UseVerbText { get; init; }
     public bool IsHealingStation { get; init; }
+    public bool InitiallyUsable { get; init; } = true;
 }
 
 public sealed record LevelDestructible(
@@ -190,7 +209,10 @@ public sealed record LevelTriggerZone(
     bool TriggerOnlyOnce,
     Vector3 Center,
     Vector3 HalfExtents,
-    float SphereRadius);
+    float SphereRadius)
+{
+    public int MaxEnterCount { get; init; }
+}
 
 public sealed record LevelSoundZone(
     int ActorExportRef,
@@ -221,6 +243,8 @@ public sealed record LevelEnemySpawn(
     public bool InitiallyHidden { get; init; }
     public string? AttachTag { get; init; }
     public string? Tag { get; init; }
+    public bool IsPassiveScriptedAi { get; init; }
+    public float DrawScale { get; init; } = 1f;
 }
 
 /// <summary>Authored visual mesh, skins and attachments for a pawn class spawned dynamically by scripting.</summary>
@@ -230,7 +254,11 @@ public sealed record SpawnedAiVisualBinding(
     PackageObjectReference? MeshReference,
     string? MeshPackageName,
     IReadOnlyList<ActorAttachment> Attachments,
-    IReadOnlyList<int> MaterialOverrideRefs);
+    IReadOnlyList<int> MaterialOverrideRefs)
+{
+    public bool IsPassiveScriptedAi { get; init; }
+    public float DrawScale { get; init; } = 1f;
+}
 
 public sealed record LevelLoadStats(
     string MapName,
@@ -297,9 +325,16 @@ public sealed record BsmLevelData(
         new Dictionary<PackageObjectReference, int>();
     /// <summary>Class-triggered visual spawns with mesh keys in this level's mesh dictionaries.</summary>
     public IReadOnlyList<AliveVisualSpawnBinding> AliveVisualSpawnBindings { get; init; } = [];
+    public IReadOnlyList<AliveVisualSpawnBinding> SpawnedVisualSpawnBindings { get; init; } = [];
     public IReadOnlyDictionary<string, LevelActorMarker> MarkersByLabel { get; init; } =
         new Dictionary<string, LevelActorMarker>(StringComparer.OrdinalIgnoreCase);
     public LevelAtmosphere? Atmosphere { get; init; }
+    public IReadOnlyList<LevelVolume> Volumes { get; init; } = [];
+    public IReadOnlyList<ZoneAtmosphereProfile> Zones { get; init; } = [];
+    public SkyZoneInfoData? SkyZone { get; init; }
+    public IReadOnlyList<PlacedEmitterActor> PlacedEmitters { get; init; } = [];
+    public IReadOnlyDictionary<string, EffectEmitterTemplate> EffectEmitters { get; init; } =
+        new Dictionary<string, EffectEmitterTemplate>(StringComparer.OrdinalIgnoreCase);
 
     public LevelPlayerStart? SelectPrimaryPlayerStart() =>
         PlayerStarts.Find(start => start.Enabled && !start.IsBacktrack) ??
@@ -323,8 +358,10 @@ public static class BsmLevelLoader
     private const uint FlagPlacedActor = 0x02000000;
     private static readonly string[] SceneDefaultFields =
     [
-        "ScriptedSequence", "AnimSequence", "DefaultAnim", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
-        "LootSlot", "FriendlyName", "UseVerbText", "StartingPose", "bPlayOnStartup"
+        "ScriptedSequence", "AnimSequence", "DefaultAnim", "DefaultAnimation", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
+        "LootSlot", "FriendlyName", "UseVerbText", "StartingPose", "bPlayOnStartup",
+        "Location", "Rotation", "DrawScale", "DrawScale3D", "PrePivot",
+        "CollisionRadius", "Schema1", "Schema2"
     ];
 
     private sealed record EnemyArchetype(string Name, PackageObjectReference Pawn, PropertyBag Properties);
@@ -701,6 +738,7 @@ public static class BsmLevelLoader
         var staticMeshes = new Dictionary<int, StaticMeshData>();
         var instances = new List<PlacedMeshInstance>(4096);
         var lights = new List<LevelLight>(512);
+        var zeroRadiusLightCandidates = new Dictionary<int, LevelLight>();
         var playerStarts = new List<LevelPlayerStart>(8);
         var walkableNodes = new List<Vector3>(512);
         var doors = new List<LevelDoor>(64);
@@ -768,6 +806,11 @@ public static class BsmLevelLoader
 
         var actorSet = GetPlacedActorRefs(pkg, link).ToArray();
         LevelAtmosphere? atmosphere = null;
+        var volumes = new List<LevelVolume>(64);
+        var zones = new List<ZoneAtmosphereProfile>(32);
+        SkyZoneInfoData? skyZone = null;
+        var volumeReader = new VolumeReader(defaults);
+        var zoneNumberByActor = VolumeReader.BuildZoneNumberMap(bspModel);
 
         foreach (int actorRef in actorSet)
         {
@@ -780,31 +823,9 @@ public static class BsmLevelLoader
             if (cls.Contains("Script", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            if (cls.Equals("ZoneInfo", StringComparison.OrdinalIgnoreCase))
-            {
-                if (atmosphere is null)
-                {
-                    try
-                    {
-                        var zprops = PropertyReader.ReadObjectProperties(pkg, exp, out _, isActor: true);
-                        var amb = zprops.GetColor("CurrentAmbientColorHigh") ?? zprops.GetColor("NormalPressureAmbientColorHigh");
-                        var fog = zprops.GetColor("DistanceFogColor") ?? zprops.GetColor("NormalDistanceFogColor");
-                        if (amb is not null || fog is not null)
-                        {
-                            atmosphere = new LevelAtmosphere(
-                                amb ?? new UnrealColor(28, 42, 50, 255),
-                                fog ?? new UnrealColor(20, 32, 30, 255),
-                                zprops.GetFloat("MaxFogContribution", 0.016f));
-                        }
-                    }
-                    catch { }
-                }
-                continue;
-            }
-
             // Skip obvious non-render/non-interactive helper actors for fast map loading
             if (cls is "Model" or "Polys" or "Brush" or "Level" or "LevelInfo"
-                or "VisualFXProxyReactiveActor" or "BlockingVolume" or "PhysicsVolume")
+                or "VisualFXProxyReactiveActor")
                 continue;
 
             PropertyBag props;
@@ -822,6 +843,32 @@ public static class BsmLevelLoader
             if (actorInfo is null) RegisterLabel(actorLabel, exp.Index);
             if (!exp.Name.Equals(actorLabel, StringComparison.OrdinalIgnoreCase))
                 RegisterLabel(exp.Name, exp.Index);
+
+            if (cls.Equals("SkyZoneInfo", StringComparison.OrdinalIgnoreCase) ||
+                defaults.IsDerivedFrom(pkg, exp.ClassIndex, "SkyZoneInfo"))
+            {
+                skyZone ??= volumeReader.ReadSkyZoneInfo(pkg, exp, props);
+                continue;
+            }
+
+            if (cls.Equals("ZoneInfo", StringComparison.OrdinalIgnoreCase) ||
+                defaults.IsDerivedFrom(pkg, exp.ClassIndex, "ZoneInfo"))
+            {
+                if (atmosphere is null)
+                {
+                    var amb = props.GetColor("CurrentAmbientColorHigh") ?? props.GetColor("NormalPressureAmbientColorHigh");
+                    var fog = props.GetColor("DistanceFogColor") ?? props.GetColor("NormalDistanceFogColor");
+                    if (amb is not null || fog is not null)
+                    {
+                        atmosphere = new LevelAtmosphere(
+                            amb ?? new UnrealColor(28, 42, 50, 255),
+                            fog ?? new UnrealColor(20, 32, 30, 255),
+                            props.GetFloat("MaxFogContribution", 0.016f));
+                    }
+                }
+                zones.Add(volumeReader.ReadZoneInfo(pkg, exp, props, zoneNumberByActor.GetValueOrDefault(exp.Index, -1)));
+                continue;
+            }
 
             if (cls is "PathNode" or "NavigationPoint")
             {
@@ -843,38 +890,71 @@ public static class BsmLevelLoader
                 continue;
             }
 
-            if (cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
+            if (defaults.IsDerivedFrom(pkg, exp.ClassIndex, "Light") ||
+                cls.Equals("Light", StringComparison.OrdinalIgnoreCase) ||
                 cls.EndsWith("Light", StringComparison.OrdinalIgnoreCase))
             {
-                var light = TryBuildLight(exp, props);
-                if (light is not null && actorInfo?.EffectiveProperties is { } metadata &&
-                    metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
-                    defaults.ResolveExport(new(owner, metadata.Properties.GetObjectRef("ShadowProjectionMask")), pkg) is { } mask)
+                var light = TryBuildLight(exp, sceneProps, allowZeroRadius: true);
+                if (light is not null && actorInfo?.EffectiveProperties is { } metadata)
                 {
-                    int textureId = LevelRef(mask);
-                    textureOwners.TryAdd(textureId, mask);
-                    light = light with { ProjectionTextureRef = textureId };
+                    if (metadata.GetPropertyOwner("ShadowProjectionMask") is { } owner &&
+                        defaults.ResolveExport(new(owner, metadata.Properties.GetObjectRef("ShadowProjectionMask")), pkg) is { } mask)
+                    {
+                        int textureId = LevelRef(mask);
+                        textureOwners.TryAdd(textureId, mask);
+                        light = light with
+                        {
+                            ProjectionTextureRef = textureId,
+                            Kind = light.Kind == LevelLightKind.Omni ? LevelLightKind.Spot : light.Kind
+                        };
+                    }
+                    if (metadata.Skins.Count > 0 && metadata.Skins[0].Index != 0 &&
+                        defaults.ResolveExport(metadata.Skins[0], pkg) is { Index: > 0 } palette &&
+                        palette.Package.GetExport(palette.Index) is { } paletteExp &&
+                        palette.Package.GetClassName(paletteExp).Equals("Texture", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int paletteId = LevelRef(palette);
+                        textureOwners.TryAdd(paletteId, palette);
+                        light = light with { PaletteTextureRef = paletteId };
+                    }
                 }
-                if (light is not null) lights.Add(light);
+                if (light is not null)
+                {
+                    light = light with { ZoneNumber = BspModelReader.FindZoneNumberAt(bspModel, light.Position) };
+
+                    if (light.RangeMeters > 0.01f || light.Kind == LevelLightKind.Directional)
+                        lights.Add(light);
+                    else
+                        zeroRadiusLightCandidates[light.ActorExportRef] = light;
+                }
                 continue;
             }
 
             if (cls.Equals("TriggerVolume", StringComparison.OrdinalIgnoreCase) ||
                 cls.Equals("TriggerRadius", StringComparison.OrdinalIgnoreCase))
             {
-                var tz = TryBuildTriggerZone(pkg, exp, cls, props, actorLabel);
+                var tz = TryBuildTriggerZone(pkg, exp, cls, props, actorLabel, volumeReader);
                 if (tz is not null) triggerZones.Add(tz);
+                continue;
+            }
+
+            if (defaults.IsDerivedFrom(pkg, exp.ClassIndex, "Volume") ||
+                cls is "PhysicsVolume" or "FluidVolume" or "BlockingVolume" or "ShockDamageVolume"
+                    or "CascadingWaterVolume" or "PathBlockingVolume" or "Volume")
+            {
+                if (volumeReader.TryReadVolume(pkg, exp, props, actorLabel) is { } vol)
+                    volumes.Add(vol);
                 continue;
             }
 
             if (cls.Equals("SoundMarker", StringComparison.OrdinalIgnoreCase) ||
                 cls.Equals("AmbientSound", StringComparison.OrdinalIgnoreCase))
             {
-                if (props.GetVector3("Location") is { } sloc)
+                if (sceneProps.GetVector3("Location") is { } sloc)
                 {
-                    float rad = Math.Clamp(props.GetFloat("CollisionRadius", 600f) * UnrealCoords.UnitToMeters, 4f, 45f);
-                    string? s1 = props.GetString("Schema1") ?? (cls == "AmbientSound" ? props.GetString("Tag") : null);
-                    string? s2 = props.GetString("Schema2");
+                    float rad = Math.Clamp(sceneProps.GetFloat("CollisionRadius", 600f) * UnrealCoords.UnitToMeters, 4f, 45f);
+                    string? s1 = sceneProps.GetString("Schema1") ?? (cls == "AmbientSound" ? sceneProps.GetString("Tag") : null);
+                    string? s2 = sceneProps.GetString("Schema2");
                     if (!string.IsNullOrWhiteSpace(s1) || !string.IsNullOrWhiteSpace(s2))
                         soundZones.Add(new LevelSoundZone(exp.Index, exp.Name, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(sloc), rad, s1, s2));
                 }
@@ -893,7 +973,10 @@ public static class BsmLevelLoader
                 float width = Math.Clamp(props.GetFloat("PathCollisionRadius", 85f) * 2f * UnrealCoords.UnitToMeters, 1.4f, 4.2f);
                 float height = Math.Clamp(props.GetFloat("CollisionHeight", 125f) * 2f * UnrealCoords.UnitToMeters, 2.2f, 4.2f);
                 bool locked = props.GetBool("bLocked", false);
-                doors.Add(new LevelDoor(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(dloc), dyaw, width, height, locked));
+                doors.Add(new LevelDoor(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(dloc), dyaw, width, height, locked)
+                {
+                    BlocksPlayers = sceneProps.GetBool("bBlockPlayers", true)
+                });
             }
             else if (TryClassifyEnemySpawn(cls) is { } ekind && props.GetVector3("Location") is { } eloc)
             {
@@ -947,6 +1030,7 @@ public static class BsmLevelLoader
                 pos, bx, by, bz, !hidden, collidable)
             {
                 MaterialOverrideRefs = LoadSkinMaterials(actorInfo?.EffectiveProperties),
+                MaterialLightBindings = ReadMaterialLightBindings(pkg, defaults, sceneProps),
                 AttachTag = ReadCleanName(sceneProps, "AttachTag"),
                 Tag = ReadCleanName(sceneProps, "Tag")
             });
@@ -976,6 +1060,7 @@ public static class BsmLevelLoader
                         info.Position, info.BasisX, info.BasisY, info.BasisZ, info.Visible, col)
                     {
                         MaterialOverrideRefs = LoadSkinMaterials(info.EffectiveProperties),
+                        MaterialLightBindings = ReadMaterialLightBindings(pkg, defaults, props),
                         AttachTag = ReadCleanName(props, "AttachTag"),
                         Tag = ReadCleanName(props, "Tag")
                     });
@@ -985,6 +1070,27 @@ public static class BsmLevelLoader
             if (info.SkeletalMesh is { } skRef && skRef.Package == pkg)
                 LoadSkeletalMesh(skRef);
         }
+
+        // Preserve zero-radius Light actors referenced by MaterialColorFromLight bindings
+        // (e.g. emissive docking-ring / fixture drivers with LightRadius == 0 and LightBrightness > 0).
+        if (zeroRadiusLightCandidates.Count > 0)
+        {
+            var promotedBoundLights = new HashSet<int>();
+            foreach (var inst in instances)
+            {
+                if (inst.MaterialLightBindings is not { Count: > 0 } bindings) continue;
+                foreach (var binding in bindings)
+                {
+                    if (zeroRadiusLightCandidates.TryGetValue(binding.LightExportRef, out var driverLight) &&
+                        promotedBoundLights.Add(binding.LightExportRef))
+                    {
+                        lights.Add(driverLight);
+                    }
+                }
+            }
+        }
+
+        var doorSoundSchemas = ReadDoorSoundSchemas(pkg);
 
         for (int i = 0; i < doors.Count; i++)
         {
@@ -1008,7 +1114,9 @@ public static class BsmLevelLoader
                 info.Position, dyaw, width, height, info.IsLocked), info));
         }
 
-        var archetypes = ReadArchetypes().ToLookup(archetype => archetype.Pawn);
+        var archetypeList = ReadArchetypes().ToList();
+        var archetypes = archetypeList.ToLookup(archetype => archetype.Pawn);
+        var archetypesByName = archetypeList.ToLookup(archetype => archetype.Name, StringComparer.OrdinalIgnoreCase);
         var spawnedAiRagdolls = AiRagdollBinding.Read(pkg, scriptGraph, defaults,
             pawn => archetypes[pawn].Select(archetype => new PackageObjectReference(pkg, archetype.Properties.GetObjectRef("Mesh"))),
             source => skeletalMeshes.GetValueOrDefault(LoadSkeletalMesh(source)));
@@ -1048,18 +1156,42 @@ public static class BsmLevelLoader
                 Attachments = LoadAttachments(effective),
                 ScriptedSequenceSteps = info.ScriptedSequenceSteps,
                 StartingPoseAnimation = ReadStartingAnimation(effective.GetPropertyOwner("StartingPose") ?? pkg,
-                    effective.Properties),
+                    effective.Properties) ?? ReadCleanName(effective.Properties, "DefaultAnimation"),
                 VisualMeshOriginMeters = visualOrigin
             });
         }
 
         var cameraBots = SecurityCameraBot.Read(pkg, defaults, placement, LoadSkeletalMesh, LoadMeshMaterial);
-        var aliveVisualSpawns = aliveBindings
-            .Select(binding => binding with
+        var aliveVisualSpawns = aliveBindings.Select(ResolveSpawnBinding).ToArray();
+        var spawnedVisualSpawns = EffectsCatalogReader.ReadSpawnedVisualSpawns(pkg, defaults)
+            .Select(ResolveSpawnBinding).ToArray();
+
+        // Preload script-referenced swap/switch materials (e.g. ActionChangeSkinAtIndex, ActionSetMaterialSwitchIndex)
+        foreach (var node in scriptGraph.Nodes)
+        {
+            if (node.Properties.TryGetValue("Material", out var matObj) && matObj is int matRef && matRef > 0)
+                LoadMeshMaterial(pkg, matRef);
+        }
+
+        AliveVisualSpawnBinding ResolveSpawnBinding(AliveVisualSpawnBinding binding)
+        {
+            IReadOnlyList<int>? skinMaterialRefs = binding.DefaultSkinReferences is { Count: > 0 } skinRefs
+                ? skinRefs.Select(s => s.Index != 0 ? Math.Max(0, LoadMeshMaterial(s.Package, s.Index)) : 0).ToArray()
+                : binding.DefaultSkinMaterialRefs;
+            int paletteRef = binding.SpawnedLightPaletteRef;
+            if (binding.SpawnedLightPaletteReference is { Index: > 0 } paletteSource)
+            {
+                paletteRef = LevelRef(paletteSource);
+                textureOwners.TryAdd(paletteRef, paletteSource);
+            }
+            return binding with
             {
                 SkeletalMeshRef = LoadSkeletalMesh(binding.SkeletalMeshReference),
-                StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference)
-            }).ToArray();
+                StaticMeshRef = LoadStaticMesh(binding.StaticMeshReference),
+                SpawnedLightPaletteRef = paletteRef,
+                DefaultSkinMaterialRefs = skinMaterialRefs
+            };
+        }
 
         Vector3? ReadVisualOrigin(ActorPlacementMetadata info, PackageObjectReference mesh, string? attachTag, string? tag)
         {
@@ -1128,8 +1260,20 @@ public static class BsmLevelLoader
             }
         }
 
-        if (handEffects is null && hasDischargeSpec)
+        if (handEffects is null &&
+            (hasDischargeSpec || scriptGraph.Nodes.Any(node => node.ClassName == "ActionPlayEffect")))
             handEffects = EffectsCatalogReader.Read(pkg, defaults);
+        if (handEffects is not null)
+        {
+            foreach (var list in handEffects.VisualEffects.Values)
+            {
+                foreach (var v in list)
+                {
+                    if (v.SpawnedMesh is { } spawnedMesh)
+                        LoadStaticMesh(spawnedMesh.StaticMeshReference);
+                }
+            }
+        }
         var equippedDischarge = handEffects?.TryGetFirstPersonVisuals("ElectricBoltAbility")
             .FirstOrDefault(binding => binding.SpecName.Equals(dischargeSpec, StringComparison.OrdinalIgnoreCase));
         if (equippedDischarge is not null)
@@ -1152,6 +1296,11 @@ public static class BsmLevelLoader
             return (256, 256);
         });
 
+        var placedEmitters = EmitterReader.ReadPlacedEmitters(
+            pkg, actorSet, defaults, ResolveEmitterMaterialTexture, LoadStaticMesh, LoadMeshMaterial);
+        var effectEmitters = EmitterReader.ReadEffectEmitters(
+            pkg, defaults, ResolveEmitterMaterialTexture, LoadStaticMesh, LoadMeshMaterial);
+
         // 4) Decode all unique referenced textures directly into DXT/RGBA (Remastered HiRes overlay -> Original Bulk -> Inline)
         var textures = new Dictionary<int, DecodedTexture>();
         int remCount = 0, origBulkCount = 0, inlineCount = 0;
@@ -1159,7 +1308,66 @@ public static class BsmLevelLoader
         if (decodeTextures)
         {
             var projectorRefs = lights.Select(light => light.ProjectionTextureRef).Where(id => id > 0).ToArray();
-            var texRefs = projectorRefs.Concat(materials.Values.SelectMany(MaterialTextureRefs))
+            var lightPaletteRefs = new HashSet<int>();
+            foreach (var l in lights)
+                if (l.PaletteTextureRef > 0) lightPaletteRefs.Add(l.PaletteTextureRef);
+            foreach (var spawn in aliveVisualSpawns.Concat(spawnedVisualSpawns))
+                if (spawn.SpawnedLightPaletteRef > 0) lightPaletteRefs.Add(spawn.SpawnedLightPaletteRef);
+            // Also decode 1D Skins[0] light-palette textures referenced by Light subclasses in this package
+            // (used by dynamically spawned LT_TextureLoop/LT_TextureOnce visual effect lights).
+            foreach (var exp in pkg.Exports)
+            {
+                if (exp.ClassIndex != 0 || !defaults.IsDerivedFrom(pkg, exp.Index, "Light"))
+                    continue;
+                var clsDefaults = defaults.ResolveClass(pkg, exp.Index);
+                if (clsDefaults.Skins.Count > 0 && clsDefaults.Skins[0].Index != 0 &&
+                    defaults.ResolveExport(clsDefaults.Skins[0], pkg) is { Index: > 0 } pal &&
+                    pal.Package.GetExport(pal.Index) is { } palExp &&
+                    pal.Package.GetClassName(palExp).Equals("Texture", StringComparison.OrdinalIgnoreCase))
+                {
+                    int palId = LevelRef(pal);
+                    textureOwners.TryAdd(palId, pal);
+                    lightPaletteRefs.Add(palId);
+                }
+            }
+            // Also decode any Texture exports assigned dynamically to light Skins via ActionSetProperty.
+            var dynamicSkinTexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var node in scriptGraph.Nodes)
+            {
+                if (!node.ClassName.Equals("ActionSetProperty", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string? prop = node.Properties.TryGetValue("Property", out var pr) ? pr?.ToString() : null;
+                if (!string.Equals(prop, "Skins", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string? rawVal = node.Properties.TryGetValue("NewValue", out var nv) ? nv?.ToString() : null;
+                if (string.IsNullOrWhiteSpace(rawVal))
+                    continue;
+                string trimmed = rawVal.Trim();
+                int q0 = trimmed.IndexOf('\'');
+                int q1 = trimmed.LastIndexOf('\'');
+                if (q0 >= 0 && q1 > q0 + 1)
+                    trimmed = trimmed[(q0 + 1)..q1].Trim();
+                if (!string.IsNullOrWhiteSpace(trimmed))
+                    dynamicSkinTexNames.Add(trimmed);
+            }
+            if (dynamicSkinTexNames.Count > 0)
+            {
+                foreach (var exp in pkg.Exports)
+                {
+                    if (!pkg.GetClassName(exp).Equals("Texture", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (dynamicSkinTexNames.Contains(exp.Name) ||
+                        dynamicSkinTexNames.Contains(pkg.GetFullName(exp.Index)))
+                    {
+                        lightPaletteRefs.Add(exp.Index);
+                    }
+                }
+            }
+            var emitterTexRefs = placedEmitters.SelectMany(emitter => emitter.SubEmitters).Select(sub => sub.TextureRef)
+                .Concat(effectEmitters.Values.SelectMany(template => template.SubEmitters).Select(sub => sub.TextureRef));
+            var texRefs = projectorRefs.Concat(lightPaletteRefs)
+                .Concat(materials.Values.SelectMany(MaterialTextureRefs))
+                .Concat(emitterTexRefs)
                 .Where(id => id > 0).ToHashSet();
 
             var rejectedRemasteredRefs = new HashSet<int>();
@@ -1237,13 +1445,32 @@ public static class BsmLevelLoader
             PlayerHandEffectNotifies = handNotifies,
             PlayerHandEffectMaterials = handEffectMaterials,
             AliveVisualSpawnBindings = Array.AsReadOnly(aliveVisualSpawns),
+            SpawnedVisualSpawnBindings = Array.AsReadOnly(spawnedVisualSpawns),
             MarkersByLabel = markers,
-            Atmosphere = atmosphere
+            Atmosphere = atmosphere,
+            Volumes = volumes,
+            Zones = zones,
+            SkyZone = skyZone,
+            PlacedEmitters = placedEmitters,
+            EffectEmitters = effectEmitters
         };
 
         LevelDoor WithDoorMetadata(LevelDoor door, ActorPlacementMetadata info)
         {
             var metadata = info.EffectiveProperties;
+            var fullDoorProps = ResolveActorFullProperties(pkg, info.Actor, metadata.Properties);
+            bool isShockDoor = defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "ShockDoor");
+            bool hasUsedReactions = fullDoorProps.Contains("UsedReactions");
+            bool showHudElements = !fullDoorProps.TryGet("bShowHudElements", out var hudProp) ||
+                                   hudProp.Value is not bool bHud || bHud;
+            bool canBeUsed = fullDoorProps.GetBool("bCanBeUsed", true) &&
+                             !fullDoorProps.GetBool("bOnlyOpenWithScript", false) &&
+                             !fullDoorProps.GetBool("bDisabled", false) &&
+                             (isShockDoor || hasUsedReactions || showHudElements);
+            bool blocksPlayers = fullDoorProps.GetBool("bBlockPlayers", true);
+
+            var (openSchema, closeSchema) = ResolveDoorSoundSchemas(pkg, info.Actor.ClassIndex, doorSoundSchemas, fullDoorProps);
+
             return door with
             {
                 InitiallyLocked = info.IsLocked,
@@ -1259,12 +1486,18 @@ public static class BsmLevelLoader
                 IsShockable = info.IsShockable,
                 Attachments = LoadAttachments(metadata),
                 OpenAnimationName = ReadCleanName(metadata.Properties, "OpenAnimationName"),
-                CloseAnimationName = ReadCleanName(metadata.Properties, "CloseAnimationName")
+                CloseAnimationName = ReadCleanName(metadata.Properties, "CloseAnimationName"),
+                CanBeUsed = canBeUsed,
+                BlocksPlayers = blocksPlayers,
+                OpenSoundSchema = openSchema,
+                CloseSoundSchema = closeSchema,
+                ScriptedSequenceSteps = info.ScriptedSequenceSteps
             };
         }
 
         LevelEnemySpawn WithEnemyMetadata(LevelEnemySpawn spawn, ActorPlacementMetadata info)
         {
+            bool isPassive = defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "ScriptedAI");
             ActorPropertyMetadata metadata = info.EffectiveProperties;
             EnemyArchetype? chosenArchetype = null;
             var mesh = info.SkeletalMesh;
@@ -1296,6 +1529,7 @@ public static class BsmLevelLoader
                     }
                     if (meshRef > 0)
                     {
+                        isPassive |= defaults.IsDerivedFrom(pawn.Package, pawn.Index, "ScriptedAI");
                         metadata = pawnMetadata;
                         break;
                     }
@@ -1323,24 +1557,34 @@ public static class BsmLevelLoader
             if (chosenArchetype is not null)
                 attachments = attachments.Concat(LoadArchetypeAttachments(chosenArchetype.Properties)).Distinct().ToArray();
 
+            float enemyScale = metadata.Properties.GetFloat("DrawScale", 1f);
+            float clampedEnemyScale = float.IsFinite(enemyScale) && enemyScale > 0f
+                ? Math.Clamp(enemyScale, 0.2f, 8.0f)
+                : 1f;
+
             return spawn with
             {
                 SkeletalMeshRef = meshRef,
                 MeshReference = mesh,
                 MaterialOverrideRefs = LoadSkinMaterials(metadata),
                 MeshPackageName = meshPackage,
-                Attachments = attachments
+                Attachments = attachments,
+                IsPassiveScriptedAi = isPassive,
+                DrawScale = clampedEnemyScale
             };
         }
 
         Dictionary<string, SpawnedAiVisualBinding> ReadSpawnedAiVisuals()
         {
             var bindings = new Dictionary<string, SpawnedAiVisualBinding>(StringComparer.OrdinalIgnoreCase);
-            var pawnRefs = scriptGraph.Nodes
-                .Where(node => node.ClassName.Equals("ActionSpawnAI", StringComparison.OrdinalIgnoreCase))
-                .Select(node => node.Properties.GetValueOrDefault("AITypeToSpawn")).OfType<int>().Distinct();
-            foreach (int pawnRef in pawnRefs)
+            var actionNodes = scriptGraph.Nodes
+                .Where(node => node.ClassName.Equals("ActionSpawnAI", StringComparison.OrdinalIgnoreCase));
+            foreach (var node in actionNodes)
             {
+                if (node.Properties.GetValueOrDefault("AITypeToSpawn") is not int pawnRef) continue;
+                string aiTypeName = pkg.GetFullName(pawnRef);
+                if (bindings.ContainsKey(aiTypeName)) continue;
+
                 if (defaults.ResolveExport(new(pkg, pawnRef), pkg) is not { } pawn ||
                     pawn.Package.GetExport(pawn.Index) is not { ClassIndex: 0 }) continue;
 
@@ -1350,7 +1594,15 @@ public static class BsmLevelLoader
                 int meshRef = LoadSkeletalMesh(mesh);
                 if (meshRef == 0)
                 {
-                    foreach (var candidate in archetypes[pawn])
+                    string[] overrideNames = pkg.GetExport(node.ExportRef) is { } actionExp &&
+                                             TryReadActorProperties(actionExp) is { } actionProps
+                        ? ReadArchetypeOverrideNames(pkg, actionProps)
+                        : [];
+                    var pawnCandidates = archetypes[pawn];
+                    var preferredByPawn = overrideNames.SelectMany(name => pawnCandidates.Where(candidate =>
+                        candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+                    var preferredByName = overrideNames.SelectMany(name => archetypesByName[name]);
+                    foreach (var candidate in preferredByPawn.Concat(preferredByName).Concat(pawnCandidates).Distinct())
                     {
                         var candidateMesh = defaults.ResolveExport(new(pkg, candidate.Properties.GetObjectRef("Mesh")), pkg);
                         int candidateRef = LoadSkeletalMesh(candidateMesh);
@@ -1377,11 +1629,25 @@ public static class BsmLevelLoader
                 if (chosenArchetype is not null)
                     attachments = attachments.Concat(LoadArchetypeAttachments(chosenArchetype.Properties)).Distinct().ToArray();
 
-                string aiTypeName = pkg.GetFullName(pawnRef);
+                bool isPassive = defaults.IsDerivedFrom(pawn.Package, pawn.Index, "ScriptedAI");
+                float rawScale = pawnMetadata.Properties.GetFloat("DrawScale", 1f);
+                float drawScale = float.IsFinite(rawScale) && rawScale > 0f
+                    ? Math.Clamp(rawScale, 0.2f, 8.0f)
+                    : 1f;
                 bindings.TryAdd(aiTypeName, new SpawnedAiVisualBinding(
-                    aiTypeName, meshRef, resolvedMesh, meshPackage, attachments, LoadSkinMaterials(pawnMetadata)));
+                    aiTypeName, meshRef, resolvedMesh, meshPackage, attachments, LoadSkinMaterials(pawnMetadata))
+                {
+                    IsPassiveScriptedAi = isPassive,
+                    DrawScale = drawScale
+                });
             }
             return bindings;
+
+            PropertyBag? TryReadActorProperties(ExportEntry export)
+            {
+                try { return PropertyReader.ReadObjectProperties(pkg, export, out _); }
+                catch (InvalidDataException) { return null; }
+            }
         }
 
         IEnumerable<PackageObjectReference> ReadSpawnClasses(ActorPropertyMetadata metadata)
@@ -1479,9 +1745,17 @@ public static class BsmLevelLoader
                     skeletalRef = LoadSkeletalMesh(defaults.ResolveExport(new(owner, skeletalRef), pkg));
                     if (staticRef == 0 && skeletalRef == 0) continue;
 
+                    string? attachLabel = ReadCleanName(entry, "Label") ??
+                                          ReadCleanName(entry, "Tag") ??
+                                          ReadCleanName(entry, "Group");
+                    bool shouldCollide = entry.GetBool("ShouldCollide", false);
                     attachments.Add(new ActorAttachment(staticRef, skeletalRef, socket,
                         UnrealCoords.ToGodotPoint(entry.GetVector3("AttachLocationOffset") ?? Vector3.Zero),
-                        entry.GetRotator("AttachRotationOffset") ?? default));
+                        entry.GetRotator("AttachRotationOffset") ?? default)
+                    {
+                        Label = attachLabel,
+                        ShouldCollide = shouldCollide
+                    });
                 }
             }
         }
@@ -1558,6 +1832,67 @@ public static class BsmLevelLoader
             if (!handEffectMaterials.ContainsKey(material) &&
                 LoadMeshMaterial(material.Package, material.Index) is int id && id != 0)
                 handEffectMaterials.Add(material, id);
+        }
+
+        int ResolveEmitterMaterialTexture(UnrealPackage owner, int matRef)
+        {
+            int resolvedId = LoadMeshMaterial(owner, matRef);
+            if (resolvedId > 0 && materials.TryGetValue(resolvedId, out var mat))
+            {
+                if (mat.AlbedoTextureRef > 0) return mat.AlbedoTextureRef;
+                if (mat.EmissionTextureRef > 0) return mat.EmissionTextureRef;
+                if (mat.OpacityTextureRef > 0) return mat.OpacityTextureRef;
+            }
+            return 0;
+        }
+
+        PropertyBag ResolveActorFullProperties(UnrealPackage ownerPkg, ExportEntry actorExp, PropertyBag instanceBag)
+        {
+            var merged = new PropertyBag();
+            var chain = new List<PropertyBag>();
+            var visited = new HashSet<PackageObjectReference>();
+            var cur = new PackageObjectReference(ownerPkg, actorExp.ClassIndex);
+            while (cur.Index != 0)
+            {
+                cur = defaults.ResolveExport(cur) ?? cur;
+                if (!visited.Add(cur)) break;
+                if (cur.Package.GetExport(cur.Index) is not { ClassIndex: 0 } clsExp) break;
+                if (ClassDefaultsReader.ReadDefaults(cur.Package, clsExp) is { } d) chain.Add(d);
+                cur = new PackageObjectReference(cur.Package, clsExp.SuperIndex);
+            }
+            for (int c = chain.Count - 1; c >= 0; c--)
+                foreach (var p in chain[c].All)
+                    merged.Add(p);
+            foreach (var p in instanceBag.All)
+                merged.Add(p);
+            return merged;
+        }
+
+        (string? Open, string? Close) ResolveDoorSoundSchemas(
+            UnrealPackage ownerPkg,
+            int classIndex,
+            Dictionary<string, (string? Open, string? Close)> mapDoorSchemas,
+            PropertyBag doorProps)
+        {
+            string? openSchema = ReadCleanName(doorProps, "OpenSoundSchema") ?? ReadCleanName(doorProps, "OpenSound");
+            string? closeSchema = ReadCleanName(doorProps, "CloseSoundSchema") ?? ReadCleanName(doorProps, "CloseSound");
+
+            var visited = new HashSet<PackageObjectReference>();
+            var cur = new PackageObjectReference(ownerPkg, classIndex);
+            while (cur.Index != 0 && (openSchema is null || closeSchema is null))
+            {
+                cur = defaults.ResolveExport(cur) ?? cur;
+                if (!visited.Add(cur)) break;
+                if (cur.Package.GetExport(cur.Index) is not { ClassIndex: 0 } clsExp) break;
+                if (mapDoorSchemas.TryGetValue(clsExp.Name, out var entry))
+                {
+                    openSchema ??= entry.Open;
+                    closeSchema ??= entry.Close;
+                }
+                cur = new PackageObjectReference(cur.Package, clsExp.SuperIndex);
+            }
+
+            return (openSchema, closeSchema);
         }
 
         int LoadMeshMaterial(UnrealPackage owner, int index)
@@ -1740,8 +2075,15 @@ public static class BsmLevelLoader
     private static string[] ReadArchetypeOverrides(ActorPropertyMetadata metadata)
     {
         const string field = "OverriddenAIArchetypeNames";
-        if (!metadata.Properties.TryGet(field, out var property) || property.Kind != PropertyKind.Array ||
-            metadata.GetPropertyOwner(field) is not { } owner)
+        if (metadata.GetPropertyOwner(field) is not { } owner)
+            return [];
+        return ReadArchetypeOverrideNames(owner, metadata.Properties);
+    }
+
+    private static string[] ReadArchetypeOverrideNames(UnrealPackage owner, PropertyBag properties)
+    {
+        const string field = "OverriddenAIArchetypeNames";
+        if (!properties.TryGet(field, out var property) || property.Kind != PropertyKind.Array)
             return [];
 
         try
@@ -1795,60 +2137,96 @@ public static class BsmLevelLoader
     }
 
     private static LevelTriggerZone? TryBuildTriggerZone(
-        UnrealPackage pkg, ExportEntry exp, string cls, PropertyBag props, string? label)
+        UnrealPackage pkg, ExportEntry exp, string cls, PropertyBag props, string? label, VolumeReader volumeReader)
     {
         var loc = props.GetVector3("Location") ?? Vector3.Zero;
-        bool onlyOnce = props.GetBool("TriggerOnlyOnce", false);
+        int maxEnterCount = Math.Max(0, props.GetInt("MaxEnterCount", 0));
+        bool onlyOnce = props.GetBool("TriggerOnlyOnce", false) || maxEnterCount == 1;
         string effectiveLabel = string.IsNullOrWhiteSpace(label) ? exp.Name : label;
 
         if (cls.Equals("TriggerRadius", StringComparison.OrdinalIgnoreCase))
         {
             float rad = Math.Clamp(props.GetFloat("CollisionRadius", 220f) * UnrealCoords.UnitToMeters, 0.8f, 30f);
             return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce,
-                UnrealCoords.ToGodotPoint(loc), new Vector3(rad, rad, rad), rad);
+                UnrealCoords.ToGodotPoint(loc), new Vector3(rad, rad, rad), rad)
+            {
+                MaxEnterCount = maxEnterCount
+            };
         }
 
-        int brushRef = props.GetObjectRef("Brush", 0);
-        if (brushRef > 0)
+        if (volumeReader.TryComputeTransformedBrushBounds(pkg, exp, props, out var center, out var half) &&
+            float.IsFinite(center.X) && half.X < 150f && half.Y < 150f && half.Z < 150f)
         {
-            try
+            return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce, center, half, 0f)
             {
-                var model = BspModelReader.ReadBspModel(pkg, brushRef);
-                if (model.Points.Length > 0)
-                {
-                    var prePivot = props.GetVector3("PrePivot") ?? Vector3.Zero;
-                    var min = new Vector3(float.PositiveInfinity);
-                    var max = new Vector3(float.NegativeInfinity);
-                    foreach (var pt in model.Points)
-                    {
-                        var g = UnrealCoords.ToGodotPoint(pt + loc - prePivot);
-                        min = Vector3.Min(min, g);
-                        max = Vector3.Max(max, g);
-                    }
-                    var center = (min + max) * 0.5f;
-                    var half = Vector3.Max((max - min) * 0.5f, new Vector3(0.4f, 0.4f, 0.4f));
-                    if (float.IsFinite(center.X) && half.X < 150f && half.Y < 150f && half.Z < 150f)
-                        return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce, center, half, 0f);
-                }
-            }
-            catch { }
+                MaxEnterCount = maxEnterCount
+            };
         }
 
         // Fallback box around Location
         float cr = Math.Clamp(props.GetFloat("CollisionRadius", 180f) * UnrealCoords.UnitToMeters, 1.0f, 20f);
         float ch = Math.Clamp(props.GetFloat("CollisionHeight", 160f) * UnrealCoords.UnitToMeters, 1.0f, 15f);
         return new LevelTriggerZone(exp.Index, exp.Name, effectiveLabel, onlyOnce,
-            UnrealCoords.ToGodotPoint(loc), new Vector3(cr, ch, cr), 0f);
+            UnrealCoords.ToGodotPoint(loc), new Vector3(cr, ch, cr), 0f)
+        {
+            MaxEnterCount = maxEnterCount
+        };
     }
 
-    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props)
+    private static IReadOnlyList<MaterialLightBinding>? ReadMaterialLightBindings(
+        UnrealPackage pkg, ClassDefaultsReader defaults, PropertyBag props)
     {
-        int lightType = props.GetInt("LightType", 1); // LT_Steady = 1 (keep LT_None = 0 so scripts can turn them on!)
+        var modifierRefs = props.GetObjectRefArray("MaterialModifiers");
+        if (modifierRefs is null || modifierRefs.Count == 0)
+            return null;
+
+        List<MaterialLightBinding>? bindings = null;
+        foreach (int modRef in modifierRefs)
+        {
+            if (modRef <= 0 || pkg.GetExport(modRef) is not { } modExp)
+                continue;
+
+            string cls = pkg.GetClassName(modExp);
+            if (!cls.Equals("MaterialColorFromLight", StringComparison.OrdinalIgnoreCase) &&
+                !defaults.IsDerivedFrom(pkg, modExp.ClassIndex, "MaterialColorFromLight"))
+                continue;
+
+            try
+            {
+                var modProps = PropertyReader.ReadObjectProperties(pkg, modExp, out _, isActor: false);
+                int lightRef = modProps.GetObjectRef("LightActor", 0);
+                if (lightRef <= 0)
+                    continue;
+
+                int slot = Math.Max(0, modProps.GetInt("MaterialSlot", 0));
+                bindings ??= new List<MaterialLightBinding>(modifierRefs.Count);
+                bindings.Add(new MaterialLightBinding(lightRef, slot));
+            }
+            catch (InvalidDataException) { }
+        }
+
+        return bindings?.AsReadOnly();
+    }
+
+    /// <summary>
+    /// Converts a serialized UE2/BioShock LightCone byte (0..255, cosine threshold 1 - c/255)
+    /// into the spotlight outer half-angle in degrees.
+    /// </summary>
+    public static float ComputeSpotConeHalfAngleDegrees(int coneByte)
+    {
+        int clamped = Math.Clamp(coneByte, 1, 254);
+        float cosHalf = 1f - clamped / 255f;
+        float deg = MathF.Acos(Math.Clamp(cosHalf, -1f, 1f)) * (180f / MathF.PI);
+        return Math.Clamp(deg, 8f, 82f);
+    }
+
+    private static LevelLight? TryBuildLight(ExportEntry exp, PropertyBag props, bool allowZeroRadius = false)
+    {
+        int lightType = props.GetInt("LightType", 1); // LT_Steady = 1 (keep LT_None = 0 and dim lights so scripts can turn them on!)
         float brightness = props.GetFloat("LightBrightness", 1.0f);
         float radiusUu = props.GetFloat("LightRadius", 512f);
-        if (!float.IsFinite(brightness) || brightness < 0f || !float.IsFinite(radiusUu) || radiusUu <= 1f)
-            return null;
-        if (lightType != 0 && brightness <= 0.01f)
+        if (!float.IsFinite(brightness) || brightness < 0f || !float.IsFinite(radiusUu) ||
+            radiusUu < 0f || (!allowZeroRadius && radiusUu <= 1f))
             return null;
 
         var loc = props.GetVector3("Location") ?? Vector3.Zero;
@@ -1856,6 +2234,7 @@ public static class BsmLevelLoader
         var color = props.GetColor("LightColor") ?? new UnrealColor(255, 255, 255, 255);
         int effect = props.GetInt("LightEffect", 0);
         int coneByte = props.GetInt("LightCone", 128);
+        int projMaskRef = props.GetObjectRef("ShadowProjectionMask", 0);
         byte period = (byte)Math.Clamp(props.GetInt("LightPeriod", 32), 0, 255);
         byte phase = (byte)Math.Clamp(props.GetInt("LightPhase", 0), 0, 255);
         bool castShadows = props.GetBool("bCastsShadowMapShadows", false) ||
@@ -1863,17 +2242,35 @@ public static class BsmLevelLoader
                            props.GetBool("bCastDynamicShadows", false) ||
                            props.GetBool("bCastStaticShadow", false);
 
+        // In UE2/BioShock, LE_Sunlight (1) is a global directional light, LE_Spotlight (2) or a projection mask
+        // creates a spotlight, and LE_NonIncidence (3) is a local non-incidence omni light.
+        bool isSpot = effect == 2 || (effect != 1 && projMaskRef != 0);
         var kind = effect switch
         {
+            1 => LevelLightKind.Directional,
             2 => LevelLightKind.Spot,
-            1 or 3 => LevelLightKind.Directional,
-            _ => LevelLightKind.Omni
+            _ => isSpot ? LevelLightKind.Spot : LevelLightKind.Omni
         };
 
         var (_, bx, _, _) = UnrealCoords.ComputeActorTransform(Vector3.Zero, rot, 1f, Vector3.One, Vector3.Zero);
         var dir = bx.LengthSquared() > 1e-6f ? Vector3.Normalize(bx) : -Vector3.UnitZ;
-        float rangeMeters = Math.Clamp(radiusUu * UnrealCoords.UnitToMeters, 0.5f, 45f);
-        float coneDeg = Math.Clamp(coneByte / 255f * 90f, 10f, 80f);
+        var attachTag = ReadCleanName(props, "AttachTag");
+        Vector3? rotationRateDeg = null;
+        if (props.GetRotator("RotationRate") is { } rr && (rr.Pitch != 0 || rr.Yaw != 0 || rr.Roll != 0))
+        {
+            const float toDeg = 360f / 65536f;
+            rotationRateDeg = new Vector3(rr.Roll * toDeg, -rr.Yaw * toDeg, rr.Pitch * toDeg);
+        }
+
+        bool isHeroBeacon = radiusUu >= 4500f ||
+                            (kind == LevelLightKind.Spot && radiusUu >= 3000f) ||
+                            rotationRateDeg is not null ||
+                            props.GetBool("bDirectionalCorona", false);
+
+        float rangeMeters = radiusUu <= 1f
+            ? 0f
+            : Math.Clamp(radiusUu * UnrealCoords.UnitToMeters, 0.5f, isHeroBeacon ? 500f : 45f);
+        float coneDeg = ComputeSpotConeHalfAngleDegrees(coneByte);
 
         return new LevelLight(
             exp.Index, exp.Name, kind, UnrealCoords.ToGodotPoint(loc), dir,
@@ -1881,8 +2278,78 @@ public static class BsmLevelLoader
         {
             LightType = (byte)Math.Clamp(lightType, 0, 255),
             LightPeriod = period,
-            LightPhase = phase
+            LightPhase = phase,
+            AttachTag = attachTag,
+            RotationRateDegreesPerSec = rotationRateDeg,
+            IsHeroBeacon = isHeroBeacon,
+            SpecialLitChannel = props.GetInt("SpecialLitChannel", 0)
         };
+    }
+
+    private static Dictionary<string, (string? Open, string? Close)> ReadDoorSoundSchemas(UnrealPackage pkg)
+    {
+        var map = new Dictionary<string, (string? Open, string? Close)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var exp in pkg.Exports)
+        {
+            if (!pkg.GetClassName(exp).Equals("EventResponse_SoundEffectsSubsystem", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            PropertyBag props;
+            try { props = PropertyReader.ReadObjectProperties(pkg, exp, out _); }
+            catch (InvalidDataException) { continue; }
+
+            string? sourceClass = ReadCleanName(props, "SourceClassName");
+            if (sourceClass is null)
+            {
+                int srcRef = props.GetObjectRef("SourceClass", 0);
+                if (srcRef != 0)
+                {
+                    string objName = pkg.GetObjectName(srcRef);
+                    if (!string.IsNullOrWhiteSpace(objName) && !objName.Equals("None", StringComparison.OrdinalIgnoreCase))
+                        sourceClass = objName;
+                }
+            }
+            if (sourceClass is null) continue;
+
+            string? ev = ReadCleanName(props, "Event") ?? ReadCleanName(props, "Tag");
+            if (ev is null) continue;
+
+            bool isOpen = ev.Equals("DoorOpened", StringComparison.OrdinalIgnoreCase) ||
+                          ev.Equals("AccGateOpen", StringComparison.OrdinalIgnoreCase) ||
+                          ev.Equals("LoadRoomDoorOpen", StringComparison.OrdinalIgnoreCase) ||
+                          ev.Equals("SmallDoorOpened", StringComparison.OrdinalIgnoreCase);
+            bool isClose = ev.Equals("DoorClosed", StringComparison.OrdinalIgnoreCase) ||
+                           ev.Equals("AccGateClose", StringComparison.OrdinalIgnoreCase) ||
+                           ev.Equals("SmallDoorClosed", StringComparison.OrdinalIgnoreCase);
+            if (!isOpen && !isClose) continue;
+
+            if (!props.TryGet("Specification", out var specArr) || specArr.Kind != PropertyKind.Array)
+                continue;
+
+            string? schema = null;
+            try
+            {
+                var reader = new UnrealReader(specArr.RawBytes);
+                int count = reader.ReadCompactIndex();
+                if (count > 0 && count <= 64 && count <= reader.Remaining / 5)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        var item = PropertyReader.ReadTaggedProperties(pkg, ref reader);
+                        string? specType = ReadCleanName(item, "SpecificationType");
+                        if (specType is not null && schema is null)
+                            schema = specType;
+                    }
+                }
+            }
+            catch (InvalidDataException) { continue; }
+
+            if (schema is null) continue;
+            map.TryGetValue(sourceClass, out var existing);
+            map[sourceClass] = (isOpen ? (existing.Open ?? schema) : existing.Open,
+                                isClose ? (existing.Close ?? schema) : existing.Close);
+        }
+        return map;
     }
 
     /// <summary>Counts action, reaction and message classes across the discovered campaign maps.</summary>

@@ -11,6 +11,8 @@ internal sealed class PickupState
     public bool IsShockable { get; }
     public bool Collected { get; set; }
     public bool Activated { get; set; }
+    public bool IsOneShotSwitch { get; init; }
+    public double LastActivatedTime { get; set; } = double.NegativeInfinity;
     public MeshInstance3D? InitiallyHiddenPickupMesh { get; init; }
     public PickupAim? Aim { get; init; }
     public PickupState(LevelInteractable data, Node3D root, bool hasOriginalMesh, bool isShockable)

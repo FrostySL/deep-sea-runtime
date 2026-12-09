@@ -81,12 +81,20 @@ public partial class DeepSeaApp : Node3D
     private Label _promptLabel = null!;
     private Label _toastLabel = null!;
     private Label _trainingLabel = null!;
+    private BinkVideoOverlay? _binkOverlay;
+    private WaterPostFxOverlay? _waterPostFx;
+    private string? _pendingLevelChange;
+    private float _shockDamageAccum;
     private float _damageFlashTimer;
     private float _toastTimer;
+    private float _projectorFovBlend;
 
     public override void _ExitTree()
     {
         GetTree().Root.CloseRequested -= OnWindowCloseRequested;
+        _binkOverlay?.StopAndCleanup();
+        _waterPostFx?.Reset();
+        _worldRuntime?.EffectsRenderer.Clear();
         _playtestAdapter?.Detach();
         _playtestAdapter = null;
         _rigLoader?.ClearCaches();
@@ -182,7 +190,23 @@ public partial class DeepSeaApp : Node3D
         _audio.Initialize(_originalRoot);
 
         _player = new PlayerController { Name = "Player" };
-        _player.FootstepTriggered += () => _audio.PlaySfx("step");
+        _player.FootstepTriggered += () =>
+        {
+            if (_worldRuntime is not null)
+            {
+                _worldRuntime.OnPlayerFootstep(
+                    _player.LastFloorColliderId,
+                    _player.GlobalPosition,
+                    _player.IsInWater || _player.IsSwimming,
+                    _player.WaterSurfaceY,
+                    _player.CurrentWetness);
+            }
+            else
+            {
+                string? surface = _player.LastFloorColliderId is ulong id ? _builtLevel?.GetColliderSurfaceType(id) : null;
+                _audio.PlaySurfaceFootstep(surface, _player.CurrentWetness > 0.12f || _player.IsInWater || _player.IsSwimming);
+            }
+        };
         _player.MoverBumped += rid => _worldRuntime?.TryBumpMover(rid);
         AddChild(_player);
         _player.ViewModel.HandSequenceCompleted += seq => _worldRuntime?.CutsceneDirector.CompleteSequence(seq);
@@ -287,9 +311,15 @@ public partial class DeepSeaApp : Node3D
     {
         _playtestAdapter?.Detach();
         _playtestAdapter = null;
+        _pendingLevelChange = null;
+        _shockDamageAccum = 0f;
+        _binkOverlay?.StopAndCleanup();
+        _waterPostFx?.Reset();
         _player.ResetCutscenePhysics();
+        _player.ResetVehicleAnchor();
         if (_builtLevel is not null)
         {
+            _worldRuntime?.EffectsRenderer.Clear();
             _builtLevel.Root.QueueFree();
             _builtLevel = null;
             _currentLevelData = null;
@@ -300,6 +330,13 @@ public partial class DeepSeaApp : Node3D
         string mapPath = Path.IsPathRooted(mapFile)
             ? mapFile
             : Path.Combine(_originalRoot, "Content", "Maps", mapFile);
+        if (!File.Exists(mapPath) && !Path.IsPathRooted(mapFile))
+        {
+            string? matchedMap = _availableMaps.FirstOrDefault(m =>
+                string.Equals(m, mapFile, StringComparison.OrdinalIgnoreCase));
+            if (matchedMap is not null)
+                mapPath = Path.Combine(_originalRoot, "Content", "Maps", matchedMap);
+        }
 
         GD.Print($"[Deep Sea Runtime] Loading {Path.GetFileName(mapPath)}...");
         var data = BsmLevelLoader.LoadMap(mapPath, _origBulk, _remBulk, decodeTextures: true);
@@ -316,8 +353,26 @@ public partial class DeepSeaApp : Node3D
             data, _builtLevel.Root, _builtLevel.ActorNodes,
             _builtLevel.SharedStaticMeshes, _builtLevel.SharedStaticShapes, _builtLevel.SharedSkeletalMeshes,
             _rigLoader, _builtLevel.MaterialFactory,
-            _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player, _config);
-        _worldRuntime.LevelChangeRequested += nextMap => CallDeferred(nameof(DeferredLoadMap), nextMap);
+            _audio, _playerState, _originalRoot, DisplayToast, _handProfile, _player, _config, _builtLevel);
+        _worldRuntime.LevelChangeRequested += nextMap =>
+        {
+            if (_worldRuntime.CutsceneDirector.IsFadeActive)
+                _pendingLevelChange = nextMap;
+            else
+                CallDeferred(nameof(DeferredLoadMap), nextMap);
+        };
+        _worldRuntime.CutsceneDirector.MovieRequested += path =>
+        {
+            bool loc = _worldRuntime.CutsceneDirector.PendingMovieConfig?.LocalizedAudio ?? false;
+            if (_binkOverlay is null || !_binkOverlay.StartMovie(path, localizedAudio: loc))
+                _worldRuntime.CutsceneDirector.CompleteMovie(path);
+        };
+        _worldRuntime.CutsceneDirector.MovieCancelled += _ => _binkOverlay?.StopAndCleanup();
+        _worldRuntime.ScreenWaterEffectTriggered += _ => _waterPostFx?.TriggerWaveDip(0.75f);
+        _worldRuntime.VolumeDirector.BlockingVolumeCollisionChanged += (actorRef, enabled) =>
+            _builtLevel?.SetBlockingVolumeDisabled(actorRef, !enabled);
+        foreach (int actorRef in _builtLevel.BlockingVolumeShapes.Keys)
+            _builtLevel.SetBlockingVolumeDisabled(actorRef, !_worldRuntime.VolumeDirector.IsBlockingEnabled(actorRef));
 
         _enemyManager = new EnemyManager(
             data, _builtLevel.Root, _builtLevel.SharedStaticMeshes, _builtLevel.SharedSkeletalMeshes,
@@ -328,15 +383,26 @@ public partial class DeepSeaApp : Node3D
         _enemyManager.EnemyDied += (lbl, aref, cls, inst) => _worldRuntime?.NotifyEnemyDied(lbl, aref, cls, inst);
         _worldRuntime.ActorVisibilityChanged += _enemyManager.OnActorVisibilityChanged;
         _worldRuntime.MoverTagMoved += _enemyManager.OnMoverTagMoved;
+        _worldRuntime.VehicleDirector.VehicleAttachmentChanged += (target, _) =>
+        {
+            if (target is null)
+                _player.ResetVehicleAnchor();
+        };
         _worldRuntime.ForcedPlayerMoveRequested += req =>
         {
-            var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel);
-            if ((string.IsNullOrEmpty(req.MarkerBoneName) || req.MarkerBoneName.Equals("None", StringComparison.OrdinalIgnoreCase)) &&
+            var (pos, yaw) = _worldRuntime.ResolveMarkerTransform(req.MarkerLabel, req.MarkerBoneName);
+            bool hasBone = !string.IsNullOrWhiteSpace(req.MarkerBoneName) &&
+                           !req.MarkerBoneName.Equals("None", StringComparison.OrdinalIgnoreCase);
+            bool isFreeMarker = !hasBone &&
                 data.MarkersByLabel.TryGetValue(req.MarkerLabel, out var marker) &&
-                marker.ClassName.Equals("Marker", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(marker.AttachTag))
+                marker.ClassName.Equals("Marker", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(marker.AttachTag);
+            if (hasBone || isFreeMarker)
             {
-                // A free pawn destination is the capsule center. The controller's origin is at the feet.
-                float height = _player.IsCrouching ? _player.Profile.CrouchHeightMeters : _player.Profile.StandingHeightMeters;
+                // A UE2 pawn destination (free marker or vehicle player socket) is the capsule center;
+                // the CharacterBody3D origin is at the feet.
+                float height = hasBone
+                    ? _player.Profile.StandingHeightMeters
+                    : (_player.IsCrouching ? _player.Profile.CrouchHeightMeters : _player.Profile.StandingHeightMeters);
                 pos.Y -= height * 0.5f;
             }
             _player.Teleport(pos, yaw);
@@ -457,6 +523,7 @@ public partial class DeepSeaApp : Node3D
         _lastBuildMs = buildSw.Elapsed.TotalMilliseconds;
         _steadyDeltaSum = 0;
         _steadyFrameCount = 0;
+        _projectorFovBlend = 0f;
         ApplyLightingPreset();
 
         _landmarkIndex = 0;
@@ -479,6 +546,7 @@ public partial class DeepSeaApp : Node3D
         }
 
         _player.MovementDisabled = false;
+        _player.InputLocked = _mapPanel.Visible;
         ApplyGameplayHudVisibility(true);
 
         if (pendingRestore is not null)
@@ -521,13 +589,48 @@ public partial class DeepSeaApp : Node3D
                 {
                     float dtStep = MathF.Min(step, rem);
                     rem -= dtStep;
+                    if (_binkOverlay is { IsPlaying: true })
+                    {
+                        _binkOverlay.Advance(dtStep, syncFastForward: true);
+                        continue;
+                    }
                     _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
                         _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
-                        _player.Noclip ? null : _player.CollisionCenter);
+                        _player.Noclip ? null : _player.CollisionCenter,
+                        (socketPos, socketYaw, yawDelta, snap) =>
+                            _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
+                    _builtLevel.AdvanceRotatingLights(dtStep);
+                    if (_lightingMode != 2)
+                        _worldRuntime.ApplyCurrentAtmosphere();
+                    bool simProjectorView = _worldRuntime.VehicleDirector.IsAttachedToVehicle &&
+                                            _worldRuntime.MaterialDirector.IsProjectorLampOn;
+                    _projectorFovBlend = Mathf.MoveToward(_projectorFovBlend, simProjectorView ? 1f : 0f, dtStep * 2.2f);
+                    if (!_player.Noclip)
+                    {
+                        bool inWater = _worldRuntime.TryQueryWaterAt(_player.GlobalPosition, out float waterY);
+                        _player.UpdateWaterImmersion(inWater, waterY, dtStep);
+                        if (_player.ConsumeWaterBreachDip())
+                        {
+                            _waterPostFx?.TriggerWaveDip(0.75f);
+                            _waterPostFx?.TriggerSplash(1f);
+                        }
+                        if (_player.CurrentWetness > 0f && _waterPostFx is not null)
+                            _waterPostFx.SetWetness(MathF.Max(_waterPostFx.Wetness, _player.CurrentWetness));
+                    }
+                    bool simEyeSubmerged = !_player.Noclip &&
+                        _worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float simEyeWaterY) &&
+                        _player.Camera.GlobalPosition.Y < simEyeWaterY;
+                    bool simCamUnderwater = _worldRuntime.IsCameraInDenseUnderwaterZone ||
+                        (_worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float simCamWaterY) &&
+                         _player.Camera.GlobalPosition.Y < simCamWaterY - 0.08f);
+                    _waterPostFx?.SetUnderwaterImmersion(simCamUnderwater ? 1f : 0f, dtStep);
+                    _worldRuntime.UpdateAcoustics(dtStep, space, _player.Camera.GlobalPosition, simEyeSubmerged || simCamUnderwater);
+                    _waterPostFx?.Advance(dtStep);
                     _player.AdvanceCameraEffects(dtStep);
                     FlushDueInjectedEvents();
                     _worldRuntime.AdvanceActiveAnimations(dtStep);
-                    _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space);
+                    _enemyManager.Update(dtStep, _player.GlobalPosition, _player.Noclip, space,
+                        isHudHidden: _worldRuntime.ChoreographyDirector.IsHudHidden || !_gameplayHudVisible);
                     _worldRuntime.SecurityCameras.Update(dtStep, space);
                     _enemyManager.AdvanceActiveAnimations(dtStep);
                 }
@@ -560,6 +663,17 @@ public partial class DeepSeaApp : Node3D
             float yawRad = _overrideCameraYawDeg is float yd ? Mathf.DegToRad(yd) : _player.Yaw;
             float pitchRad = _overrideCameraPitchDeg is float pd ? Mathf.DegToRad(pd) : 0f;
             _player.Teleport(camOverride, yawRad, pitchRad);
+            var camGp = _player.Camera.GlobalPosition;
+            _worldRuntime.AtmosphereDirector.SnapToPosition(new System.Numerics.Vector3(camGp.X, camGp.Y, camGp.Z));
+            if (_lightingMode != 2)
+                _worldRuntime.ApplyCurrentAtmosphere();
+            _waterPostFx?.Reset();
+        }
+        else if (_overrideCameraYawDeg is not null || _overrideCameraPitchDeg is not null)
+        {
+            float yawRad = _overrideCameraYawDeg is float yd ? Mathf.DegToRad(yd) : _player.Yaw;
+            float pitchRad = _overrideCameraPitchDeg is float pd ? Mathf.DegToRad(pd) : _player.Pitch;
+            _player.SetLookAngles(yawRad, pitchRad);
         }
 
         GD.Print($"[Deep Sea Runtime] Loaded {_currentStats.MapName} in {_currentStats.LoadMilliseconds:F0} ms (Scene/VRAM build {_lastBuildMs:F0} ms) | " +
@@ -575,6 +689,7 @@ public partial class DeepSeaApp : Node3D
 
     private void DeferredLoadMap(string nextMap)
     {
+        _binkOverlay?.StopAndCleanup();
         ShowToast($"Transitioning to {nextMap}...");
         LoadMap(nextMap);
     }
@@ -587,6 +702,8 @@ public partial class DeepSeaApp : Node3D
                _injectedEvents[_nextInjectedEventIndex].TimeSeconds <= now + 1e-4)
         {
             var ev = _injectedEvents[_nextInjectedEventIndex++];
+            if (string.Equals(ev.MessageClass, "MessageRAReacted", StringComparison.OrdinalIgnoreCase))
+                _worldRuntime.MarkOneShotSwitchTriggered(ev.SenderLabel);
             _worldRuntime.ScriptRuntime.PublishMessage(ev.MessageClass, ev.SenderLabel, null);
             _worldRuntime.ScriptRuntime.Advance(0);
             GD.Print($"[Deep Sea Runtime] Injected event @ {now:F2}s: {ev.MessageClass}({ev.SenderLabel})");
@@ -694,8 +811,9 @@ public partial class DeepSeaApp : Node3D
         _promptLabel = new Label
         {
             AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 0.5f, AnchorBottom = 0.5f,
-            OffsetLeft = -340, OffsetRight = 340, OffsetTop = 26, OffsetBottom = 56,
+            OffsetLeft = -340, OffsetRight = 340, OffsetTop = 24, OffsetBottom = 84,
             HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
         _promptLabel.AddThemeFontSizeOverride("font_size", 17);
@@ -769,6 +887,14 @@ public partial class DeepSeaApp : Node3D
         _bugReportPopup = new BugReportPopup { Name = "BugReportPopup" };
         _bugReportPopup.CloseRequested += CloseBugReportPopup;
         AddChild(_bugReportPopup);
+
+        _waterPostFx = new WaterPostFxOverlay { Name = "WaterPostFxOverlay" };
+        AddChild(_waterPostFx);
+        _waterPostFx.SetProcess(false);
+
+        _binkOverlay = new BinkVideoOverlay { Name = "BinkVideoOverlay" };
+        _binkOverlay.MovieCompleted += path => _worldRuntime?.CutsceneDirector.CompleteMovie(path);
+        AddChild(_binkOverlay);
     }
 
     private void ShowToast(string message)
@@ -789,9 +915,15 @@ public partial class DeepSeaApp : Node3D
         _gameplayHudVisible = visible;
         _gameplayHud.SetGameplayVisible(visible);
         _crosshair.Visible = visible;
-        _promptLabel.Visible = visible;
+        UpdatePromptLabelVisibility();
         _trainingLabel.Visible = visible;
         SyncViewModelVisibility();
+    }
+
+    private void UpdatePromptLabelVisibility()
+    {
+        bool locked = _worldRuntime?.CutsceneDirector.IsPlayerInputLocked ?? false;
+        _promptLabel.Visible = !locked && !string.IsNullOrEmpty(_worldRuntime?.CurrentPrompt);
     }
 
     private void SyncViewModelVisibility()
@@ -822,6 +954,7 @@ public partial class DeepSeaApp : Node3D
 
     private void SkipActiveCutsceneAndLocks()
     {
+        _binkOverlay?.StopAndCleanup();
         if (_worldRuntime is null) return;
         _worldRuntime.CutsceneDirector.SkipActiveCutscene();
         _worldRuntime.ChoreographyDirector.ReleasePlayerLocks();
@@ -954,13 +1087,16 @@ public partial class DeepSeaApp : Node3D
                     if (!_mapPanel.Visible) _player.Noclip = !_player.Noclip;
                     break;
                 case Key.Key1:
-                    TrySelectPlayerWeapon(ActiveWeaponKind.Wrench);
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
+                        TrySelectPlayerWeapon(ActiveWeaponKind.Wrench);
                     break;
                 case Key.Key2:
-                    TrySelectPlayerWeapon(ActiveWeaponKind.Pistol);
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
+                        TrySelectPlayerWeapon(ActiveWeaponKind.Pistol);
                     break;
                 case Key.R:
-                    if (_playerState.StartReload())
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
+                        _playerState.StartReload())
                     {
                         _audio.PlaySfx("reload");
                         _player.ViewModel.TriggerReload(_playerState.PistolReloadDuration);
@@ -968,16 +1104,20 @@ public partial class DeepSeaApp : Node3D
                     }
                     break;
                 case Key.E:
-                    PerformInteract();
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
+                        PerformInteract();
                     break;
                 case Key.Q:
-                    _handProfile.PressPlasmid();
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
+                        _handProfile.PressPlasmid();
                     break;
                 case Key.H:
-                    if (_playerState.UseMedKit()) { _audio.PlaySfx("pickup"); ShowToast("Used First Aid Kit"); }
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
+                        _playerState.UseMedKit()) { _audio.PlaySfx("pickup"); ShowToast("Used First Aid Kit"); }
                     break;
                 case Key.V:
-                    if (_playerState.UseEveHypo()) { _audio.PlaySfx("pickup"); ShowToast("Injected EVE Hypo"); }
+                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
+                        _playerState.UseEveHypo()) { _audio.PlaySfx("pickup"); ShowToast("Injected EVE Hypo"); }
                     break;
                 case Key.M:
                     _audio.ToggleMute();
@@ -1218,6 +1358,7 @@ public partial class DeepSeaApp : Node3D
             {
                 _player.ViewModel.ClearElectroBoltPresentation();
                 if (_builtLevel is { } current) EquippedElectroBoltImpact.Clear(current.Root);
+                _shockDamageAccum = 0f;
                 _player.Teleport(new Vector3(save.PosX, save.PosY, save.PosZ), save.Yaw, save.Pitch);
                 _enemyManager?.ClearFacingEffects();
                 _worldRuntime.RestoreSave(save);
@@ -1260,28 +1401,58 @@ public partial class DeepSeaApp : Node3D
             _steadyFrameCount++;
         }
 
-        _playerState.Step(dt);
-        _handProfile.Advance(dt);
-        _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
-            _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
-            _player.Noclip ? null : _player.CollisionCenter);
-        _player.AdvanceCameraEffects(dt);
-        FlushDueInjectedEvents();
-        _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState);
-        _worldRuntime?.SecurityCameras.Update(dt, GetWorld3D().DirectSpaceState);
-        SyncViewModelVisibility();
+        bool blockingMovie = _binkOverlay is { IsPlaying: true };
+        if (!blockingMovie)
+        {
+            _playerState.Step(dt);
+            _handProfile.Advance(dt);
+            _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
+                _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
+                _player.Noclip ? null : _player.CollisionCenter,
+                (socketPos, socketYaw, yawDelta, snap) =>
+                    _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
+            _player.AdvanceCameraEffects(dt);
+            FlushDueInjectedEvents();
+            _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState,
+                isHudHidden: (_worldRuntime?.ChoreographyDirector.IsHudHidden ?? false) || !_gameplayHudVisible);
+            _worldRuntime?.SecurityCameras.Update(dt, GetWorld3D().DirectSpaceState);
+            SyncViewModelVisibility();
 
-        if (_playtestAdapter is not null && !_playtestAdapter.IsFinished)
-            _playtestAdapter.Step(dt);
+            if (_playtestAdapter is not null && !_playtestAdapter.IsFinished)
+                _playtestAdapter.Step(dt);
+        }
 
         // Apply CutsceneDirector visual state (fade, letterbox, subtitles, objective, training tips, input lock) + Camera Shake/Blur
         if (_worldRuntime is not null)
         {
             var fb = _worldRuntime.LatestCameraFeedback;
             _depthOfField.Apply(_player.Camera, fb.DepthOfField);
-            _player.ApplyCameraFeedback(new Vector3(fb.ShakeOffsetMeters.X, fb.ShakeOffsetMeters.Y, fb.ShakeOffsetMeters.Z), fb.ShakeRollRadians);
+            bool projectorView = _worldRuntime.VehicleDirector.IsAttachedToVehicle &&
+                                 _worldRuntime.MaterialDirector.IsProjectorLampOn;
+            _projectorFovBlend = Mathf.MoveToward(_projectorFovBlend, projectorView ? 1f : 0f, dt * 2.2f);
+            float shakeScale = 1f - _projectorFovBlend * 0.92f;
+            float projectorRoll = 0f;
+            float projectorYaw = 0f;
+            if (_projectorFovBlend > 0.001f &&
+                _worldRuntime.TryGetProjectorFraming(
+                    _player.Camera.GlobalPosition, -_player.GlobalBasis.Z, _player.GlobalBasis.X,
+                    out float screenRoll, out float screenYawBias))
+            {
+                projectorRoll = screenRoll * _projectorFovBlend;
+                projectorYaw = screenYawBias * _projectorFovBlend;
+            }
+            var camFeedbackOffset = new Vector3(
+                fb.ShakeOffsetMeters.X * shakeScale,
+                fb.ShakeOffsetMeters.Y * shakeScale + _projectorFovBlend * 0.022f,
+                fb.ShakeOffsetMeters.Z * shakeScale);
+            _player.ApplyCameraFeedback(
+                camFeedbackOffset,
+                fb.ShakeRollRadians * shakeScale + projectorRoll,
+                extraPitchRadians: _projectorFovBlend * 0.046f,
+                extraYawRadians: projectorYaw);
             _blurOverlay.Color = new Color(0.10f, 0.28f, 0.34f, Math.Clamp(fb.ScreenBlurIntensity * 0.42f, 0f, 0.42f));
-            _player.Camera.Fov = 62f + fb.ScreenBlurIntensity * 6.0f;
+            float baseFov = Mathf.Lerp(62f, 51.0f, _projectorFovBlend);
+            _player.Camera.Fov = baseFov + fb.ScreenBlurIntensity * 6.0f;
 
             var cs = _worldRuntime.CutsceneDirector.CaptureHudSnapshot();
             _player.InputLocked = _mapPanel.Visible || cs.IsPlayerInputLocked;
@@ -1290,6 +1461,8 @@ public partial class DeepSeaApp : Node3D
             _letterboxBottom.Visible = cs.IsLetterboxed;
 
             _gameplayHud.UpdateCues(cs);
+            _promptLabel.Text = _worldRuntime.CurrentPrompt;
+            UpdatePromptLabelVisibility();
 
             if (cs.ActiveTrainingTip is { } tip)
             {
@@ -1297,6 +1470,66 @@ public partial class DeepSeaApp : Node3D
                 _trainingLabel.Modulate = new Color(1f, 1f, 1f, tip.Opacity);
             }
             else _trainingLabel.Text = "";
+
+            if (_builtLevel?.SkyZone is { } skyZone)
+                skyZone.SyncToCamera(_player.Camera);
+            _builtLevel?.AdvanceRotatingLights(dt);
+
+            if (_lightingMode != 2)
+                _worldRuntime.ApplyCurrentAtmosphere();
+
+            if (!_player.Noclip && !_player.MovementDisabled)
+            {
+                bool inWater = _worldRuntime.TryQueryWaterAt(_player.GlobalPosition, out float waterY);
+                _player.UpdateWaterImmersion(inWater, waterY, dt);
+                if (_player.ConsumeWaterBreachDip())
+                {
+                    _waterPostFx?.TriggerWaveDip(0.75f);
+                    _waterPostFx?.TriggerSplash(1f);
+                }
+                if (_player.CurrentWetness > 0f && _waterPostFx is not null)
+                    _waterPostFx.SetWetness(MathF.Max(_waterPostFx.Wetness, _player.CurrentWetness));
+
+                float dps = _worldRuntime.QueryDamagePerSecondAt(_player.GlobalPosition);
+                if (dps > 0f)
+                {
+                    _shockDamageAccum += dps * dt;
+                    if (_shockDamageAccum >= 1f)
+                    {
+                        float dmg = MathF.Floor(_shockDamageAccum);
+                        _shockDamageAccum -= dmg;
+                        OnPlayerDamaged(dmg);
+                    }
+                }
+                else
+                {
+                    _shockDamageAccum = 0f;
+                }
+            }
+            else
+            {
+                _player.UpdateWaterImmersion(false, 0f, dt);
+                _shockDamageAccum = 0f;
+            }
+            PhysicsDirectSpaceState3D? spaceState = !_shuttingDown && IsInsideTree() && _builtLevel is not null &&
+                GodotObject.IsInstanceValid(_builtLevel.Root)
+                ? GetWorld3D()?.DirectSpaceState
+                : null;
+            bool isEyeSubmerged = !_player.Noclip &&
+                _worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float eyeWaterY) &&
+                _player.Camera.GlobalPosition.Y < eyeWaterY;
+            bool isCamUnderwater = _worldRuntime.IsCameraInDenseUnderwaterZone ||
+                (_worldRuntime.TryQueryWaterAt(_player.Camera.GlobalPosition, out float camWaterY) &&
+                 _player.Camera.GlobalPosition.Y < camWaterY - 0.08f);
+            _waterPostFx?.SetUnderwaterImmersion(isCamUnderwater ? 1f : 0f, dt);
+            _worldRuntime.UpdateAcoustics(dt, spaceState, _player.Camera.GlobalPosition, isEyeSubmerged || isCamUnderwater);
+            _waterPostFx?.Advance(dt);
+
+            if (_pendingLevelChange is { } pendingMap && !_worldRuntime.CutsceneDirector.IsFadeActive)
+            {
+                _pendingLevelChange = null;
+                CallDeferred(nameof(DeferredLoadMap), pendingMap);
+            }
         }
 
         if (_damageFlashTimer > 0f)
@@ -1556,6 +1789,7 @@ public partial class DeepSeaApp : Node3D
         if (_currentStats is null || _builtLevel is null) return;
         _gameplayHud.UpdateVitals(_playerState);
         _promptLabel.Text = _worldRuntime?.CurrentPrompt ?? "";
+        UpdatePromptLabelVisibility();
         if (!_telemetryPanel.Visible) return;
 
         double displayFps = _steadyFrameCount >= 5 ? _steadyFrameCount / _steadyDeltaSum : Engine.GetFramesPerSecond();

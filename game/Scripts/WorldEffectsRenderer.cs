@@ -16,11 +16,17 @@ public sealed class WorldEffectsRenderer
         public Node3D Root { get; }
         public OmniLight3D? Light { get; }
         public float BaseEnergy { get; }
+        public bool HasPackageEmitter { get; }
+        public float? DurationSeconds { get; }
         public float Age { get; set; }
 
-        public EffectVisualNode(long id, VisualEffectKind kind, Node3D root, OmniLight3D? light, float baseEnergy)
+        public EffectVisualNode(
+            long id, VisualEffectKind kind, Node3D root, OmniLight3D? light, float baseEnergy,
+            bool hasPackageEmitter = false, float? durationSeconds = null)
         {
             InstanceId = id; Kind = kind; Root = root; Light = light; BaseEnergy = baseEnergy;
+            HasPackageEmitter = hasPackageEmitter;
+            DurationSeconds = durationSeconds;
         }
     }
 
@@ -32,10 +38,18 @@ public sealed class WorldEffectsRenderer
     private readonly StandardMaterial3D _waterMat;
     private readonly StandardMaterial3D _dustMat;
     private readonly StandardMaterial3D _bloodMat;
+    private PackageEmitterPlayer? _packagePlayer;
+    private IReadOnlyDictionary<string, EffectEmitterTemplate>? _effectTemplates;
 
-    public int ActiveVisualCount => _active.Count;
+    public int ActiveVisualCount =>
+        _active.Values.Count(v => !v.HasPackageEmitter) + (_packagePlayer?.ActiveEmitterCount ?? 0);
 
-    public WorldEffectsRenderer(Node3D levelRoot)
+    public PackageEmitterPlayer? PackageEmitters => _packagePlayer;
+
+    public WorldEffectsRenderer(
+        Node3D levelRoot,
+        PackageEmitterPlayer? packagePlayer = null,
+        IReadOnlyDictionary<string, EffectEmitterTemplate>? effectTemplates = null)
     {
         _effectsRoot = new Node3D { Name = "WorldEffects" };
         levelRoot.AddChild(_effectsRoot);
@@ -46,31 +60,46 @@ public sealed class WorldEffectsRenderer
         _waterMat = MakeParticleMat(new Color(0.55f, 0.78f, 0.84f, 0.24f), emission: 0f, additive: false, _softCircleTex);
         _dustMat = MakeParticleMat(new Color(0.58f, 0.54f, 0.46f, 0.52f), emission: 0f, additive: false, _softCircleTex);
         _bloodMat = MakeParticleMat(new Color(0.55f, 0.04f, 0.04f, 0.80f), emission: 0f, additive: false, _softCircleTex);
+        _packagePlayer = packagePlayer;
+        _effectTemplates = effectTemplates;
+    }
+
+    public void AttachPackageEmitters(
+        PackageEmitterPlayer player,
+        IReadOnlyDictionary<string, EffectEmitterTemplate> templates)
+    {
+        _packagePlayer = player;
+        _effectTemplates = templates;
     }
 
     public void OnEffectStarted(ActiveVisualEffect effect, Vector3 worldPos, Node3D? attachParent = null)
     {
-        if (effect.Kind is VisualEffectKind.FadeOut or VisualEffectKind.Generic)
+        if (effect.Kind == VisualEffectKind.FadeOut)
             return;
 
-        if (_active.Count >= 48)
+        if (TryResolveEffectTemplate(effect, out string templateKey, out var template) &&
+            _packagePlayer is not null &&
+            _packagePlayer.SpawnEffectEmitter(templateKey, template, worldPos, attachParent, effect.AttachToSource, effect.InstanceId))
         {
-            long oldest = _active.Keys.First();
-            RemoveVisual(oldest);
+            // Package spark emitters author their own separate SpawnedLight entries (e.g. short-range
+            // palette-animated wire lights) when dynamic illumination is intended; do not invent a wide
+            // synthetic cyan floodlight on top of every package spark emitter.
+            if (effect.Kind is VisualEffectKind.Fire or VisualEffectKind.Explosion or
+                VisualEffectKind.ElectricFlash or VisualEffectKind.LightPulse)
+            {
+                var lightRoot = CreateEffectRoot(effect, worldPos, attachParent);
+                var (lightNode, energy) = AttachDynamicLight(lightRoot, effect.Kind);
+                _active[effect.InstanceId] = new EffectVisualNode(
+                    effect.InstanceId, effect.Kind, lightRoot, lightNode, energy,
+                    hasPackageEmitter: true, durationSeconds: effect.DurationSeconds);
+            }
+            return;
         }
 
-        var root = new Node3D { Name = $"VFX_{effect.Kind}_{effect.InstanceId}" };
-        bool parented = attachParent is not null && GodotObject.IsInstanceValid(attachParent) && effect.AttachToSource;
-        if (parented)
-        {
-            root.Position = Vector3.Zero;
-            attachParent!.AddChild(root);
-        }
-        else
-        {
-            root.Position = worldPos;
-            _effectsRoot.AddChild(root);
-        }
+        if (effect.Kind == VisualEffectKind.Generic)
+            return;
+
+        var root = CreateEffectRoot(effect, worldPos, attachParent);
 
         OmniLight3D? light = null;
         float baseEnergy = 0f;
@@ -135,16 +164,37 @@ public sealed class WorldEffectsRenderer
                 break;
         }
 
-        _active[effect.InstanceId] = new EffectVisualNode(effect.InstanceId, effect.Kind, root, light, baseEnergy);
+        _active[effect.InstanceId] = new EffectVisualNode(
+            effect.InstanceId, effect.Kind, root, light, baseEnergy,
+            hasPackageEmitter: false, durationSeconds: effect.DurationSeconds);
     }
 
-    public void OnEffectStopped(ActiveVisualEffect effect) => RemoveVisual(effect.InstanceId);
-
-    public void Update(float dt)
+    public void OnEffectStopped(ActiveVisualEffect effect)
     {
+        _packagePlayer?.StopEffectEmitter(effect.InstanceId);
+        RemoveVisual(effect.InstanceId);
+    }
+
+    public void Update(float dt, Vector3? cameraPos = null)
+    {
+        if (_packagePlayer is not null)
+        {
+            Vector3 cam = cameraPos ??
+                (_effectsRoot.IsInsideTree() ? _effectsRoot.GetViewport()?.GetCamera3D()?.GlobalPosition : null) ??
+                Vector3.Zero;
+            _packagePlayer.Update(dt, cam);
+        }
+
+        List<long>? expiredIds = null;
         foreach (var v in _active.Values)
         {
             v.Age += dt;
+            if (!v.HasPackageEmitter && v.DurationSeconds is float dur && dur > 0f && v.Age >= dur)
+            {
+                expiredIds ??= new List<long>();
+                expiredIds.Add(v.InstanceId);
+                continue;
+            }
             if (v.Light is null || !GodotObject.IsInstanceValid(v.Light)) continue;
 
             v.Light.LightEnergy = v.Kind switch
@@ -160,12 +210,90 @@ public sealed class WorldEffectsRenderer
                 _ => v.BaseEnergy
             };
         }
+        if (expiredIds is not null)
+        {
+            foreach (long id in expiredIds)
+                RemoveVisual(id);
+        }
     }
 
     public void Clear()
     {
+        _packagePlayer?.ClearEffectEmitters();
         foreach (long id in _active.Keys.ToArray())
             RemoveVisual(id);
+    }
+
+    private Node3D CreateEffectRoot(ActiveVisualEffect effect, Vector3 worldPos, Node3D? attachParent)
+    {
+        var root = new Node3D { Name = $"VFX_{effect.Kind}_{effect.InstanceId}" };
+        bool parented = attachParent is not null && GodotObject.IsInstanceValid(attachParent) && effect.AttachToSource;
+        if (parented)
+        {
+            root.Position = Vector3.Zero;
+            attachParent!.AddChild(root);
+        }
+        else
+        {
+            root.Position = worldPos;
+            _effectsRoot.AddChild(root);
+        }
+        return root;
+    }
+
+    private static (OmniLight3D? Light, float BaseEnergy) AttachDynamicLight(Node3D root, VisualEffectKind kind)
+    {
+        OmniLight3D? light = kind switch
+        {
+            VisualEffectKind.Sparks or VisualEffectKind.ElectricFlash =>
+                AddLight(root, new Color(0.42f, 0.86f, 1.0f), kind == VisualEffectKind.ElectricFlash ? 5.2f : 3.2f, 6.5f),
+            VisualEffectKind.Fire =>
+                AddLight(root, new Color(1.0f, 0.52f, 0.16f), 2.8f, 7.5f),
+            VisualEffectKind.Explosion =>
+                AddLight(root, new Color(1.0f, 0.68f, 0.25f), 8.5f, 14f),
+            VisualEffectKind.LightPulse =>
+                AddLight(root, new Color(0.95f, 0.86f, 0.58f), 2.4f, 6.5f),
+            _ => null
+        };
+        return (light, light?.LightEnergy ?? 0f);
+    }
+
+    private bool TryResolveEffectTemplate(
+        ActiveVisualEffect effect,
+        out string matchedKey,
+        out EffectEmitterTemplate template)
+    {
+        matchedKey = "";
+        template = null!;
+        if (_effectTemplates is null || _effectTemplates.Count == 0)
+            return false;
+
+        string?[] candidates = !string.IsNullOrWhiteSpace(effect.EffectClassName)
+            ? [effect.EffectClassName, effect.SpecName, effect.Tag]
+            : [effect.SpecName, effect.Tag];
+        foreach (string? candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
+                continue;
+            if (_effectTemplates.TryGetValue(candidate, out var found))
+            {
+                matchedKey = candidate;
+                template = found;
+                return true;
+            }
+            int dot = candidate.LastIndexOf('.');
+            if (dot >= 0 && dot + 1 < candidate.Length)
+            {
+                string leaf = candidate[(dot + 1)..];
+                if (_effectTemplates.TryGetValue(leaf, out found))
+                {
+                    matchedKey = leaf;
+                    template = found;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void RemoveVisual(long id)

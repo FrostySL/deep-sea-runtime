@@ -31,7 +31,16 @@ public sealed record SecurityBotSocket(string Bone, Vector3 Origin, Vector3 Axis
             int materials = reader.ReadCompactIndex();
             if (materials is < 0 or > 64) return sockets;
             for (int i = 0; i < materials; i++) reader.ReadCompactIndex();
-            reader.Skip(58); // Version 4/5 mesh properties between the material and attachment tables.
+            reader.Skip(52); // Scale (12), Origin (12), RotOrigin (12) + 4 mesh header scalars (16).
+            int boneCount = reader.ReadCompactIndex();
+            if (boneCount < 0 || boneCount > 512 || boneCount > reader.Remaining / 61) return sockets;
+            for (int i = 0; i < boneCount; i++)
+            {
+                reader.ReadFName(package.Names);
+                reader.Skip(56); // Flags (4), VJointPos (44), NumChildren (4), ParentIndex (4).
+            }
+            _ = reader.ReadInt32(); // SkeletalDepth.
+            if (reader.ReadCompactIndex() != 0) return sockets;
             int count = reader.ReadCompactIndex();
             if (count < 1 || count > reader.Remaining / (2 * 5 + 48)) return sockets;
             var names = ReadNames(ref reader);

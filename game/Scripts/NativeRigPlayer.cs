@@ -13,6 +13,7 @@ internal sealed class NativeRigPlayer
     private readonly IReadOnlyDictionary<string, SecurityBotSocket> _socketDefs;
     private readonly Dictionary<string, Node3D> _mountedSockets = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(BoneAttachment3D Attachment, int BoneIndex)> _boneAttachments = [];
+    private readonly Dictionary<string, List<Node3D>> _labeledAttachments = new(StringComparer.OrdinalIgnoreCase);
     private readonly HavokLocalPose[] _referencePose;
     private readonly HavokLocalPose[] _pose;
     private readonly HavokLocalPose[] _blendFrom;
@@ -380,6 +381,18 @@ internal sealed class NativeRigPlayer
         {
             for (int i = 0; i < Rig.Bones.Count; i++)
             {
+                if (Rig.Bones[i].Name.Equals(stripped, StringComparison.OrdinalIgnoreCase) ||
+                    Rig.Bones[i].Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    directBone = i;
+                    break;
+                }
+            }
+        }
+        if (directBone < 0)
+        {
+            for (int i = 0; i < Rig.Bones.Count; i++)
+            {
                 if (Rig.Bones[i].Name.Contains(stripped, StringComparison.OrdinalIgnoreCase))
                 {
                     directBone = i;
@@ -401,12 +414,100 @@ internal sealed class NativeRigPlayer
         return boneAttach;
     }
 
+    public bool TryGetBoneWorldTransform(string boneName, out Transform3D worldTransform)
+    {
+        worldTransform = default;
+        if (string.IsNullOrWhiteSpace(boneName) || !GodotObject.IsInstanceValid(Skeleton))
+            return false;
+
+        string trimmed = boneName.Trim();
+        string stripped = trimmed.StartsWith("SOCKET_", StringComparison.OrdinalIgnoreCase)
+            ? trimmed["SOCKET_".Length..]
+            : trimmed;
+
+        if ((_mountedSockets.TryGetValue(stripped, out var mounted) || _mountedSockets.TryGetValue(trimmed, out mounted)) &&
+            GodotObject.IsInstanceValid(mounted) && mounted.IsInsideTree())
+        {
+            worldTransform = mounted.GlobalTransform;
+            return true;
+        }
+
+        Transform3D skelGlobal = Skeleton.IsInsideTree()
+            ? Skeleton.GlobalTransform
+            : (Root.IsInsideTree() ? Root.GlobalTransform : Root.Transform) * Skeleton.Transform;
+
+        if (_socketDefs.TryGetValue(stripped, out var socket) || _socketDefs.TryGetValue(trimmed, out socket))
+        {
+            int socketBoneIdx = FindBoneIndex(socket.Bone);
+            if (socketBoneIdx >= 0)
+            {
+                var socketLocal = new Transform3D(
+                    new Basis(ToGodot(socket.AxisX), ToGodot(socket.AxisY), ToGodot(socket.AxisZ)),
+                    ToGodot(socket.Origin));
+                worldTransform = skelGlobal * Skeleton.GetBoneGlobalPose(socketBoneIdx) * socketLocal;
+                return true;
+            }
+        }
+
+        foreach (var (attachment, boneIdx) in _boneAttachments)
+        {
+            if (!GodotObject.IsInstanceValid(attachment)) continue;
+            if (attachment.BoneName.Equals(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                attachment.BoneName.Equals(stripped, StringComparison.OrdinalIgnoreCase))
+            {
+                worldTransform = attachment.IsInsideTree()
+                    ? attachment.GlobalTransform
+                    : skelGlobal * Skeleton.GetBoneGlobalPose(boneIdx);
+                return true;
+            }
+        }
+
+        int idx = FindBoneIndex(trimmed);
+        if (idx < 0 && !stripped.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+            idx = FindBoneIndex(stripped);
+        if (idx < 0)
+            return false;
+
+        worldTransform = skelGlobal * Skeleton.GetBoneGlobalPose(idx);
+        return true;
+    }
+
+    public bool TryGetBoneWorldPosition(string boneName, out Vector3 worldPosition)
+    {
+        if (TryGetBoneWorldTransform(boneName, out var worldTransform))
+        {
+            worldPosition = worldTransform.Origin;
+            return true;
+        }
+        worldPosition = default;
+        return false;
+    }
+
+    private int FindBoneIndex(string boneName)
+    {
+        int idx = Skeleton.FindBone(boneName);
+        if (idx >= 0) return idx;
+        int count = Skeleton.GetBoneCount();
+        for (int i = 0; i < count; i++)
+        {
+            if (Skeleton.GetBoneName(i).Equals(boneName, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        for (int i = 0; i < count; i++)
+        {
+            if (Skeleton.GetBoneName(i).Contains(boneName, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return -1;
+    }
+
     public Node3D? AttachNodeToSocket(
         string socketName,
         Node3D child,
         System.Numerics.Vector3 locationOffsetMeters,
         UnrealRotator rotationOffset,
-        string? holderName = null)
+        string? holderName = null,
+        string? attachmentLabel = null)
     {
         if (FindSocket(socketName) is not { } mount)
             return null;
@@ -423,6 +524,7 @@ internal sealed class NativeRigPlayer
         };
         holder.AddChild(child);
         mount.AddChild(holder);
+        RegisterLabeledAttachment(attachmentLabel, holder);
         return holder;
     }
 
@@ -432,7 +534,9 @@ internal sealed class NativeRigPlayer
         System.Numerics.Vector3 locationOffsetMeters,
         UnrealRotator rotationOffset,
         string? holderName = null,
-        bool castShadows = true)
+        bool castShadows = true,
+        string? attachmentLabel = null,
+        bool shouldCollide = false)
     {
         var mi = new MeshInstance3D
         {
@@ -442,9 +546,104 @@ internal sealed class NativeRigPlayer
                 ? GeometryInstance3D.ShadowCastingSetting.On
                 : GeometryInstance3D.ShadowCastingSetting.Off
         };
-        var holder = AttachNodeToSocket(socketName, mi, locationOffsetMeters, rotationOffset, holderName ?? $"SocketMesh_{socketName}");
-        if (holder is null) mi.QueueFree();
+        var holder = AttachNodeToSocket(socketName, mi, locationOffsetMeters, rotationOffset,
+            holderName ?? $"SocketMesh_{socketName}", attachmentLabel);
+        if (holder is null)
+        {
+            mi.QueueFree();
+            return null;
+        }
+
+        if (shouldCollide && mesh.GetSurfaceCount() > 0)
+        {
+            var shape = mesh.CreateTrimeshShape();
+            if (shape is not null && shape.Data.Length >= 3)
+            {
+                shape.BackfaceCollision = true;
+                var body = new StaticBody3D
+                {
+                    Name = "AttachmentCollision",
+                    CollisionLayer = 1u,
+                    CollisionMask = 1u
+                };
+                body.AddChild(new CollisionShape3D { Shape = shape });
+                holder.AddChild(body);
+            }
+        }
+
         return holder;
+    }
+
+    public Node3D? AttachChildNodeToBone(
+        string boneName,
+        Node3D child,
+        Vector3 localOffsetMeters,
+        UnrealRotator localRotation,
+        string nodeName,
+        string? attachmentLabel = null) =>
+        AttachChildNodeToBone(boneName, child,
+            new System.Numerics.Vector3(localOffsetMeters.X, localOffsetMeters.Y, localOffsetMeters.Z),
+            localRotation, nodeName, attachmentLabel);
+
+    public Node3D? AttachChildNodeToBone(
+        string boneName,
+        Node3D child,
+        System.Numerics.Vector3 localOffsetMeters,
+        UnrealRotator localRotation,
+        string nodeName,
+        string? attachmentLabel = null) =>
+        AttachNodeToSocket(boneName, child, localOffsetMeters, localRotation, nodeName, attachmentLabel);
+
+    public IReadOnlyList<Node3D> GetLabeledAttachments(string label)
+    {
+        if (string.IsNullOrWhiteSpace(label) || !_labeledAttachments.TryGetValue(label.Trim(), out var list))
+            return Array.Empty<Node3D>();
+        list.RemoveAll(n => !GodotObject.IsInstanceValid(n));
+        return list;
+    }
+
+    public bool ApplyMaterialOverrideToLabeledSubtree(string label, int surfaceSlot, Material material)
+    {
+        var nodes = GetLabeledAttachments(label);
+        if (nodes.Count == 0)
+            return false;
+
+        bool applied = false;
+        foreach (var root in nodes)
+            applied |= ApplyMaterialOverrideRecursive(root, surfaceSlot, material);
+        return applied;
+    }
+
+    private void RegisterLabeledAttachment(string? label, Node3D node)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return;
+        string key = label.Trim();
+        if (!_labeledAttachments.TryGetValue(key, out var list))
+            _labeledAttachments[key] = list = new List<Node3D>(2);
+        list.Add(node);
+    }
+
+    private static bool ApplyMaterialOverrideRecursive(Node node, int surfaceSlot, Material material)
+    {
+        bool applied = false;
+        if (node is MeshInstance3D mi && mi.Mesh is not null)
+        {
+            int surfaceCount = mi.Mesh.GetSurfaceCount();
+            if (surfaceSlot >= 0 && surfaceSlot < surfaceCount)
+            {
+                mi.SetSurfaceOverrideMaterial(surfaceSlot, material);
+                applied = true;
+            }
+            else if (surfaceSlot < 0)
+            {
+                for (int s = 0; s < surfaceCount; s++)
+                    mi.SetSurfaceOverrideMaterial(s, material);
+                applied |= surfaceCount > 0;
+            }
+        }
+        foreach (Node child in node.GetChildren())
+            applied |= ApplyMaterialOverrideRecursive(child, surfaceSlot, material);
+        return applied;
     }
 
     public bool TryAttachToBone(string boneName, Node3D child, Transform3D offset)

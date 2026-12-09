@@ -96,7 +96,7 @@ public static class PropertyReader
 
     private static readonly HashSet<string> ObjectRefArrays = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Actions", "trueActions", "elseActions", "testsOr", "testsAnd", "Materials"
+        "Actions", "trueActions", "elseActions", "testsOr", "testsAnd", "Materials", "MaterialModifiers"
     };
 
     /// <summary>
@@ -297,8 +297,46 @@ public static class PropertyReader
                     float a = Math.Clamp(br.ReadSingle(), 0f, 1f);
                     return new UnrealColor((byte)(r * 255), (byte)(g * 255), (byte)(b * 255), (byte)(a * 255));
                 }
+            case PropertyKind.Struct when body.Length > 0 && IsLightPropertyStruct(structName):
+                return TryParseLightPropertyStruct(pkg, ref br, structName!, isMaterialObject);
             default:
                 return null;
+        }
+    }
+
+    private static bool IsLightPropertyStruct(string? structName) =>
+        string.Equals(structName, "LightTypeProperty", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(structName, "LightBrightnessProperty", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(structName, "LightColorProperty", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(structName, "LightPeriodProperty", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(structName, "LightPhaseProperty", StringComparison.OrdinalIgnoreCase);
+
+    private static object? TryParseLightPropertyStruct(UnrealPackage pkg, ref UnrealReader br, string structName, bool isMaterialObject)
+    {
+        try
+        {
+            var sub = ReadTaggedProperties(pkg, ref br, depth: 1, isMaterialObject);
+            if (!sub.GetBool("ChangeProperty"))
+                return null;
+
+            if (structName.Equals("LightTypeProperty", StringComparison.OrdinalIgnoreCase))
+                return (byte)Math.Clamp(sub.GetInt("LightType", 0), 0, 255);
+            if (structName.Equals("LightBrightnessProperty", StringComparison.OrdinalIgnoreCase))
+            {
+                float b = sub.GetFloat("LightBrightness", 0f);
+                return float.IsFinite(b) ? b : 0f;
+            }
+            if (structName.Equals("LightColorProperty", StringComparison.OrdinalIgnoreCase))
+                return sub.GetColor("LightColor") ?? new UnrealColor(0, 0, 0, 0);
+            if (structName.Equals("LightPeriodProperty", StringComparison.OrdinalIgnoreCase))
+                return (byte)Math.Clamp(sub.GetInt("LightPeriod", 0), 0, 255);
+            if (structName.Equals("LightPhaseProperty", StringComparison.OrdinalIgnoreCase))
+                return (byte)Math.Clamp(sub.GetInt("LightPhase", 0), 0, 255);
+            return null;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
         }
     }
 }
