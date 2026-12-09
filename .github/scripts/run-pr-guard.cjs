@@ -133,10 +133,8 @@ async function evaluate({ github, context, core, template, approverIds = process
     const ids = new Set((approverIds || '').split(',').map(id => id.trim()).filter(id => /^[1-9]\d*$/.test(id)))
     let approval
     if (requiresApproval && issue && pr.labels.some(label => label.name === approvalLabel)) {
-      if (Date.parse(issue.created_at) < Date.parse(pr.created_at)) {
-        approval = await currentApproval(github, args, ids)
-      }
-      if (!approval) issues.add('Link the issue agreed before opening this PR and ask an authorized maintainer to apply large-pr-approved.')
+      approval = await currentApproval(github, args, ids)
+      if (!approval) issues.add('Ask an authorized maintainer to apply large-pr-approved.')
     }
     await inspectFiles(github, repo, pr, issues)
 
