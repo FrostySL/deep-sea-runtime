@@ -28,7 +28,7 @@ Deep Sea Runtime is an independent open-source C# engine rewrite for the origina
 | Area | Status | Notes |
 | --- | --- | --- |
 | Package, BSP, StaticMesh & SkeletalMesh loaders | Implemented | Generic UE 141/56 readers across campaign maps (no hardcoded map controllers). |
-| Textures & optional Remastered overlay | Implemented | Native DXT VRAM upload from original `.blk` archives with optional Remastered HiRes texture overlay (`-NoRemasteredTextures` forces original). |
+| Textures & optional Remastered overlay | Implemented / Planned | Native DXT VRAM upload from original `.blk` archives with optional Remastered HiRes texture overlay (`-NoRemasteredTextures` forces original); optional read-only Remastered decorative scenery props are planned in #128. |
 | Forward+ PBR, atmosphere & animated water | Implemented | Automatic UE2.5-to-PBR translation, ZoneInfo fog/atmosphere, volumetric fog and refraction water. |
 | Audio, saves & core scripting foundation | Implemented | `FSB3` / embedded audio decoding, JSON quicksave/quickload (`user://saves/`), generic VengeanceScript execution and AI pathing core. |
 | Weapon & plasmid controls, HUD & menus | Prototype / Placeholder | Temporary hand-switching (`Right-click` / `Q`), starter weapon hotkeys (`1`/`2`) and minimal HUD are drafts until original weapon/plasmid wheel, inventory and UI parity are implemented. |
@@ -37,7 +37,7 @@ Deep Sea Runtime is an independent open-source C# engine rewrite for the origina
 
 ## Game files and project scope
 
-You need a legally acquired copy of the original PC game to play. The engine ships without game files. A separate BioShock Remastered installation can supply high-resolution textures only. Maps, gameplay and audio come from the original game. Both installations are read-only inputs.
+You need a legally acquired copy of the original PC game to play. The engine ships without game files. A separate BioShock Remastered installation can supply optional visual overlays (high-resolution textures today, and planned opt-in decorative scenery props read directly from Remastered maps in #128). Maps, gameplay, collision and audio always come from the original 2007 game. Both installations are read-only inputs.
 
 Deep Sea Runtime is written from scratch in C# and Godot by reading the original package and asset formats and matching observed behavior. Contributions must be independently written or come from a verifiable source with a compatible license. Proprietary source code, decompiler output and extracted game assets have no place in the repository. The game and its assets belong to their respective rights holders. Deep Sea Runtime has no affiliation with or endorsement from 2K Games or Take-Two Interactive.
 
@@ -79,7 +79,7 @@ The command-line tools also discover Steam installations automatically. To selec
 | Variable | Purpose |
 | --- | --- |
 | `DEEPSEA_ORIGINAL_ROOT` | Original PC installation for the campaign and data-backed checks. |
-| `DEEPSEA_REMASTERED_ROOT` | Optional Remastered installation containing `ContentBaked/pc/BulkContent` for the texture overlay. |
+| `DEEPSEA_REMASTERED_ROOT` | Optional Remastered installation supplying `ContentBaked/pc/BulkContent` for the HiRes texture overlay (and planned opt-in visual scenery props in #128). |
 
 ```powershell
 $env:DEEPSEA_ORIGINAL_ROOT = Read-Host 'Original game installation folder'

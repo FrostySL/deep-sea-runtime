@@ -1,6 +1,6 @@
 # Instructions for coding agents
 
-Deep Sea Runtime recreates the original PC base campaign. Preserve classic movement, combat, scripting and save behavior. Compatible rendering improvements and the optional high-resolution texture overlay are in scope. Alternative controls, dual-wield combat, custom modes and overhauls belong in separate GPLv3 forks.
+Deep Sea Runtime recreates the original PC base campaign. Preserve classic movement, combat, scripting and save behavior. Compatible rendering improvements and optional Remastered visual overlays (high-resolution textures and planned opt-in, purely visual decorative scenery props read from a user's Remastered installation, #128) are in scope. Alternative controls, dual-wield combat, custom modes and overhauls belong in separate GPLv3 forks.
 
 Use English for code, comments, documentation, UI, logs, scripts, commit messages, issues and pull requests. Preserve native package identifiers used for exact lookups.
 
