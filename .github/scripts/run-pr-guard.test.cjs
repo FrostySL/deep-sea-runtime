@@ -97,10 +97,15 @@ test('recognizes an earlier agreement and the latest effective maintainer approv
   assert.deepEqual(await ex.run(), ['pending', 'success'])
 })
 
+test('accepts a linked issue created after an early draft PR once approved by a maintainer', async () => {
+  const ex = largePr()
+  ex.issue.created_at = ex.pr.created_at
+  assert.deepEqual(await ex.run(), ['pending', 'success'])
+})
+
 for (const [name, arrange] of [
   ['unapproved label actor', ex => { ex.events.at(-1).actor.id = 3 }],
   ['revoked approval', ex => { ex.events.unshift({ ...ex.events[0], event: 'unlabeled', id: 6 }) }],
-  ['late issue', ex => { ex.issue.created_at = ex.pr.created_at }],
   ['issue redirected to another repository', ex => { ex.issue.repository_url += '/moved' }],
   ['PR link used in place of an issue', ex => { ex.issue.pull_request = {} }],
   ['shared merge preview', ex => { ex.open.push({ ...ex.pr, number: 9 }) }],
