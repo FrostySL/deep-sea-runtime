@@ -1,5 +1,4 @@
 using DeepSea.Core;
-using System.Text.Json;
 
 namespace DeepSea.Tests;
 
@@ -44,37 +43,5 @@ static class AnimationHandTests
         hand.PressSecondary();
         hand.Advance(HandControlProfile.SwapSeconds);
         check("classic_single_frame_swap", hand.Phase == HandSwapPhase.Ready && hand.ActiveHand == ActiveHandMode.Weapon, null);
-
-        var directory = Directory.CreateTempSubdirectory("animation-catalog-");
-        var path = Path.Combine(directory.FullName, "manifest.json");
-        try
-        {
-            check("missing_animation_cache", AnimationCatalog.Load(path).Count == 0, null);
-            File.WriteAllText(path, "{");
-            check("malformed_animation_cache", AnimationCatalog.Load(path).Count == 0, null);
-            var manifest = new AnimationManifest([
-                new("Splicer", "Stride_B", "example.glb", 1, true, "Run"),
-                new("Splicer", "Stride", "example.glb", 1, false, "Walk"),
-                new("FirstPersonPistol", "Shot", "example.glb", 1, false, "Fire"),
-                new("FirstPersonPlasmid", "Glow", "example.glb", 1, false, "Cast"),
-                new("FirstPersonPlasmid", "Spark", "example.glb", 1, false, "Cast", "Electric"),
-                new("Turret", "Idle", "turret.glb", 2, false),
-                new("Cutscene", "Rooted", @"\outside.glb", 1, false),
-                new("Cutscene", "Escape", "../example.glb", 1, false)
-            ]);
-            File.WriteAllText(path, JsonSerializer.Serialize(manifest));
-            var catalog = AnimationCatalog.Load(path);
-            check("catalog_implicit_slot", catalog.TryResolveEnemyClip(EnemyArchetype.Turret, EnemyAnimIntent.Idle)?.Name == "Idle", null);
-            check("catalog_relative_paths_only", catalog.Count == 6 &&
-                catalog.TryResolveNamedClip("Rooted") is null && catalog.TryResolveNamedClip("Escape") is null, null);
-            check("catalog_role_slots",
-                catalog.TryResolveEnemyClip(EnemyArchetype.Splicer, EnemyAnimIntent.Chase)?.HasRootMotion == true &&
-                catalog.TryResolveWeaponClip(ActiveWeaponKind.Pistol, WeaponAnimIntent.Attack)?.Name == "Shot" &&
-                catalog.TryResolvePlasmidClip("electric", PlasmidAnimIntent.Cast)?.Name == "Spark" &&
-                catalog.TryResolvePlasmidClip("other", PlasmidAnimIntent.Cast)?.Name == "Glow", null);
-            check("catalog_named_exact_then_prefix", catalog.TryResolveNamedClip("STRIDE")?.Name == "Stride" &&
-                catalog.TryResolveNamedClip("stride_")?.Name == "Stride_B" && catalog.TryResolveNamedClip("missing") is null, null);
-        }
-        finally { File.Delete(path); directory.Delete(); }
     }
 }

@@ -6,6 +6,5 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\DeepSea.Packages\DeepSea.Packages.csproj" />
     <ProjectReference Include="..\..\src\DeepSea.Core\DeepSea.Core.csproj" />
-    <ProjectReference Include="..\..\tools\DeepSea.AssetCooker\DeepSea.AssetCooker.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
