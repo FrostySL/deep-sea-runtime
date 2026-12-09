@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_mix, depth_draw_never, unshaded, cull_back;
+render_mode blend_add, depth_draw_never, unshaded, cull_back, fog_disabled;
 
 uniform sampler2D slide_tex : source_color, filter_linear_mipmap;
 uniform bool has_slide_tex = false;
@@ -21,7 +21,7 @@ void fragment() {
     float lamp = clamp(lamp_on, 0.0, 1.0);
     if (lamp <= 0.001) {
         ALBEDO = vec3(0.0);
-        ALPHA = 0.0;
+        ALPHA = 1.0;
     } else {
         float t = TIME + time_sec;
         float v = invert_v ? (1.0 - UV.y) : UV.y;
@@ -37,13 +37,16 @@ void fragment() {
         }
 
         // Authentic EmissiveMask (e.g. IntroSlide00 rounded 4:3 projector gate) when provided by package material.
+        // Threshold the DXT1 compression floor (~0.04) cleanly to 0.0 so additive projection adds
+        // exact zero outside the gate onto the continuous cloth screen (zero top/bottom quad edge seam).
         vec2 d = max(abs(UV - vec2(0.5)) - vec2(0.38), vec2(0.0));
         float fallback_gate = 1.0 - smoothstep(0.03, 0.10, length(d));
-        float frame_mask = has_mask_tex ? texture(mask_tex, UV).r : fallback_gate;
+        float raw_mask = has_mask_tex ? texture(mask_tex, UV).r : fallback_gate;
+        float frame_mask = has_mask_tex ? smoothstep(0.10, 0.94, raw_mask) : fallback_gate;
 
         vec3 src = has_slide_tex ? texture(slide_tex, UV).rgb : vec3(0.86, 0.80, 0.68);
         float luma = dot(src, vec3(0.299, 0.587, 0.114));
-        vec3 sepia = mix(vec3(0.02, 0.016, 0.010), vec3(1.00, 0.94, 0.78), pow(clamp(luma, 0.0, 1.0), 1.02));
+        vec3 sepia = vec3(1.00, 0.94, 0.78) * pow(clamp(luma, 0.0, 1.0), 1.06);
         vec3 graded = mix(sepia, src * vec3(1.00, 0.96, 0.86), 0.50);
 
         // ~20 Hz projector bulb flicker (+/- 4%)
@@ -64,11 +67,10 @@ void fragment() {
         projected = max(projected - vec3(dust), vec3(0.0)) + vec3(0.92, 0.86, 0.74) * scratch;
         projected = mix(projected, vec3(1.0, 0.96, 0.88) * 1.10, clamp(flash_white, 0.0, 1.0));
 
-        // Render opaque dark warm-sepia canvas outside the rounded 4:3 projector gate so bright
-        // underwater vista backdrops never bleed through the screen border around projected slides.
-        vec3 canvas_dark = vec3(0.0025, 0.0020, 0.0014);
+        // Additive 35mm slide projection (matching UE2 OB_Add IntroSlide shaders) onto the continuous
+        // opaque pull-down cloth screen behind it guarantees zero horizontal cutoff seam.
         float vis = clamp(frame_mask * gate_mask, 0.0, 1.0);
-        ALBEDO = mix(canvas_dark, projected, vis);
-        ALPHA = lamp;
+        ALBEDO = projected * vis * lamp;
+        ALPHA = 1.0;
     }
 }

@@ -9,6 +9,7 @@ uniform bool has_albedo = false;
 uniform bool has_opacity = false;
 uniform int opacity_ch = 0;
 uniform bool has_normal = false;
+uniform bool normal_is_dxt5n = false;
 uniform bool is_ocean_surface = false;
 uniform bool is_textured_foam = false;
 uniform bool is_underwater_underside = false;
@@ -28,6 +29,17 @@ float sample_channel(vec4 s, int ch) {
     if (ch == 3) return s.b;
     if (ch == 4) return max(s.r, max(s.g, s.b));
     return s.a;
+}
+
+vec3 sample_water_normal(vec2 uv) {
+    vec4 raw = texture(normal_tex, uv);
+    if (normal_is_dxt5n) {
+        vec2 n_xy = vec2(raw.a, 1.0 - raw.g);
+        vec2 n_s = n_xy * 2.0 - 1.0;
+        float n_z = sqrt(max(0.0, 1.0 - clamp(dot(n_s, n_s), 0.0, 1.0)));
+        return vec3(n_xy, n_z * 0.5 + 0.5);
+    }
+    return vec3(raw.r, 1.0 - raw.g, raw.b);
 }
 
 void fragment() {
@@ -55,9 +67,7 @@ void fragment() {
         ALBEDO = foam;
         EMISSION = foam * vec3(0.46, 0.64, 0.60) * (0.26 + soft_op * 0.44);
         if (has_normal) {
-            vec3 n_f = texture(normal_tex, uv_a).rgb;
-            n_f.g = 1.0 - n_f.g;
-            NORMAL_MAP = n_f;
+            NORMAL_MAP = sample_water_normal(uv_a);
             NORMAL_MAP_DEPTH = normal_strength * 0.45;
         }
         ROUGHNESS = 0.52;
@@ -76,12 +86,9 @@ void fragment() {
         vec2 wave_d = vec2(0.0);
         vec3 n_blend = vec3(0.5, 0.5, 1.0);
         if (has_normal) {
-            vec3 n1 = texture(normal_tex, r1).rgb;
-            vec3 n2 = texture(normal_tex, r2).rgb;
-            vec3 n3 = texture(normal_tex, r3).rgb;
-            n1.g = 1.0 - n1.g;
-            n2.g = 1.0 - n2.g;
-            n3.g = 1.0 - n3.g;
+            vec3 n1 = sample_water_normal(r1);
+            vec3 n2 = sample_water_normal(r2);
+            vec3 n3 = sample_water_normal(r3);
             wave_d = (n1.xy * 2.0 - 1.0) * 0.48 + (n2.xy * 2.0 - 1.0) * 0.34 + (n3.xy * 2.0 - 1.0) * 0.18;
             n_blend = normalize(vec3(wave_d, 1.0)) * 0.5 + 0.5;
         } else {
@@ -136,12 +143,9 @@ void fragment() {
 
         vec3 n_blend = vec3(0.5, 0.5, 1.0);
         if (has_normal) {
-            vec3 n1 = texture(normal_tex, uv1).rgb;
-            vec3 n2 = texture(normal_tex, uv2).rgb;
-            vec3 n3 = texture(normal_tex, uv3).rgb;
-            n1.g = 1.0 - n1.g;
-            n2.g = 1.0 - n2.g;
-            n3.g = 1.0 - n3.g;
+            vec3 n1 = sample_water_normal(uv1);
+            vec3 n2 = sample_water_normal(uv2);
+            vec3 n3 = sample_water_normal(uv3);
             vec2 d1 = n1.xy * 2.0 - 1.0;
             vec2 d2 = n2.xy * 2.0 - 1.0;
             vec2 d3 = n3.xy * 2.0 - 1.0;

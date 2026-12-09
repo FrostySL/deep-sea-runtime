@@ -266,6 +266,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         public MeshInstance3D Instance { get; }
         public int SurfaceSlot { get; }
         public ShaderMaterial Material { get; }
+        public Vector3 SurfaceLocalCenter { get; }
+        public Vector3 SurfaceLocalRight { get; }
         public bool OverrideActive { get; set; }
 
         public ProjectorSurfaceBinding(MeshInstance3D instance, int surfaceSlot, ShaderMaterial material)
@@ -273,6 +275,54 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             Instance = instance;
             SurfaceSlot = surfaceSlot;
             Material = material;
+            (SurfaceLocalCenter, SurfaceLocalRight) = ComputeSurfaceLocalFrame(instance, surfaceSlot);
+        }
+
+        private static (Vector3 Center, Vector3 Right) ComputeSurfaceLocalFrame(MeshInstance3D instance, int surfaceSlot)
+        {
+            Vector3 fallbackCenter = instance.GetAabb().GetCenter();
+            if (instance.Mesh is null || surfaceSlot < 0 || surfaceSlot >= instance.Mesh.GetSurfaceCount())
+                return (fallbackCenter, Vector3.Right);
+
+            var arrays = instance.Mesh.SurfaceGetArrays(surfaceSlot);
+            if (arrays.Count <= (int)Mesh.ArrayType.Vertex)
+                return (fallbackCenter, Vector3.Right);
+
+            var verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            if (verts is null || verts.Length == 0)
+                return (fallbackCenter, Vector3.Right);
+
+            Vector3 min = verts[0];
+            Vector3 max = verts[0];
+            for (int i = 1; i < verts.Length; i++)
+            {
+                min = min.Min(verts[i]);
+                max = max.Max(verts[i]);
+            }
+            Vector3 center = (min + max) * 0.5f;
+
+            Vector3 localRight = Vector3.Right;
+            if (arrays.Count > (int)Mesh.ArrayType.TexUV)
+            {
+                var uvs = arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array();
+                if (uvs is not null && uvs.Length == verts.Length)
+                {
+                    Vector3 leftSum = Vector3.Zero, rightSum = Vector3.Zero;
+                    int leftCnt = 0, rightCnt = 0;
+                    for (int i = 0; i < verts.Length; i++)
+                    {
+                        if (uvs[i].X <= 0.35f) { leftSum += verts[i]; leftCnt++; }
+                        else if (uvs[i].X >= 0.65f) { rightSum += verts[i]; rightCnt++; }
+                    }
+                    if (leftCnt > 0 && rightCnt > 0)
+                    {
+                        Vector3 diff = (rightSum / rightCnt) - (leftSum / leftCnt);
+                        if (diff.LengthSquared() > 1e-6f)
+                            localRight = diff.Normalized();
+                    }
+                }
+            }
+            return (center, localRight);
         }
     }
 
@@ -5101,6 +5151,61 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         if (addedAny)
             _lastProjectorSlideKey = null;
+    }
+
+    public bool TryGetProjectorFraming(
+        Vector3 eyeWorldPos,
+        Vector3 levelCamForward,
+        Vector3 levelCamRight,
+        out float rollRadians,
+        out float yawBiasRadians,
+        out float pitchBiasRadians)
+    {
+        rollRadians = 0f;
+        yawBiasRadians = 0f;
+        pitchBiasRadians = 0f;
+        if (_projectorBindings.Count == 0)
+            return false;
+
+        foreach (var binding in _projectorBindings)
+        {
+            if (!binding.OverrideActive || !GodotObject.IsInstanceValid(binding.Instance))
+                continue;
+
+            Vector3 screenRight = (binding.Instance.GlobalBasis * binding.SurfaceLocalRight).Normalized();
+            float rightAlign = screenRight.Dot(levelCamRight);
+            if (rightAlign < 0f)
+            {
+                screenRight = -screenRight;
+                rightAlign = -rightAlign;
+            }
+            if (rightAlign >= 0.70f)
+                rollRadians = Math.Clamp(MathF.Atan2(screenRight.Y, rightAlign), -0.18f, 0.18f);
+
+            // Compute exact horizontal & vertical alignment toward the projected 4:3 surface
+            // center (SurfaceSlot vertices) when the player faces the screen, fading smoothly to
+            // zero if the player looks away with mouse look.
+            Vector3 slideCenter = binding.Instance.GlobalTransform * binding.SurfaceLocalCenter;
+            Vector3 toSlide = slideCenter - eyeWorldPos;
+            Vector3 toSlideHoriz = new Vector3(toSlide.X, 0f, toSlide.Z);
+            float horizLen = toSlideHoriz.Length();
+            if (horizLen > 0.05f)
+            {
+                Vector3 horizDir = toSlideHoriz / horizLen;
+                float fwdDot = horizDir.Dot(levelCamForward);
+                if (fwdDot > 0.65f)
+                {
+                    float facingWeight = Math.Clamp((fwdDot - 0.65f) / 0.20f, 0f, 1f);
+                    float rawYaw = -MathF.Atan2(horizDir.Dot(levelCamRight), fwdDot);
+                    float rawPitch = MathF.Atan2(toSlide.Y, horizLen);
+                    yawBiasRadians = Math.Clamp(rawYaw, -0.35f, 0.35f) * facingWeight;
+                    pitchBiasRadians = Math.Clamp(rawPitch, -0.22f, 0.22f) * facingWeight;
+                }
+            }
+            return true;
+        }
+
+        return false;
     }
 
     private void UpdateProjector35mmVisuals()

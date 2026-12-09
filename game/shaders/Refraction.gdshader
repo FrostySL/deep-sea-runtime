@@ -6,6 +6,7 @@ uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D opacity_tex : filter_linear_mipmap, repeat_enable;
 
 uniform bool has_normal = false;
+uniform bool normal_is_dxt5n = false;
 uniform bool has_opacity = false;
 uniform int opacity_ch = 1;
 uniform float distortion_scale = 0.014;
@@ -23,9 +24,9 @@ void fragment() {
     float op = has_opacity ? pick_ch(texture(opacity_tex, uv), opacity_ch) : 0.35;
     vec2 n_xy = vec2(0.0);
     if (has_normal) {
-        vec3 n = texture(normal_tex, uv).rgb;
-        n.g = 1.0 - n.g;
-        n_xy = n.xy * 2.0 - 1.0;
+        vec4 raw = texture(normal_tex, uv);
+        vec2 xy = normal_is_dxt5n ? vec2(raw.a, 1.0 - raw.g) : vec2(raw.r, 1.0 - raw.g);
+        n_xy = xy * 2.0 - 1.0;
     }
 
     // Pure screen-space refraction (no white diffuse bar!) for BioShock SurfaceTension / HeatDistortion shaders.

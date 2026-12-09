@@ -11,6 +11,7 @@ uniform sampler2D opacity_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 
 uniform bool has_albedo = false;
 uniform bool has_normal = false;
+uniform bool normal_is_dxt5n = false;
 uniform bool has_spec_mask = false;
 uniform bool has_gloss_mask = false;
 uniform bool has_emissive = false;
@@ -36,12 +37,17 @@ uniform vec3 glass_tint = vec3(0.76, 0.86, 0.88);
 
 vec3 compress_neon_hdr(vec3 raw_em) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
-    if (peak <= 1.0) return raw_em;
+    if (peak <= 0.65) return raw_em;
     vec3 chroma = raw_em / peak;
-    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.24, 0.0, 1.15);
-    vec3 vivid_chroma = pow(clamp(chroma, vec3(0.0), vec3(1.0)), vec3(sat_exp));
-    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 0.55) * 0.72;
-    return vivid_chroma * min(compressed_peak, 2.05);
+    float min_ch = min(chroma.r, min(chroma.g, chroma.b));
+    float sat = clamp(1.0 - min_ch, 0.0, 1.0);
+    float color_w = smoothstep(0.14, 0.34, sat);
+    vec3 pure_hue = (chroma - vec3(min_ch)) / max(1.0 - min_ch, 0.001);
+    float desat_undo = color_w * clamp((peak - 0.65) * 0.72, 0.0, 0.95);
+    vec3 vivid_chroma = mix(chroma, pure_hue, desat_undo);
+    float max_peak = mix(2.25, 1.22, smoothstep(0.28, 0.52, sat));
+    float compressed_peak = 0.65 + log(1.0 + (peak - 0.65) * 0.50) * 0.58;
+    return vivid_chroma * min(compressed_peak, max_peak);
 }
 
 float pick_ch(vec4 c, int ch) {
@@ -60,8 +66,15 @@ void fragment() {
     ALBEDO = alb.rgb * diffuse_color.rgb;
 
     if (has_normal) {
-        vec3 n = texture(normal_tex, UV).rgb;
-        NORMAL_MAP = vec3(n.r, 1.0 - n.g, n.b);
+        vec4 n_raw = texture(normal_tex, UV);
+        if (normal_is_dxt5n) {
+            vec2 n_xy = vec2(n_raw.a, 1.0 - n_raw.g);
+            vec2 n_s = n_xy * 2.0 - 1.0;
+            float n_z = sqrt(max(0.0, 1.0 - clamp(dot(n_s, n_s), 0.0, 1.0)));
+            NORMAL_MAP = vec3(n_xy, n_z * 0.5 + 0.5);
+        } else {
+            NORMAL_MAP = vec3(n_raw.r, 1.0 - n_raw.g, n_raw.b);
+        }
         bool is_clear_cabin_glass = glass_fresnel > 0.001 && glass_backlight <= 0.001;
         NORMAL_MAP_DEPTH = is_clear_cabin_glass ? 0.20 : 0.85;
     }
@@ -72,6 +85,9 @@ void fragment() {
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.85);
     float fres = 0.0;
     float effective_op = shaped_op;
+    float exterior_streak = 0.0;
+    vec3 premult_glass_refl = vec3(0.0);
+    vec3 em_total = vec3(0.0);
     if (glass_fresnel > 0.001) {
         float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
         if (glass_backlight > 0.001) {
@@ -82,12 +98,28 @@ void fragment() {
             SPECULAR = clamp(base_specular * spec_m + fres * glass_fresnel * 0.55, 0.0, 0.92);
         } else {
             bool is_exterior_sheen_glass = glass_fresnel >= 0.35;
-            fres = 0.02 + 0.98 * pow(1.0 - ndv, is_exterior_sheen_glass ? 2.8 : 3.6);
-            float grazing = smoothstep(is_exterior_sheen_glass ? 0.08 : 0.18, 0.88, fres);
-            ALBEDO = mix(ALBEDO, glass_tint, grazing * (is_exterior_sheen_glass ? 0.48 : 0.35));
-            float spec_floor = is_exterior_sheen_glass ? 0.24 : 0.03;
-            float spec_vis = clamp(spec_floor + shaped_op * 0.65 + grazing * 0.85, spec_floor, 0.90);
-            SPECULAR = clamp(base_specular * spec_m * spec_vis + grazing * glass_fresnel * 0.55, 0.01, 0.82);
+            if (is_exterior_sheen_glass) {
+                fres = 0.04 + 0.96 * pow(1.0 - ndv, 2.45);
+                float grazing = smoothstep(0.06, 0.84, fres);
+                float grime_chroma = clamp((max(alb.r, alb.g) - alb.b) * 1.4, 0.0, 1.0);
+                exterior_streak = clamp(grime_chroma * smoothstep(0.28, 0.52, op), 0.0, 1.0);
+                ROUGHNESS = clamp(mix(base_roughness, 0.24, exterior_streak) + (1.0 - spec_m) * 0.06, 0.04, 0.30);
+                CLEARCOAT = grazing * clamp(0.45 + spec_m * 0.55, 0.0, 1.0);
+                CLEARCOAT_ROUGHNESS = clamp(0.05 + exterior_streak * 0.14, 0.04, 0.20);
+                ALBEDO = mix(ALBEDO, glass_tint, clamp(0.35 + grazing * 0.48, 0.0, 0.84));
+                SPECULAR = clamp(grazing * (base_specular * (0.35 + 0.65 * spec_m) + glass_fresnel * 0.45), 0.01, 0.82);
+                vec3 refl = reflect(-normalize(VIEW), normalize(NORMAL));
+                float sky_band = smoothstep(-0.30, 0.75, refl.y);
+                float spec_streak = spec_m * spec_m;
+                premult_glass_refl = mix(glass_tint, vec3(0.86, 0.96, 0.94), clamp(grazing + spec_streak * 0.55, 0.0, 1.0)) *
+                                     (0.008 + grazing * 0.036 + spec_streak * (0.022 + 0.010 * sky_band));
+            } else {
+                fres = 0.02 + 0.98 * pow(1.0 - ndv, 3.6);
+                float grazing = smoothstep(0.18, 0.88, fres);
+                ALBEDO = mix(ALBEDO, glass_tint, grazing * 0.35);
+                float spec_vis = clamp(0.03 + shaped_op * 0.65 + grazing * 0.85, 0.03, 0.90);
+                SPECULAR = clamp(base_specular * spec_m * spec_vis + grazing * glass_fresnel * 0.55, 0.01, 0.82);
+            }
         }
     } else {
         SPECULAR = clamp(base_specular * spec_m, 0.0, 0.90);
@@ -98,7 +130,7 @@ void fragment() {
         float em_m = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, UV), emissive_mask_ch) : 1.0;
         vec3 raw_em = texture(emissive_tex, UV).rgb * emissive_color.rgb * emissive_energy * em_m;
         vec3 comp_em = compress_neon_hdr(raw_em);
-        EMISSION = comp_em;
+        em_total += comp_em;
         float em_peak = max(comp_em.r, max(comp_em.g, comp_em.b));
         float boost_scale = glass_backlight > 0.001 ? 0.30 : 0.75;
         em_alpha_boost = clamp(em_peak * boost_scale, 0.0, glass_backlight > 0.001 ? 0.62 : 0.96);
@@ -109,8 +141,13 @@ void fragment() {
         ? (glass_backlight > 0.001
             ? fres * glass_fresnel * 0.45
             : (glass_fresnel >= 0.35
-                ? (0.08 + smoothstep(0.05, 0.88, fres) * 0.42) * glass_fresnel
+                ? clamp((0.10 + smoothstep(0.05, 0.85, fres) * 0.44) * glass_fresnel + exterior_streak * 0.14, 0.0, 0.52)
                 : smoothstep(0.10, 0.92, fres) * glass_fresnel * 0.46))
         : 0.0;
-    ALPHA = clamp(max(max(base_alpha, fres_alpha) + base_alpha * fres * 0.22, em_alpha_boost), 0.0, 0.96);
+    float final_alpha = clamp(max(max(base_alpha, fres_alpha) + base_alpha * fres * 0.22, em_alpha_boost), 0.0, 0.96);
+    ALPHA = final_alpha;
+    if (dot(premult_glass_refl, premult_glass_refl) > 0.000001) {
+        em_total += premult_glass_refl / max(final_alpha, 0.08);
+    }
+    EMISSION = em_total;
 }

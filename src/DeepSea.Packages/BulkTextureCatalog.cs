@@ -13,6 +13,7 @@ public enum PackagePixelFormat : byte
     Dxt5 = 8,
     L8 = 9,
     G16 = 10,
+    Dxt5n = 12, // Swizzled tangent-space normal map (BC3 blocks: A=X, G=Y, B=Z, R=0)
 }
 
 public enum TextureDataOrigin
@@ -161,7 +162,7 @@ public static class TextureReader
         return format switch
         {
             PackagePixelFormat.Dxt1 => bw * bh * 8,
-            PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 => bw * bh * 16,
+            PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n => bw * bh * 16,
             PackagePixelFormat.Rgba8 => width * height * 4,
             PackagePixelFormat.L8 or PackagePixelFormat.P8 => width * height,
             PackagePixelFormat.G16 => width * height * 2,
@@ -170,7 +171,7 @@ public static class TextureReader
     }
 
     public static bool IsDxt(PackagePixelFormat format) =>
-        format is PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5;
+        format is PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n;
 
     public static int CalculateFullMipChainSize(PackagePixelFormat format, int width, int height)
     {
@@ -334,7 +335,7 @@ public static class TextureReader
                 }
 
                 ulong alphaBits = 0;
-                if (format == PackagePixelFormat.Dxt5)
+                if (format is PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n)
                 {
                     byte a0 = mip[off];
                     byte a1 = mip[off + 1];
@@ -369,7 +370,7 @@ public static class TextureReader
                         byte alpha = format switch
                         {
                             PackagePixelFormat.Dxt3 => (byte)(((mip[off + (pIdx >> 1)] >> ((pIdx & 1) * 4)) & 0xF) * 17),
-                            PackagePixelFormat.Dxt5 => dxt5Alpha[(int)((alphaBits >> (3 * pIdx)) & 7ul)],
+                            PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n => dxt5Alpha[(int)((alphaBits >> (3 * pIdx)) & 7ul)],
                             _ => paletteA[ci]
                         };
                         int dst = (y * width + x) * 4;
@@ -443,7 +444,7 @@ public static class TextureReader
                         dstMip[off + i] = (byte)(aLo | (aHi << 4));
                     }
                 }
-                else if (format == PackagePixelFormat.Dxt5)
+                else if (format is PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n)
                 {
                     byte a0 = maxA;
                     byte a1 = minA;
@@ -574,7 +575,7 @@ public static class TextureReader
     {
         remW = remH = mip0Bytes = 0;
         if (origW <= 0 || origH <= 0 || bulkSize == 0) return false;
-        if (format is not (PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Rgba8))
+        if (format is not (PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n or PackagePixelFormat.Rgba8))
             return false;
 
         foreach (int scale in new[] { 4, 2, 1 })
@@ -717,11 +718,14 @@ public static class TextureReader
         {
             for (int x = 0; x < gw; x++)
             {
-                int off = (y * gw + x) * blockBytes + colorOffset;
+                int baseOff = (y * gw + x) * blockBytes;
+                int off = baseOff + colorOffset;
                 ushort c0 = BitConverter.ToUInt16(mip.Slice(off, 2));
                 ushort c1 = BitConverter.ToUInt16(mip.Slice(off + 2, 2));
                 int dst = (y * gw + x) * 3;
-                rgb[dst + 0] = (byte)((((c0 >> 11) & 31) + ((c1 >> 11) & 31)) * 255 / 62);
+                rgb[dst + 0] = format == PackagePixelFormat.Dxt5n
+                    ? (byte)((mip[baseOff] + mip[baseOff + 1]) >> 1)
+                    : (byte)((((c0 >> 11) & 31) + ((c1 >> 11) & 31)) * 255 / 62);
                 rgb[dst + 1] = (byte)((((c0 >> 5) & 63) + ((c1 >> 5) & 63)) * 255 / 126);
                 rgb[dst + 2] = (byte)(((c0 & 31) + (c1 & 31)) * 255 / 62);
             }

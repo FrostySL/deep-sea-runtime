@@ -26,6 +26,7 @@ internal static class LighthousePolishTests
         CheckReviewRound2AtmosphereAmbientAndDedicatedEmissionContracts(check);
         CheckReviewRound3GlassParticleGainAndEmitterContracts(check);
         CheckReviewRound4EffectDedupTemplateLifetimeVistaLightsAndExplosiveness(check);
+        CheckReviewRound5Dxt5nGlassAndVistaAttenuationContracts(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -44,6 +45,7 @@ internal static class LighthousePolishTests
         CheckThreeMapsReviewRound2ZonesVistaLightsNeonsAndAliveSpawns(originalRoot, check);
         CheckThreeMapsReviewRound3GlassEmittersSparksAndSpawns(originalRoot, check);
         CheckThreeMapsReviewRound4WindowEmissionWirePaletteDoorAndWake(originalRoot, check);
+        CheckThreeMapsReviewRound5Dxt5nNormalMapsAndMaterials(originalRoot, check);
     }
 
     private static void CheckSpotConeHalfAngleMath(Action<string, bool, string?> check)
@@ -1992,6 +1994,158 @@ internal static class LighthousePolishTests
                 check("polish_r4_1_medical_no_long_vista_zones_and_safe_glass_materials",
                     longVistaZones == 0 && glassMaterialsSafe,
                     $"longVistaZones={longVistaZones}, glassSafe={glassMaterialsSafe}");
+            }
+        }
+    }
+
+    private static void CheckReviewRound5Dxt5nGlassAndVistaAttenuationContracts(Action<string, bool, string?> check)
+    {
+        bool enumOk = (byte)PackagePixelFormat.Dxt5n == 12 &&
+                      TextureReader.IsDxt(PackagePixelFormat.Dxt5n) &&
+                      TextureReader.CalculateMipByteSize(PackagePixelFormat.Dxt5n, 512, 512) == 512 * 512;
+
+        // Build a synthetic 8x8 DXT5n normal map (4 blocks = 64 bytes) with uniform A=204 (X), G=180 (Y), B=248 (Z), R=0
+        // and verify BuildCompleteDxtMipChain preserves A/G/B across 2x2 downsampled tail mips (4x4, 2x2, 1x1).
+        var mip0 = new byte[4 * 16];
+        ushort gbColor = (ushort)(((180 >> 2) << 5) | (248 >> 3));
+        for (int b = 0; b < 4; b++)
+        {
+            int o = b * 16;
+            mip0[o + 0] = 204;
+            mip0[o + 1] = 204;
+            // color endpoints c0 == c1 == gbColor, all index bits 0
+            mip0[o + 8] = (byte)(gbColor & 0xFF);
+            mip0[o + 9] = (byte)(gbColor >> 8);
+            mip0[o + 10] = (byte)(gbColor & 0xFF);
+            mip0[o + 11] = (byte)(gbColor >> 8);
+        }
+
+        byte[] fullChain = TextureReader.BuildCompleteDxtMipChain(PackagePixelFormat.Dxt5n, 8, 8, mip0);
+        int expectedChainLen = TextureReader.CalculateFullMipChainSize(PackagePixelFormat.Dxt5n, 8, 8);
+        // 4x4 mip starts at offset 64 (16 bytes); 1x1 tail mip starts at offset 96 (16 bytes)
+        bool tailPreserved = fullChain.Length == expectedChainLen &&
+                             expectedChainLen == 112 &&
+                             Math.Abs(fullChain[64] - 204) <= 2 &&
+                             Math.Abs(fullChain[96] - 204) <= 2;
+
+        uint scaledBulkSize = (uint)(TextureReader.CalculateMipByteSize(PackagePixelFormat.Dxt5n, 512, 512) +
+                                     TextureReader.CalculateMipByteSize(PackagePixelFormat.Dxt5n, 256, 256));
+        bool scaledMatchOk = TextureReader.TryMatchScaledMipChain(
+            PackagePixelFormat.Dxt5n, 256, 256, scaledBulkSize, out int remW, out int remH, out int remMip0) &&
+            remW == 512 && remH == 512 && remMip0 == 512 * 512;
+
+        // Verify UV compatibility checks swizzled X (alpha block) as well as G/B on DXT5n blocks.
+        var gridA = new byte[4 * 4 * 16];
+        var gridB = new byte[4 * 4 * 16];
+        for (int by = 0; by < 4; by++)
+        {
+            for (int bx = 0; bx < 4; bx++)
+            {
+                int i = (by * 4 + bx) * 16;
+                byte xVal = (byte)(40 + bx * 55 + by * 10);
+                byte invX = (byte)(255 - xVal);
+                gridA[i] = xVal; gridA[i + 1] = xVal;
+                gridB[i] = invX; gridB[i + 1] = invX;
+                ushort c = (ushort)(((128 >> 2) << 5) | (255 >> 3));
+                gridA[i + 8] = (byte)(c & 0xFF); gridA[i + 9] = (byte)(c >> 8);
+                gridA[i + 10] = (byte)(c & 0xFF); gridA[i + 11] = (byte)(c >> 8);
+                gridB[i + 8] = (byte)(c & 0xFF); gridB[i + 9] = (byte)(c >> 8);
+                gridB[i + 10] = (byte)(c & 0xFF); gridB[i + 11] = (byte)(c >> 8);
+            }
+        }
+        bool selfUvCompat = TextureReader.IsRemasteredUvCompatible(
+            PackagePixelFormat.Dxt5n, 16, 16, gridA, 16, 16, gridA, out double corrSame);
+        bool invUvReject = !TextureReader.IsRemasteredUvCompatible(
+            PackagePixelFormat.Dxt5n, 16, 16, gridA, 16, 16, gridB, out double corrInv);
+
+        check("polish_r5_dxt5n_mip_chain_downsample_and_uv_compat",
+            enumOk && tailPreserved && scaledMatchOk && selfUvCompat && invUvReject,
+            $"enum={enumOk}, tail={tailPreserved} (len={fullChain.Length}/{expectedChainLen}), scaled={scaledMatchOk}, corrSame={corrSame:F2}, corrInv={corrInv:F2}");
+
+        float compactLanternAtten = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(2.56f);
+        float midVistaAtten = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(10f);
+        float farVistaAtten = Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(28f);
+        float omniVistaEnergy = Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot: false);
+        var doorGlass = Ue2PbrMaterialRules.ComputeGlassParameters(0f, selfChannelGlassMask: true);
+
+        check("polish_r5_compact_outdoor_fixture_attenuation_and_self_channel_glass",
+            compactLanternAtten >= 1.60f && midVistaAtten < 1.0f && farVistaAtten < midVistaAtten &&
+            omniVistaEnergy >= 1.85f &&
+            doorGlass.Backlight == 0f && doorGlass.GrimePower >= 2.2f &&
+            doorGlass.Fresnel >= 0.50f && doorGlass.Specular >= 0.70f && doorGlass.OpacityScale >= 0.30f,
+            $"atten=({compactLanternAtten:F2},{midVistaAtten:F2},{farVistaAtten:F2}), energy={omniVistaEnergy:F2}, glass(fr={doorGlass.Fresnel:F2},sp={doorGlass.Specular:F2},op={doorGlass.OpacityScale:F2},gp={doorGlass.GrimePower:F2})");
+    }
+
+    private static void CheckThreeMapsReviewRound5Dxt5nNormalMapsAndMaterials(string originalRoot, Action<string, bool, string?> check)
+    {
+        string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
+        string catalogPath = Path.Combine(originalRoot, "Content", "BulkContent", "Catalog.bdc");
+        var bulk = File.Exists(catalogPath) ? new BulkTextureCatalog(catalogPath) : null;
+        string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
+
+        foreach (string mapName in maps)
+        {
+            string mapPath = Path.Combine(mapsDir, mapName);
+            if (!File.Exists(mapPath))
+                continue;
+
+            var level = BsmLevelLoader.LoadMap(mapPath, bulk, null, decodeTextures: true);
+            var dxt5nTextures = level.Textures.Values.Where(t => t.Format == PackagePixelFormat.Dxt5n).ToList();
+            bool allFullMips = dxt5nTextures.All(t => t.HasFullMipChain && t.Width > 0 && t.Height > 0 &&
+                t.Data.Length == TextureReader.CalculateFullMipChainSize(PackagePixelFormat.Dxt5n, t.Width, t.Height));
+
+            if (mapName == "0-Lighthouse.bsm")
+            {
+                bool hasOceanNormal = dxt5nTextures.Any(t =>
+                    t.FullName.Contains("OceanWaves_Normal", StringComparison.OrdinalIgnoreCase) &&
+                    t.Width == 512 && t.Height == 512);
+                bool hasDoorNormal = dxt5nTextures.Any(t =>
+                    t.FullName.Contains("Int_Lighthouse.Door_NOR", StringComparison.OrdinalIgnoreCase) &&
+                    t.Width == 1024 && t.Height == 1024);
+                bool hasMasonryNormal = dxt5nTextures.Any(t =>
+                    t.FullName.Contains("GraniteMasonry_NORM", StringComparison.OrdinalIgnoreCase));
+                bool hasCityGlowBeam = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("CityGlowBkd", StringComparison.OrdinalIgnoreCase) &&
+                    m.ShaderKind == MaterialShaderKind.LightBeam &&
+                    m.EmissiveBrightness >= 2.5f);
+                bool hasDoorGlassSelfChannel = level.Materials.Values.Any(m =>
+                    m.FullName.Contains("Bat_Bathysphere.Window_Mat", StringComparison.OrdinalIgnoreCase) &&
+                    m.OpacityTextureRef > 0 && m.OpacityTextureRef == m.AlbedoTextureRef && m.OpacityChannel == 3);
+
+                var zoneByNum = level.Zones.Where(z => z.ZoneNumber >= 0)
+                    .GroupBy(z => z.ZoneNumber).ToDictionary(g => g.Key, g => g.First());
+                int compactOutdoorFixtures = level.Lights.Count(l =>
+                    l.Kind == LevelLightKind.Omni &&
+                    l.RangeMeters < 5.5f &&
+                    l.ZoneNumber >= 0 &&
+                    zoneByNum.TryGetValue(l.ZoneNumber, out var z) &&
+                    z.DistanceFogEnabled && z.FogEndMeters >= 200f && string.IsNullOrWhiteSpace(z.ReverbName) &&
+                    Ue2PbrMaterialRules.ComputeLongVistaOmniAttenuation(l.RangeMeters) >= 1.60f);
+
+                check("polish_r5_0_lighthouse_dxt5n_ocean_door_masonry_beam_glass_and_lanterns",
+                    dxt5nTextures.Count >= 50 && allFullMips &&
+                    hasOceanNormal && hasDoorNormal && hasMasonryNormal &&
+                    hasCityGlowBeam && hasDoorGlassSelfChannel && compactOutdoorFixtures >= 2,
+                    $"dxt5n={dxt5nTextures.Count}, fullMips={allFullMips}, ocean={hasOceanNormal}, door={hasDoorNormal}, masonry={hasMasonryNormal}, beam={hasCityGlowBeam}, glass={hasDoorGlassSelfChannel}, lanterns={compactOutdoorFixtures}");
+            }
+            else if (mapName == "1-Welcome.bsm")
+            {
+                int lowScaleNonBlackZones = level.Zones.Count(z =>
+                    AtmosphereDirector.ComputeAmbientEnergyScale(z) < 0.50f &&
+                    (z.AmbientColor.R + z.AmbientColor.G + z.AmbientColor.B) >= 60);
+
+                check("polish_r5_1_welcome_dxt5n_normals_and_zero_low_scale_nonblack_zones",
+                    dxt5nTextures.Count >= 60 && allFullMips && lowScaleNonBlackZones == 0,
+                    $"dxt5n={dxt5nTextures.Count}, fullMips={allFullMips}, lowScaleNonBlack={lowScaleNonBlackZones}");
+            }
+            else if (mapName == "1-Medical.bsm")
+            {
+                bool hasCalmWaterNormal = dxt5nTextures.Any(t =>
+                    t.FullName.Contains("CalmWater_Normal", StringComparison.OrdinalIgnoreCase));
+
+                check("polish_r5_1_medical_dxt5n_normals_and_calm_water",
+                    dxt5nTextures.Count >= 60 && allFullMips && hasCalmWaterNormal,
+                    $"dxt5n={dxt5nTextures.Count}, fullMips={allFullMips}, calmWater={hasCalmWaterNormal}");
             }
         }
     }

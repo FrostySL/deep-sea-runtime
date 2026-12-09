@@ -46,6 +46,8 @@ public partial class PlayerController : CharacterBody3D
     private float _stepAccum;
     private Vector3 _shakeOffset;
     private float _shakeRoll;
+    private float _shakePitch;
+    private float _shakeYaw;
     private float _stepEyeOffset;
     private bool _hasScriptedMove;
     private Vector3 _scriptedWorldHorizontalDir;
@@ -245,10 +247,12 @@ public partial class PlayerController : CharacterBody3D
         _lastVehicleAnchor = null;
     }
 
-    public void ApplyCameraFeedback(Vector3 shakeOffsetMeters, float shakeRollRadians)
+    public void ApplyCameraFeedback(Vector3 shakeOffsetMeters, float shakeRollRadians, float extraPitchRadians = 0f, float extraYawRadians = 0f)
     {
         _shakeOffset = shakeOffsetMeters;
         _shakeRoll = shakeRollRadians;
+        _shakePitch = extraPitchRadians;
+        _shakeYaw = extraYawRadians;
         ApplyLook();
     }
 
@@ -270,7 +274,7 @@ public partial class PlayerController : CharacterBody3D
         float eye = _crouching ? Profile.EyeHeightCrouchMeters : Profile.EyeHeightStandingMeters;
         if (_cameraUsesPawnCenter)
             eye = _collider.Position.Y;
-        Camera.Transform = new Transform3D(Basis.FromEuler(new(_pitch, 0f, _shakeRoll + _swimRoll)) * _cameraRotation,
+        Camera.Transform = new Transform3D(Basis.FromEuler(new(_pitch + _shakePitch, _shakeYaw, _shakeRoll + _swimRoll)) * _cameraRotation,
             Vector3.Up * (eye + _stepEyeOffset + _swimEyeOffset) + _shakeOffset + _cameraTranslation);
     }
 

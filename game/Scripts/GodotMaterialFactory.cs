@@ -268,7 +268,11 @@ public sealed class GodotMaterialFactory
         var mat = new ShaderMaterial { Shader = _refractionShader };
         var norm = GetTexture(m.NormalTextureRef, level);
         mat.SetShaderParameter("has_normal", norm is not null);
-        if (norm is not null) mat.SetShaderParameter("normal_tex", norm);
+        if (norm is not null)
+        {
+            mat.SetShaderParameter("normal_tex", norm);
+            mat.SetShaderParameter("normal_is_dxt5n", IsDxt5nTexture(m.NormalTextureRef, level));
+        }
         var op = GetTexture(m.OpacityTextureRef, level);
         mat.SetShaderParameter("has_opacity", op is not null);
         if (op is not null)
@@ -301,7 +305,11 @@ public sealed class GodotMaterialFactory
         {
             var oceanMat = new ShaderMaterial { Shader = _oceanSurfaceShader };
             oceanMat.SetShaderParameter("has_normal", norm is not null);
-            if (norm is not null) oceanMat.SetShaderParameter("normal_tex", norm);
+            if (norm is not null)
+            {
+                oceanMat.SetShaderParameter("normal_tex", norm);
+                oceanMat.SetShaderParameter("normal_is_dxt5n", IsDxt5nTexture(m.NormalTextureRef, level));
+            }
             var spec = GetTexture(m.SpecularTextureRef, level);
             oceanMat.SetShaderParameter("has_spec", spec is not null);
             if (spec is not null) oceanMat.SetShaderParameter("spec_tex", spec);
@@ -312,7 +320,11 @@ public sealed class GodotMaterialFactory
 
         var mat = new ShaderMaterial { Shader = _waterShader };
         mat.SetShaderParameter("has_normal", norm is not null);
-        if (norm is not null) mat.SetShaderParameter("normal_tex", norm);
+        if (norm is not null)
+        {
+            mat.SetShaderParameter("normal_tex", norm);
+            mat.SetShaderParameter("normal_is_dxt5n", IsDxt5nTexture(m.NormalTextureRef, level));
+        }
         if (pan.LengthSquared() > 1e-6f)
             mat.SetShaderParameter("uv_pan_speed", pan);
 
@@ -361,7 +373,9 @@ public sealed class GodotMaterialFactory
         mat.SetShaderParameter("beam_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
         float beamEnergy = m.EmissiveBrightness <= 1.5f
             ? Math.Clamp(m.EmissiveBrightness * 0.48f, 0.14f, 0.58f)
-            : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.92f);
+            : (m.EmissiveBrightness >= 2.5f
+                ? Math.Clamp(0.22f + MathF.Log2(m.EmissiveBrightness) * 0.045f, 0.22f, 0.34f)
+                : Math.Clamp(0.58f + (m.EmissiveBrightness - 1.5f) * 0.08f, 0.58f, 0.66f));
         mat.SetShaderParameter("beam_energy", beamEnergy);
         ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true);
         return mat;
@@ -437,17 +451,18 @@ public sealed class GodotMaterialFactory
         {
             mat.SetShaderParameter("has_normal", true);
             mat.SetShaderParameter("normal_tex", normal);
+            mat.SetShaderParameter("normal_is_dxt5n", IsDxt5nTexture(m.NormalTextureRef, level));
         }
 
         bool hasBoundSpecMask = false;
-        if (GetTexture(m.SpecularMaskRef, level) is { } specMask)
+        if (!IsDxt5nTexture(m.SpecularMaskRef, level) && GetTexture(m.SpecularMaskRef, level) is { } specMask)
         {
             mat.SetShaderParameter("has_spec_mask", true);
             mat.SetShaderParameter("spec_mask_tex", specMask);
             mat.SetShaderParameter("spec_mask_ch", ResolveMaskChannel(m.SpecularMaskRef, m.SpecularMaskChannel, m.NormalTextureRef, level));
             hasBoundSpecMask = true;
         }
-        else if (GetTexture(m.SpecularTextureRef, level) is { } specTex)
+        else if (!IsDxt5nTexture(m.SpecularTextureRef, level) && GetTexture(m.SpecularTextureRef, level) is { } specTex)
         {
             // UE2.5 materials can store specular intensity in SpecularColorMap.
             // Bind it with channel = -1 (luminance) so matte cloth/skin stays matte while buckles/highlights stay crisp!
@@ -457,7 +472,7 @@ public sealed class GodotMaterialFactory
             hasBoundSpecMask = true;
         }
 
-        if (GetTexture(m.GlossMaskRef, level) is { } glossMask)
+        if (!IsDxt5nTexture(m.GlossMaskRef, level) && GetTexture(m.GlossMaskRef, level) is { } glossMask)
         {
             mat.SetShaderParameter("has_gloss_mask", true);
             mat.SetShaderParameter("gloss_mask_tex", glossMask);
@@ -718,6 +733,9 @@ public sealed class GodotMaterialFactory
         return DeepSea.Core.Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(textureRef, rawChannel, normalTextureRef, format);
     }
 
+    private static bool IsDxt5nTexture(int textureRef, BsmLevelData level) =>
+        textureRef > 0 && level.Textures.TryGetValue(textureRef, out var tex) && tex.Format == PackagePixelFormat.Dxt5n;
+
     private static bool ContainsAny(string text, params string[] tokens)
     {
         foreach (string tok in tokens)
@@ -757,7 +775,8 @@ public sealed class GodotMaterialFactory
         {
             case PackagePixelFormat.Dxt1: fmt = Image.Format.Dxt1; break;
             case PackagePixelFormat.Dxt3: fmt = Image.Format.Dxt3; break;
-            case PackagePixelFormat.Dxt5: fmt = Image.Format.Dxt5; break;
+            case PackagePixelFormat.Dxt5:
+            case PackagePixelFormat.Dxt5n: fmt = Image.Format.Dxt5; break;
             case PackagePixelFormat.Rgba8:
                 // UE2.5 stores BGRA8; swap B <-> R for Godot RGBA8
                 var rgba = new byte[data.Length];

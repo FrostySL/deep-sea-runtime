@@ -11,6 +11,7 @@ uniform sampler2D rim_tex : source_color, filter_linear_mipmap_anisotropic, repe
 
 uniform bool has_albedo = false;
 uniform bool has_normal = false;
+uniform bool normal_is_dxt5n = false;
 uniform bool has_spec_mask = false;
 uniform bool has_gloss_mask = false;
 uniform bool has_emissive = false;
@@ -63,12 +64,17 @@ vec2 animate_uv(vec2 base_uv) {
 
 vec3 compress_neon_hdr(vec3 raw_em) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
-    if (peak <= 1.0) return raw_em;
+    if (peak <= 0.65) return raw_em;
     vec3 chroma = raw_em / peak;
-    float sat_exp = 1.0 + clamp((peak - 1.0) * 0.24, 0.0, 1.15);
-    vec3 vivid_chroma = pow(clamp(chroma, vec3(0.0), vec3(1.0)), vec3(sat_exp));
-    float compressed_peak = 1.0 + log(1.0 + (peak - 1.0) * 0.55) * 0.72;
-    return vivid_chroma * min(compressed_peak, 2.05);
+    float min_ch = min(chroma.r, min(chroma.g, chroma.b));
+    float sat = clamp(1.0 - min_ch, 0.0, 1.0);
+    float color_w = smoothstep(0.14, 0.34, sat);
+    vec3 pure_hue = (chroma - vec3(min_ch)) / max(1.0 - min_ch, 0.001);
+    float desat_undo = color_w * clamp((peak - 0.65) * 0.72, 0.0, 0.95);
+    vec3 vivid_chroma = mix(chroma, pure_hue, desat_undo);
+    float max_peak = mix(2.25, 1.22, smoothstep(0.28, 0.52, sat));
+    float compressed_peak = 0.65 + log(1.0 + (peak - 0.65) * 0.50) * 0.58;
+    return vivid_chroma * min(compressed_peak, max_peak);
 }
 
 float pick_ch(vec4 c, int ch) {
@@ -85,15 +91,28 @@ void fragment() {
     ALBEDO = alb.rgb * diffuse_color.rgb;
 
     if (has_normal) {
-        vec3 n = texture(normal_tex, anim_uv).rgb;
-        NORMAL_MAP = vec3(n.r, 1.0 - n.g, n.b);
+        vec4 n_raw = texture(normal_tex, anim_uv);
+        if (normal_is_dxt5n) {
+            vec2 n_xy = vec2(n_raw.a, 1.0 - n_raw.g);
+            vec2 n_s = n_xy * 2.0 - 1.0;
+            float n_z = sqrt(max(0.0, 1.0 - clamp(dot(n_s, n_s), 0.0, 1.0)));
+            NORMAL_MAP = vec3(n_xy, n_z * 0.5 + 0.5);
+        } else {
+            NORMAL_MAP = vec3(n_raw.r, 1.0 - n_raw.g, n_raw.b);
+        }
         NORMAL_MAP_DEPTH = 1.0;
     }
 
     float spec_m = has_spec_mask ? clamp(pick_ch(texture(spec_mask_tex, anim_uv), spec_mask_ch) * spec_mask_gain, 0.0, 1.0) : 1.0;
     float gloss_m = has_gloss_mask ? pick_ch(texture(gloss_mask_tex, anim_uv), gloss_mask_ch) : 1.0;
+    bool is_tinted_highgloss_metal = base_metallic >= 0.44 && specular_tint_strength >= 0.5 && specular_energy_boost >= 1.8;
     if (specular_tint_strength > 0.001) {
-        ALBEDO *= mix(vec3(1.0), specular_color_tint, clamp(spec_m * specular_tint_strength * 0.28, 0.0, 0.26));
+        if (is_tinted_highgloss_metal) {
+            vec3 warm_metal = max(ALBEDO * 5.2, vec3(0.16, 0.12, 0.065)) * mix(vec3(1.0), specular_color_tint, 0.72);
+            ALBEDO = mix(ALBEDO, warm_metal, clamp(spec_m * specular_tint_strength * 0.85, 0.0, 0.85));
+        } else {
+            ALBEDO *= mix(vec3(1.0), specular_color_tint, clamp(spec_m * specular_tint_strength * 0.28, 0.0, 0.26));
+        }
     }
     ROUGHNESS = clamp(mix(0.95, base_roughness, spec_m * gloss_m), 0.18, 0.98);
     METALLIC = clamp(base_metallic * spec_m, 0.0, 0.90);
@@ -106,7 +125,12 @@ void fragment() {
         : vec3(1.0);
     if (has_emissive && emissive_energy > 0.001) {
         vec3 raw_em = texture(emissive_tex, anim_uv).rgb * emissive_color.rgb * emissive_energy * em_m * emissive_override_tint * emissive_override_multiplier * cycle_tint;
-        em += compress_neon_hdr(raw_em);
+        vec3 comp_em = compress_neon_hdr(raw_em);
+        em += comp_em;
+        float comp_peak = max(comp_em.r, max(comp_em.g, comp_em.b));
+        float neon_mask = smoothstep(0.45, 1.05, comp_peak);
+        ALBEDO *= mix(1.0, 0.10, neon_mask);
+        SPECULAR *= mix(1.0, 0.10, neon_mask);
     }
     if (dot(dynamic_light_emissive, dynamic_light_emissive) > 0.000001) {
         em += dynamic_light_emissive * em_m;
@@ -114,6 +138,15 @@ void fragment() {
     if (has_rim && rim_energy > 0.001) {
         float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.4);
         em += texture(rim_tex, anim_uv).rgb * fresnel * rim_energy;
+    }
+    float frag_dist = length(VERTEX);
+    if (frag_dist > 135.0) {
+        float far_fade = smoothstep(135.0, 380.0, frag_dist);
+        float em_pk = max(em.r, max(em.g, em.b));
+        if (em_pk > 0.001) {
+            float ldr_cap = mix(em_pk, min(em_pk, 0.65), far_fade);
+            em *= (ldr_cap / em_pk) * mix(1.0, 0.38, far_fade);
+        }
     }
     EMISSION = em;
 }
@@ -150,6 +183,21 @@ void light() {
         vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - cLdotH, 5.0);
         vec3 colored_F = mix(F, F * spec_tint, tint_w * 0.85);
         float boost = mix(1.0, specular_energy_boost, tint_w);
-        SPECULAR_LIGHT += D * vis * colored_F * cNdotL * ATTENUATION * LIGHT_COLOR * SPECULAR_AMOUNT * boost;
+        vec3 spec_contrib = D * vis * colored_F * boost;
+        if (base_metallic >= 0.44 && specular_tint_strength >= 0.5 && specular_energy_boost >= 1.8) {
+            float rough_b = clamp(ROUGHNESS * 2.10, 0.52, 0.80);
+            float ab = rough_b * rough_b;
+            float ab2 = ab * ab;
+            float db_denom = cNdotH * cNdotH * (ab2 - 1.0) + 1.0;
+            float D_broad = ab2 / (PI * db_denom * db_denom);
+            vec3 F_broad = mix(vec3(0.32), specular_color_tint * 0.85, max(METALLIC, 0.40)) * spec_tint;
+            spec_contrib += D_broad * 0.58 * F_broad * (0.95 * boost) * (0.50 + 0.50 * spec_m);
+        }
+        float neon_spec_damp = 1.0;
+        if (has_emissive && emissive_energy > 0.001) {
+            float em_m_l = has_emissive_mask ? pick_ch(texture(emissive_mask_tex, animate_uv(UV)), emissive_mask_ch) : 1.0;
+            neon_spec_damp = mix(1.0, 0.06, smoothstep(0.10, 0.35, em_m_l));
+        }
+        SPECULAR_LIGHT += spec_contrib * cNdotL * ATTENUATION * LIGHT_COLOR * SPECULAR_AMOUNT * neon_spec_damp;
     }
 }

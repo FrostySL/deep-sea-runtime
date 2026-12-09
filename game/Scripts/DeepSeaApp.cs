@@ -1423,12 +1423,31 @@ public partial class DeepSeaApp : Node3D
         {
             var fb = _worldRuntime.LatestCameraFeedback;
             _depthOfField.Apply(_player.Camera, fb.DepthOfField);
-            _player.ApplyCameraFeedback(new Vector3(fb.ShakeOffsetMeters.X, fb.ShakeOffsetMeters.Y, fb.ShakeOffsetMeters.Z), fb.ShakeRollRadians);
-            _blurOverlay.Color = new Color(0.10f, 0.28f, 0.34f, Math.Clamp(fb.ScreenBlurIntensity * 0.42f, 0f, 0.42f));
             bool projectorView = _worldRuntime.VehicleDirector.IsAttachedToVehicle &&
                                  _worldRuntime.MaterialDirector.IsProjectorLampOn;
             _projectorFovBlend = Mathf.MoveToward(_projectorFovBlend, projectorView ? 1f : 0f, dt * 2.2f);
-            float baseFov = Mathf.Lerp(62f, 54.5f, _projectorFovBlend);
+            float shakeScale = 1f - _projectorFovBlend * 0.92f;
+            float projectorRoll = 0f;
+            float projectorYaw = 0f;
+            if (_projectorFovBlend > 0.001f &&
+                _worldRuntime.TryGetProjectorFraming(
+                    _player.Camera.GlobalPosition, -_player.GlobalBasis.Z, _player.GlobalBasis.X,
+                    out float screenRoll, out float screenYawBias, out _))
+            {
+                projectorRoll = screenRoll * _projectorFovBlend;
+                projectorYaw = screenYawBias * _projectorFovBlend;
+            }
+            var camFeedbackOffset = new Vector3(
+                fb.ShakeOffsetMeters.X * shakeScale,
+                fb.ShakeOffsetMeters.Y * shakeScale + _projectorFovBlend * 0.022f,
+                fb.ShakeOffsetMeters.Z * shakeScale);
+            _player.ApplyCameraFeedback(
+                camFeedbackOffset,
+                fb.ShakeRollRadians * shakeScale + projectorRoll,
+                extraPitchRadians: _projectorFovBlend * 0.034f,
+                extraYawRadians: projectorYaw);
+            _blurOverlay.Color = new Color(0.10f, 0.28f, 0.34f, Math.Clamp(fb.ScreenBlurIntensity * 0.42f, 0f, 0.42f));
+            float baseFov = Mathf.Lerp(62f, 51.0f, _projectorFovBlend);
             _player.Camera.Fov = baseFov + fb.ScreenBlurIntensity * 6.0f;
 
             var cs = _worldRuntime.CutsceneDirector.CaptureHudSnapshot();
