@@ -94,10 +94,7 @@ internal sealed class AnimatedLightRuntime(BsmLevelData level, GodotLevelBuilder
 
             bool isDirectional = l.Kind == LevelLightKind.Directional;
             bool isSpot = !isDirectional && (l.Kind == LevelLightKind.Spot || l.ProjectionTextureRef > 0);
-            bool isLongVistaLight = !isDirectional && GodotLevelBuilder.IsLongVistaLight(l, level.Zones, zonesByNumber);
-            float energyScale = isLongVistaLight
-                ? Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot)
-                : 1f;
+            float energyScale = GodotLevelBuilder.ComputePlacedLightEnergyScale(l, level.Zones, zonesByNumber);
             float baseEnergy = ComputeEnergy(isDirectional, isSpot, l.Brightness, energyScale);
             bool initialEnabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
             var color = new Color(l.Color.Rf, l.Color.Gf, l.Color.Bf);

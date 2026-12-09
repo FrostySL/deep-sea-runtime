@@ -366,18 +366,98 @@ public static class Ue2PbrMaterialRules
     }
 
     /// <summary>
-    /// Computes Godot attenuation and energy scaling for lights placed inside outdoor long-vista
-    /// zones (FogEnd &gt;= 200m, no interior reverb) so UE2 soft-falloff vista lights illuminate
-    /// distant 3D signs and underwater skybridge interiors without affecting indoor rooms.
+    /// Maps UE2 SpecialLitChannel (1..15) to Godot 20-layer VisualInstance3D render layers.
+    /// Channel 0 actors sit on layer 1 (1u); special-lit actors add bit (1u &lt;&lt; ch) so they
+    /// receive both regular world lights and channel-matched special lights.
+    /// </summary>
+    public static uint ComputeSpecialLitActorLayers(int specialLitChannel) =>
+        specialLitChannel is >= 1 and <= 15 ? 1u | (1u << specialLitChannel) : 1u;
+
+    /// <summary>
+    /// Maps UE2 SpecialLitChannel (1..15) to Godot Light3D LightCullMask.
+    /// Regular lights (channel 0) illuminate all layers; special-lit lights isolate exclusively
+    /// to bit (1u &lt;&lt; ch) so creature, fire, and bubble accent lights never bleed onto world geometry.
+    /// </summary>
+    public static uint ComputeSpecialLitLightCullMask(int specialLitChannel) =>
+        specialLitChannel is >= 1 and <= 15 ? (1u << specialLitChannel) : uint.MaxValue;
+
+    /// <summary>
+    /// Computes Godot attenuation, radius-tiered energy, range scaling, and volumetric fog energy
+    /// for lights placed inside outdoor long-vista zones (FogEnd &gt;= 200m, no interior reverb)
+    /// so distant 3D signs and underwater skybridge interiors illuminate cleanly while compact
+    /// near-field lights (&lt;= 12m, e.g. docking and portal fixtures) avoid overexposure.
     /// </summary>
     public static float ComputeLongVistaOmniAttenuation(float rangeMeters) =>
-        rangeMeters >= 24f ? 0.45f : (rangeMeters >= 15f ? 0.50f : (rangeMeters >= 8f ? 0.62f : (rangeMeters >= 5.5f ? 1.15f : 1.75f)));
+        rangeMeters >= 24f ? 0.45f : (rangeMeters >= 15f ? 0.55f : (rangeMeters >= 8f ? 0.88f : (rangeMeters >= 5.5f ? 1.25f : 1.75f)));
 
     public static float ComputeLongVistaSpotAttenuation(float rangeMeters, bool hasProjector = false) =>
         hasProjector ? 0.62f : (rangeMeters >= 24f ? 0.45f : 0.52f);
 
     public static float ComputeLongVistaEnergyMultiplier(bool isSpot) =>
         isSpot ? 1.65f : 2.05f;
+
+    public static float ComputeLongVistaEnergyMultiplier(bool isSpot, float rangeMeters)
+    {
+        if (!float.IsFinite(rangeMeters) || rangeMeters >= 24f)
+            return ComputeLongVistaEnergyMultiplier(isSpot);
+        if (rangeMeters >= 14f)
+            return isSpot ? 1.45f : 1.65f;
+        if (rangeMeters > 9.5f)
+            return isSpot ? 1.25f : 1.30f;
+        if (rangeMeters > 5.5f)
+            return isSpot ? 1.10f : 1.05f;
+        return isSpot ? 1.0f : 0.90f;
+    }
+
+    public static float ComputeLongVistaRangeScale(float rangeMeters)
+    {
+        if (!float.IsFinite(rangeMeters) || rangeMeters > 12.5f)
+            return 1.45f;
+        if (rangeMeters > 5.5f)
+            return 1.20f;
+        return 1.12f;
+    }
+
+    /// <summary>
+    /// Restrains volumetric fog scattering on deep-sea vista lights so special-lit lights and
+    /// unshadowed near-field fixtures never haze out cabins or docking interiors while distant
+    /// canyon spotlights cast subtle atmospheric volume.
+    /// </summary>
+    public static float ComputeDeepSeaVistaVolumetricFogEnergy(
+        bool isSpot,
+        bool enableShadow,
+        float rangeMeters,
+        int specialLitChannel)
+    {
+        if (specialLitChannel != 0)
+            return 0f;
+        if (!enableShadow && (!float.IsFinite(rangeMeters) || rangeMeters <= 12.5f))
+            return 0f;
+        if (enableShadow)
+            return isSpot ? 0.65f : 0.40f;
+        return isSpot ? 0.24f : 0.10f;
+    }
+
+    /// <summary>
+    /// Compensates deep-sea vista horizon and depth-fog energy for Forward+ volumetric fog
+    /// extinction (exp(-density * length)) so 100% depth-fogged backdrop enclosures and
+    /// VolumetricFogSkyAffect=1 background ocean converge to the exact authored horizon luminance
+    /// with zero cutout seam.
+    /// </summary>
+    public static float ComputeDeepSeaVistaHorizonEnergy(
+        float targetHorizonEnergy,
+        float volumetricFogDensity,
+        float volumetricFogLengthMeters)
+    {
+        float baseEnergy = float.IsFinite(targetHorizonEnergy) && targetHorizonEnergy > 0f ? targetHorizonEnergy : 0.88f;
+        if (!float.IsFinite(volumetricFogDensity) || volumetricFogDensity <= 0f ||
+            !float.IsFinite(volumetricFogLengthMeters) || volumetricFogLengthMeters <= 0f)
+        {
+            return baseEnergy;
+        }
+        float transmittance = MathF.Exp(-volumetricFogDensity * volumetricFogLengthMeters);
+        return Math.Clamp(baseEnergy / MathF.Max(0.20f, transmittance), baseEnergy, baseEnergy * 3.0f);
+    }
 
     /// <summary>
     /// Computes Godot CpuParticles3D Explosiveness for one-shot UE2 emitters.

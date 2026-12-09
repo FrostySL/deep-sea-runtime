@@ -642,6 +642,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightEnergy = enabled ? baseEnergy : 0f,
                 OmniRange = range,
                 OmniAttenuation = scaling.AttenuationOverride ?? GodotLevelBuilder.OmniAttenuation(range),
+                LightVolumetricFogEnergy = !string.IsNullOrWhiteSpace(binding.AttachmentBone) ? 0f : 1f,
                 ShadowEnabled = scaling.EnableShadows,
                 OmniShadowMode = OmniLight3D.ShadowMode.Cube,
                 ShadowBias = 0.03f,

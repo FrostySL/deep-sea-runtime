@@ -1,3 +1,4 @@
+using DeepSea.Core;
 using DeepSea.Packages;
 using Godot;
 
@@ -225,6 +226,13 @@ public sealed class PackageEmitterPlayer
             {
                 root.QueueFree();
                 continue;
+            }
+
+            if (placed.SpecialLitChannel != 0)
+            {
+                GodotLevelBuilder.ApplyVisualLayersRecursive(
+                    root,
+                    Ue2PbrMaterialRules.ComputeSpecialLitActorLayers(placed.SpecialLitChannel));
             }
 
             root.Visible = startVisible;

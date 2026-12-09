@@ -141,6 +141,13 @@ internal sealed class SetpieceSceneBuilder(
                 attachmentCount += fallback.AttachmentCount;
             }
 
+            if (sk.SpecialLitChannel != 0)
+            {
+                GodotLevelBuilder.ApplyVisualLayersRecursive(
+                    setpieceRoot,
+                    Ue2PbrMaterialRules.ComputeSpecialLitActorLayers(sk.SpecialLitChannel));
+            }
+
             string label = sk.Label ?? sk.ActorName;
             float baseYaw = MathF.Atan2(-basis.Column0.X, -basis.Column0.Z);
             var state = new SetpieceRigState(

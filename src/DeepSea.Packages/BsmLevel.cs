@@ -23,6 +23,7 @@ public sealed record PlacedMeshInstance(
     public IReadOnlyList<MaterialLightBinding>? MaterialLightBindings { get; init; }
     public string? Tag { get; init; }
     public string? AttachTag { get; init; }
+    public int SpecialLitChannel { get; init; }
 
     public int EffectiveMaterialRef(StaticMeshSection section)
     {
@@ -44,6 +45,7 @@ public sealed record PlacedSkeletalInstance(
     public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? Tag { get; init; }
     public string? AttachTag { get; init; }
+    public int SpecialLitChannel { get; init; }
     public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
     public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
     public string? StartingPoseAnimation { get; init; }
@@ -158,6 +160,7 @@ public sealed record LevelDoor(
     public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? OpenAnimationName { get; init; }
     public string? CloseAnimationName { get; init; }
+    public int SpecialLitChannel { get; init; }
     public bool CanBeUsed { get; init; } = true;
     public bool BlocksPlayers { get; init; } = true;
     public string? OpenSoundSchema { get; init; }
@@ -975,7 +978,8 @@ public static class BsmLevelLoader
                 bool locked = props.GetBool("bLocked", false);
                 doors.Add(new LevelDoor(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(dloc), dyaw, width, height, locked)
                 {
-                    BlocksPlayers = sceneProps.GetBool("bBlockPlayers", true)
+                    BlocksPlayers = sceneProps.GetBool("bBlockPlayers", true),
+                    SpecialLitChannel = sceneProps.GetInt("SpecialLitChannel", 0)
                 });
             }
             else if (TryClassifyEnemySpawn(cls) is { } ekind && props.GetVector3("Location") is { } eloc)
@@ -1032,7 +1036,8 @@ public static class BsmLevelLoader
                 MaterialOverrideRefs = LoadSkinMaterials(actorInfo?.EffectiveProperties),
                 MaterialLightBindings = ReadMaterialLightBindings(pkg, defaults, sceneProps),
                 AttachTag = ReadCleanName(sceneProps, "AttachTag"),
-                Tag = ReadCleanName(sceneProps, "Tag")
+                Tag = ReadCleanName(sceneProps, "Tag"),
+                SpecialLitChannel = sceneProps.GetInt("SpecialLitChannel", 0)
             });
         }
 
@@ -1062,7 +1067,8 @@ public static class BsmLevelLoader
                         MaterialOverrideRefs = LoadSkinMaterials(info.EffectiveProperties),
                         MaterialLightBindings = ReadMaterialLightBindings(pkg, defaults, props),
                         AttachTag = ReadCleanName(props, "AttachTag"),
-                        Tag = ReadCleanName(props, "Tag")
+                        Tag = ReadCleanName(props, "Tag"),
+                        SpecialLitChannel = props.GetInt("SpecialLitChannel", 0)
                     });
                 }
             }
@@ -1157,7 +1163,8 @@ public static class BsmLevelLoader
                 ScriptedSequenceSteps = info.ScriptedSequenceSteps,
                 StartingPoseAnimation = ReadStartingAnimation(effective.GetPropertyOwner("StartingPose") ?? pkg,
                     effective.Properties) ?? ReadCleanName(effective.Properties, "DefaultAnimation"),
-                VisualMeshOriginMeters = visualOrigin
+                VisualMeshOriginMeters = visualOrigin,
+                SpecialLitChannel = effective.Properties.GetInt("SpecialLitChannel", 0)
             });
         }
 
@@ -1491,7 +1498,8 @@ public static class BsmLevelLoader
                 BlocksPlayers = blocksPlayers,
                 OpenSoundSchema = openSchema,
                 CloseSoundSchema = closeSchema,
-                ScriptedSequenceSteps = info.ScriptedSequenceSteps
+                ScriptedSequenceSteps = info.ScriptedSequenceSteps,
+                SpecialLitChannel = fullDoorProps.GetInt("SpecialLitChannel", door.SpecialLitChannel)
             };
         }
 

@@ -157,6 +157,12 @@ internal sealed class DoorSceneBuilder(
         panel.AddChild(body);
 
         root.AddChild(panel);
+        if (d.SpecialLitChannel != 0)
+        {
+            GodotLevelBuilder.ApplyVisualLayersRecursive(
+                root,
+                Ue2PbrMaterialRules.ComputeSpecialLitActorLayers(d.SpecialLitChannel));
+        }
         runtimeRoot.AddChild(root);
 
         bool usesScriptedDoorPlayback = (isLoadRoomDoor || d.ScriptedSequenceSteps.Count > 0) && rig?.NativeRig is not null;

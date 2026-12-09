@@ -79,7 +79,10 @@ public sealed record PlacedEmitterActor(
     Vector3 BasisY,
     Vector3 BasisZ,
     bool InitiallyHidden,
-    IReadOnlyList<SubEmitterTemplate> SubEmitters);
+    IReadOnlyList<SubEmitterTemplate> SubEmitters)
+{
+    public int SpecialLitChannel { get; init; }
+}
 
 public sealed record EffectEmitterTemplate(
     string ClassName,
@@ -236,7 +239,10 @@ public sealed class EmitterReader
             by,
             bz,
             hidden,
-            subEmitters);
+            subEmitters)
+        {
+            SpecialLitChannel = effective.GetInt("SpecialLitChannel", 0)
+        };
     }
 
     private IReadOnlyList<SubEmitterTemplate> ReadSubEmitters(
