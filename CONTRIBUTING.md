@@ -16,8 +16,8 @@ Open a draft when you want feedback on work in progress. The policy check can re
 
 | Change | Before starting work | In the pull request |
 | --- | --- | --- |
-| Small PR (up to 500 lines and up to 15 files) | An issue is optional (open one if you want early feedback on scope or design). | Link an existing issue (`#123`), or put `None` in the related-issue field. |
-| Large PR (over 500 lines or over 15 files) | Agree with a maintainer in an issue on the scope and how to verify it before implementation. | Link the agreed issue (`#123`), list commits in review order, and obtain `large-pr-approved` on the PR. |
+| Small PR (up to 1000 lines and up to 20 files) | An issue is optional (open one if you want early feedback on scope or design). | Link an existing issue (`#123`), or put `None` in the related-issue field. |
+| Large PR (over 1000 lines or over 20 files) | Agree with a maintainer in an issue on the scope and how to verify it before implementation. | Link the agreed issue (`#123`), list commits in review order, and obtain `large-pr-approved` on the PR. |
 
 Count additions **plus** deletions. The limits apply to bug fixes, features and maintenance. Give each independently useful and testable change its own PR. If one fix addresses several reports with the same cause, put one issue in the related-issue field, link the others in the description, and show evidence for each report.
 

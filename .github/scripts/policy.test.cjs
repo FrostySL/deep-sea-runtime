@@ -37,10 +37,10 @@ function evaluate(body, meta) {
 }
 
 for (const [name, body, meta, number, needsApproval] of [
-  ['small bugfix at both size limits', draft, { additions: 301, deletions: 199, changed_files: 15 }, null, false],
+  ['small bugfix at both size limits', draft, { additions: 601, deletions: 399, changed_files: 20 }, null, false],
   ['small feature with three-map logic evidence without prior approval', feature, {}, 12, false],
   ['small feature without linked issue', filledBody(template, { purpose: 'feature', issue: 'None', kind: 'logic', ai: true }), {}, null, false],
-  ['approved large bugfix', large, { additions: 300, deletions: 201, labels: approved }, 321, true],
+  ['approved large bugfix', large, { additions: 600, deletions: 401, labels: approved }, 321, true],
   ['small maintenance with issue', filledBody(template, { purpose: 'maintenance', issue: '#8' }), {}, 8, false],
   ['small maintenance without issue', filledBody(template, { purpose: 'maintenance' }), {}, null, false],
   ['submitted old checkbox wording with a named reviewer', legacyBody, {}, null, false],
@@ -64,13 +64,13 @@ for (const [name, body, meta, number, needsApproval] of [
 
 for (const [name, body, meta, message] of [
   ['unfilled template', template, {}, /Describe what changed/],
-  ['501 lines without approval', large, { additions: 501 }, /large-pr-approved/],
-  ['16 files without approval', large, { changed_files: 16 }, /large-pr-approved/],
-  ['approved large feature without issue', feature.replace('#12\n', 'None\n'), { additions: 501, labels: approved }, /over 500 changed lines or 15 files/],
-  ['approved large bugfix without issue', draft, { additions: 501, labels: approved }, /over 500 changed lines or 15 files/],
-  ['large change without review order', filledBody(template, { issue: '#45' }), { additions: 501, labels: approved }, /review order/],
+  ['1001 lines without approval', large, { additions: 1001 }, /large-pr-approved/],
+  ['21 files without approval', large, { changed_files: 21 }, /large-pr-approved/],
+  ['approved large feature without issue', feature.replace('#12\n', 'None\n'), { additions: 1001, labels: approved }, /over 1000 changed lines or 20 files/],
+  ['approved large bugfix without issue', draft, { additions: 1001, labels: approved }, /over 1000 changed lines or 20 files/],
+  ['large change without review order', filledBody(template, { issue: '#45' }), { additions: 1001, labels: approved }, /review order/],
   ['small change without a reviewer field', draft.replace(reviewerLine, ''), {}, /Diff reviewed by/],
-  ['approved large change without a reviewer field', large.replace(reviewerLine, ''), { additions: 501, labels: approved }, /Diff reviewed by/],
+  ['approved large change without a reviewer field', large.replace(reviewerLine, ''), { additions: 1001, labels: approved }, /Diff reviewed by/],
   ['old diff checkbox with no attributed review', legacyBody.replace(reviewerLine, ''), {}, /Diff reviewed by/],
   ['blank reviewer field followed by a verifier note', draft.replace(reviewerLine, '- Diff reviewed by:\n  For details, see the results below.'), {}, /Diff reviewed by/],
   ['reviewer field inside a code block', draft.replace(reviewerLine, '```\n$&\n```'), {}, /Diff reviewed by/],

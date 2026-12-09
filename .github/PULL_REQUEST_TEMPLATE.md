@@ -66,13 +66,13 @@ Select every type that applies. For an engine or importer refactor, also select 
 ## Related issue and review order <!-- ds:issue -->
 
 <!-- Replace this comment with # and the issue number in this repository (for example, #123),
-     or enter None for a small PR (at most 500 additions plus deletions and at most 15 files). -->
+     or enter None for a small PR (at most 1000 additions plus deletions and at most 20 files). -->
 
 Change purpose:
 
 <!-- Enter exactly one of bugfix, feature or maintenance in the field above. Use lowercase.
-     Small PRs (up to 500 additions plus deletions and up to 15 files) can be opened directly.
-     Any PR over 500 additions plus deletions or over 15 changed files requires prior maintainer
+     Small PRs (up to 1000 additions plus deletions and up to 20 files) can be opened directly.
+     Any PR over 1000 additions plus deletions or over 20 changed files requires prior maintainer
      agreement in the linked issue, the large-pr-approved label, and a commit review order below.
      For an approved wave, record the maintainer approval, snapshot and review unit here.
      Mention an issue for a partial fix. Use a closing keyword only for a fully demonstrated fix. -->
