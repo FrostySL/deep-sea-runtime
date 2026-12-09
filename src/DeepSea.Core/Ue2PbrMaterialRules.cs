@@ -13,7 +13,27 @@ public readonly record struct SpawnedLightScaling(
     float EnergyScale,
     float? AttenuationOverride,
     float? SpotAngleAttenuationOverride,
-    bool EnableShadows);
+    bool EnableShadows)
+{
+    public float VolumetricFogEnergy { get; init; } = 1.0f;
+}
+
+public readonly record struct LitParticleSurfaceParams(
+    float Roughness,
+    float Specular,
+    float NormalDepth,
+    float SoftDepthMeters);
+
+public readonly record struct SubsurfaceMaterialParameters(
+    bool Enabled,
+    float ColorR,
+    float ColorG,
+    float ColorB,
+    float Strength);
+
+public readonly record struct WetFaunaSurfaceParameters(
+    float Roughness,
+    float Specular);
 
 public readonly record struct ColorCyclePair(
     UnrealColor ColorA,
@@ -158,6 +178,28 @@ public static class Ue2PbrMaterialRules
     }
 
     /// <summary>
+    /// Resolves EmissiveMaskChannel strictly for dedicated foreign DXT1/L8 masks (distinct from
+    /// both EmissionTextureRef and AlbedoTextureRef, e.g. GateLight_EMI) so self-referencing DXT1
+    /// emissive textures keep channel 0 (1.0) without squaring dark window luminance.
+    /// </summary>
+    public static int ResolveEmissiveMaskChannel(
+        int emissiveMaskRef,
+        int rawChannel,
+        int emissionTextureRef,
+        int albedoTextureRef,
+        int normalTextureRef,
+        PackagePixelFormat? format)
+    {
+        if (emissiveMaskRef <= 0 ||
+            emissiveMaskRef == emissionTextureRef ||
+            emissiveMaskRef == albedoTextureRef)
+        {
+            return rawChannel;
+        }
+        return ResolveOpaqueMaskChannel(emissiveMaskRef, rawChannel, normalTextureRef, format);
+    }
+
+    /// <summary>
     /// Computes the specular mask multiplier for UE2 materials that pair low-value grayscale
     /// specular maps with high SpecularBrightness (&gt; 1.0) so weathered brass/bronze retains
     /// specular response while zero-mask rust and matte areas remain completely matte.
@@ -261,15 +303,18 @@ public static class Ue2PbrMaterialRules
             0.5f, 52f);
 
         float? spotAngleAtten = isSpot
-            ? (longRangeSpot ? 0.56f : (radiusMeters >= 15f ? 0.72f : 1.0f))
+            ? (longRangeSpot ? 0.62f : (radiusMeters >= 15f ? 0.72f : 1.0f))
             : null;
 
         return new SpawnedLightScaling(
             RangeMeters: range,
-            EnergyScale: longRangeSpot ? 1.15f : 1.0f,
-            AttenuationOverride: longRangeSpot ? 0.26f : null,
+            EnergyScale: longRangeSpot ? 1.08f : 1.0f,
+            AttenuationOverride: longRangeSpot ? 0.95f : null,
             SpotAngleAttenuationOverride: spotAngleAtten,
-            EnableShadows: false);
+            EnableShadows: longRangeSpot)
+        {
+            VolumetricFogEnergy = longRangeSpot ? 2.4f : 1.0f
+        };
     }
 
     /// <summary>
@@ -366,18 +411,98 @@ public static class Ue2PbrMaterialRules
     }
 
     /// <summary>
-    /// Computes Godot attenuation and energy scaling for lights placed inside outdoor long-vista
-    /// zones (FogEnd &gt;= 200m, no interior reverb) so UE2 soft-falloff vista lights illuminate
-    /// distant 3D signs and underwater skybridge interiors without affecting indoor rooms.
+    /// Maps UE2 SpecialLitChannel (1..15) to Godot 20-layer VisualInstance3D render layers.
+    /// Channel 0 actors sit on layer 1 (1u); special-lit actors add bit (1u &lt;&lt; ch) so they
+    /// receive both regular world lights and channel-matched special lights.
+    /// </summary>
+    public static uint ComputeSpecialLitActorLayers(int specialLitChannel) =>
+        specialLitChannel is >= 1 and <= 15 ? 1u | (1u << specialLitChannel) : 1u;
+
+    /// <summary>
+    /// Maps UE2 SpecialLitChannel (1..15) to Godot Light3D LightCullMask.
+    /// Regular lights (channel 0) illuminate all layers; special-lit lights isolate exclusively
+    /// to bit (1u &lt;&lt; ch) so creature, fire, and bubble accent lights never bleed onto world geometry.
+    /// </summary>
+    public static uint ComputeSpecialLitLightCullMask(int specialLitChannel) =>
+        specialLitChannel is >= 1 and <= 15 ? (1u << specialLitChannel) : uint.MaxValue;
+
+    /// <summary>
+    /// Computes Godot attenuation, radius-tiered energy, range scaling, and volumetric fog energy
+    /// for lights placed inside outdoor long-vista zones (FogEnd &gt;= 200m, no interior reverb)
+    /// so distant 3D signs and underwater skybridge interiors illuminate cleanly while compact
+    /// near-field lights (&lt;= 12m, e.g. docking and portal fixtures) avoid overexposure.
     /// </summary>
     public static float ComputeLongVistaOmniAttenuation(float rangeMeters) =>
-        rangeMeters >= 24f ? 0.45f : (rangeMeters >= 15f ? 0.50f : (rangeMeters >= 8f ? 0.62f : (rangeMeters >= 5.5f ? 1.15f : 1.75f)));
+        rangeMeters >= 24f ? 0.45f : (rangeMeters >= 15f ? 0.55f : (rangeMeters >= 8f ? 0.88f : (rangeMeters >= 5.5f ? 1.25f : 1.75f)));
 
     public static float ComputeLongVistaSpotAttenuation(float rangeMeters, bool hasProjector = false) =>
         hasProjector ? 0.62f : (rangeMeters >= 24f ? 0.45f : 0.52f);
 
     public static float ComputeLongVistaEnergyMultiplier(bool isSpot) =>
         isSpot ? 1.65f : 2.05f;
+
+    public static float ComputeLongVistaEnergyMultiplier(bool isSpot, float rangeMeters)
+    {
+        if (!float.IsFinite(rangeMeters) || rangeMeters >= 24f)
+            return ComputeLongVistaEnergyMultiplier(isSpot);
+        if (rangeMeters >= 14f)
+            return isSpot ? 1.45f : 1.65f;
+        if (rangeMeters > 9.5f)
+            return isSpot ? 1.25f : 1.30f;
+        if (rangeMeters > 5.5f)
+            return isSpot ? 1.10f : 1.05f;
+        return isSpot ? 1.0f : 0.90f;
+    }
+
+    public static float ComputeLongVistaRangeScale(float rangeMeters)
+    {
+        if (!float.IsFinite(rangeMeters) || rangeMeters > 12.5f)
+            return 1.45f;
+        if (rangeMeters > 5.5f)
+            return 1.20f;
+        return 1.12f;
+    }
+
+    /// <summary>
+    /// Restrains volumetric fog scattering on deep-sea vista lights so special-lit lights and
+    /// unshadowed near-field fixtures never haze out cabins or docking interiors while distant
+    /// canyon spotlights cast subtle atmospheric volume.
+    /// </summary>
+    public static float ComputeDeepSeaVistaVolumetricFogEnergy(
+        bool isSpot,
+        bool enableShadow,
+        float rangeMeters,
+        int specialLitChannel)
+    {
+        if (specialLitChannel != 0)
+            return 0f;
+        if (!enableShadow && (!float.IsFinite(rangeMeters) || rangeMeters <= 12.5f))
+            return 0f;
+        if (enableShadow)
+            return isSpot ? 0.65f : 0.40f;
+        return isSpot ? 0.24f : 0.10f;
+    }
+
+    /// <summary>
+    /// Compensates deep-sea vista horizon and depth-fog energy for Forward+ volumetric fog
+    /// extinction (exp(-density * length)) so 100% depth-fogged backdrop enclosures and
+    /// VolumetricFogSkyAffect=1 background ocean converge to the exact authored horizon luminance
+    /// with zero cutout seam.
+    /// </summary>
+    public static float ComputeDeepSeaVistaHorizonEnergy(
+        float targetHorizonEnergy,
+        float volumetricFogDensity,
+        float volumetricFogLengthMeters)
+    {
+        float baseEnergy = float.IsFinite(targetHorizonEnergy) && targetHorizonEnergy > 0f ? targetHorizonEnergy : 0.88f;
+        if (!float.IsFinite(volumetricFogDensity) || volumetricFogDensity <= 0f ||
+            !float.IsFinite(volumetricFogLengthMeters) || volumetricFogLengthMeters <= 0f)
+        {
+            return baseEnergy;
+        }
+        float transmittance = MathF.Exp(-volumetricFogDensity * volumetricFogLengthMeters);
+        return Math.Clamp(baseEnergy / MathF.Max(0.20f, transmittance), baseEnergy, baseEnergy * 3.0f);
+    }
 
     /// <summary>
     /// Computes Godot CpuParticles3D Explosiveness for one-shot UE2 emitters.
@@ -402,5 +527,131 @@ public static class Ue2PbrMaterialRules
                 return 0f;
         }
         return 0.85f;
+    }
+
+    /// <summary>
+    /// Derives roughness, specular strength, normal-map relief depth, and soft depth fade
+    /// distance for normal-mapped translucent particle sheets (e.g. underwater bubble streams)
+    /// from authored UE2 Glossiness and SpecularBrightness values.
+    /// </summary>
+    public static LitParticleSurfaceParams ComputeLitParticleSurfaceParams(
+        float glossiness,
+        float specularBrightness)
+    {
+        float safeGloss = float.IsFinite(glossiness) && glossiness > 0f ? glossiness : 0f;
+        float safeSpec = float.IsFinite(specularBrightness) && specularBrightness > 0f ? specularBrightness : 0f;
+        if (safeGloss <= 0.01f && safeSpec <= 0.01f)
+            return new LitParticleSurfaceParams(0.48f, 0.24f, 0.45f, 0.55f);
+
+        float glossNorm = Math.Clamp(MathF.Log2(1f + safeGloss) / MathF.Log2(257f), 0f, 1.0f);
+        float specNorm = Math.Clamp(MathF.Log2(1f + safeSpec) / MathF.Log2(17f), 0f, 1.15f);
+        float wetness = Math.Clamp(0.55f * glossNorm + 0.45f * MathF.Min(specNorm, 1.0f), 0f, 1.0f);
+
+        float roughness = Math.Clamp(0.46f - 0.30f * wetness, 0.14f, 0.48f);
+        float specular = Math.Clamp(0.24f + 0.76f * wetness * Math.Clamp(specNorm, 0.50f, 1.15f), 0.24f, 1.10f);
+        float normalDepth = Math.Clamp(0.48f + 0.62f * wetness, 0.45f, 1.15f);
+        float softDepth = Math.Clamp(0.60f - 0.24f * wetness, 0.34f, 0.65f);
+        return new LitParticleSurfaceParams(roughness, specular, normalDepth, softDepth);
+    }
+
+    /// <summary>
+    /// Evaluates the normalized log-power gloss mask curve used by PBR opaque/cutout shaders:
+    /// log2(1 + glossiness * glossMask) / log2(1 + glossiness), anchored in [0, 1].
+    /// Preserves low-alpha DXT3 gloss masks on high-Glossiness surfaces (e.g. 17/255 * 256)
+    /// without lifting zero-mask matte regions or pushing gloss-masked materials past base_roughness.
+    /// </summary>
+    public static float ComputeLogPowerGlossFactor(float glossiness, float glossMask)
+    {
+        float g = float.IsFinite(glossiness) && glossiness > 1f ? glossiness : 1f;
+        float m = Math.Clamp(float.IsFinite(glossMask) ? glossMask : 0f, 0f, 1f);
+        if (m <= 0f)
+            return 0f;
+        return Math.Clamp(MathF.Log2(1f + g * m) / MathF.Log2(1f + g), 0f, 1f);
+    }
+
+    /// <summary>
+    /// Returns true only when a material authors a genuine separate SpecularColorMap texture
+    /// distinct from its diffuse and normal maps (e.g. warm brass _specularinterior).
+    /// </summary>
+    public static bool HasDistinctSpecularColorMap(
+        int specularTextureRef,
+        int albedoTextureRef,
+        int normalTextureRef,
+        bool specularTextureIsDxt5n) =>
+        specularTextureRef > 0 &&
+        specularTextureRef != albedoTextureRef &&
+        specularTextureRef != normalTextureRef &&
+        !specularTextureIsDxt5n;
+
+    /// <summary>
+    /// Gates UE2 Subsurface transmission strictly on an explicit Subsurface texture while
+    /// rejecting architectural stone/marble materials and pathological pure-primary tints
+    /// (e.g. 1-Welcome marble_tile_01_Material SubsurfaceColor2x=(255,0,0)), enabling purely
+    /// light-driven backlit transmission on organic underwater fauna (GiantSquid, DeepSeaGrouper).
+    /// </summary>
+    public static SubsurfaceMaterialParameters ComputeSubsurfaceParameters(
+        int subsurfaceTextureRef,
+        UnrealColor subsurfaceColor,
+        bool isArchitecturalStoneOrTile)
+    {
+        if (subsurfaceTextureRef <= 0 || isArchitecturalStoneOrTile)
+            return new SubsurfaceMaterialParameters(false, 0f, 0f, 0f, 0f);
+
+        float r = Math.Clamp(subsurfaceColor.Rf, 0f, 1f);
+        float g = Math.Clamp(subsurfaceColor.Gf, 0f, 1f);
+        float b = Math.Clamp(subsurfaceColor.Bf, 0f, 1f);
+        float maxC = MathF.Max(r, MathF.Max(g, b));
+        float minC = MathF.Min(r, MathF.Min(g, b));
+        if (maxC <= 0.01f)
+            return new SubsurfaceMaterialParameters(false, 0f, 0f, 0f, 0f);
+
+        float saturation = (maxC - minC) / maxC;
+        if (saturation > 0.85f)
+            return new SubsurfaceMaterialParameters(false, 0f, 0f, 0f, 0f);
+
+        float strength = Math.Clamp(0.45f + maxC * 0.45f, 0.40f, 0.90f);
+        return new SubsurfaceMaterialParameters(true, r / maxC, g / maxC, b / maxC, strength);
+    }
+
+    /// <summary>
+    /// Identifies organic underwater fauna shaders (e.g. GiantSquid, Whale, DeepSeaGrouper, FishSchool)
+    /// that require wet dielectric roughness calibration rather than dry architectural concrete floors.
+    /// </summary>
+    public static bool IsWetSeaFaunaMaterial(
+        string? fullName,
+        bool hasValidatedSubsurface,
+        bool isStoneOrMetalOrCloth)
+    {
+        if (isStoneOrMetalOrCloth)
+            return false;
+        if (hasValidatedSubsurface)
+            return true;
+        if (string.IsNullOrWhiteSpace(fullName))
+            return false;
+        if (fullName.Contains("mask", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return fullName.Contains("squid", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("whale", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("grouper", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("wetfish", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("fishschool", StringComparison.OrdinalIgnoreCase) ||
+               fullName.Contains("shark", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Calibrates wet dielectric roughness and specular response for underwater sea fauna
+    /// from authored Glossiness and SpecularBrightness without turning skin metallic.
+    /// </summary>
+    public static WetFaunaSurfaceParameters ComputeWetSeaFaunaSurface(
+        float glossiness,
+        float specularBrightness)
+    {
+        float safeGloss = float.IsFinite(glossiness) && glossiness > 2f ? glossiness : 2f;
+        float safeSpec = float.IsFinite(specularBrightness) && specularBrightness > 0f ? specularBrightness : 0f;
+        float glossNorm = Math.Clamp(MathF.Log2(safeGloss) / 8.0f, 0f, 1f);
+        float specFactor = Math.Clamp(safeSpec / 2.5f, 0f, 1f);
+        float roughness = Math.Clamp(0.42f - glossNorm * 0.16f - specFactor * 0.06f, 0.22f, 0.44f);
+        float specular = Math.Clamp(0.28f + specFactor * 0.24f, 0.26f, 0.54f);
+        return new WetFaunaSurfaceParameters(roughness, specular);
     }
 }

@@ -1,3 +1,4 @@
+using DeepSea.Core;
 using DeepSea.Packages;
 using Godot;
 
@@ -225,6 +226,13 @@ public sealed class PackageEmitterPlayer
             {
                 root.QueueFree();
                 continue;
+            }
+
+            if (placed.SpecialLitChannel != 0)
+            {
+                GodotLevelBuilder.ApplyVisualLayersRecursive(
+                    root,
+                    Ue2PbrMaterialRules.ComputeSpecialLitActorLayers(placed.SpecialLitChannel));
             }
 
             root.Visible = startVisible;
@@ -731,7 +739,8 @@ public sealed class PackageEmitterPlayer
                                     MathF.Abs(sub.StartSpinMaxDegrees) > 1e-3f ||
                                     MathF.Abs(sub.SpinSpeedMinDegPerSec) > 1e-3f ||
                                     MathF.Abs(sub.SpinSpeedMaxDegPerSec) > 1e-3f;
-        if (sub.SpinParticles && !hasExplicitSpinRange && scaleMin > 0.88f)
+        bool keepUprightDirection = sub.DirectionUsage == ParticleDirectionUsage.Up;
+        if (sub.SpinParticles && !hasExplicitSpinRange && !keepUprightDirection && scaleMin > 0.88f)
             scaleMin *= 0.72f;
         bool fastBurst = oneShot && (sub.ParticlesPerSecond >= maxCount * 10f || (maxCount <= 4 && sub.ParticlesPerSecond >= maxCount * 2f));
         float explosiveness = DeepSea.Core.Ue2PbrMaterialRules.ComputeParticleExplosiveness(oneShot, fastBurst, maxCount, sub.ParticlesPerSecond);
@@ -784,7 +793,7 @@ public sealed class PackageEmitterPlayer
             float directionAngleOffset = sub.DirectionUsage == ParticleDirectionUsage.Right && MathF.Abs(dir.Y) > 0.7f
                 ? 90f
                 : 0f;
-            if (!hasExplicitSpinRange && directionAngleOffset == 0f)
+            if (!hasExplicitSpinRange && directionAngleOffset == 0f && !keepUprightDirection)
             {
                 p.AngleMin = -22f;
                 p.AngleMax = 22f;
@@ -992,9 +1001,14 @@ public sealed class PackageEmitterPlayer
             return _materialCache[key] = opaqueMat;
         }
 
+        // Dynamic normal-mapped non-emissive translucent effects (e.g. Int_YBubbles using
+        // HeavyBubbles_Shader) must route through ParticleAlphaLit so they shade with ambient/direct
+        // light and normal detail instead of glowing as unshaded white blobs.
+        bool isDynamicNormalMappedTranslucent = isDynamicEffect &&
+                                                resolvedMat is { NormalTextureRef: > 0, EmissionTextureRef: 0 };
         bool useLitAlpha = effectiveBlend != EmitterBlendMode.Additive &&
-                           wantsLit &&
-                           !isDynamicEffect &&
+                           (wantsLit || isDynamicNormalMappedTranslucent) &&
+                           (!isDynamicEffect || isDynamicNormalMappedTranslucent) &&
                            resolvedMat is { EmissionTextureRef: 0 } &&
                            _alphaLitShader is not null;
         bool useLitAdd = effectiveBlend == EmitterBlendMode.Additive &&
@@ -1102,7 +1116,14 @@ public sealed class PackageEmitterPlayer
                 shMat.SetShaderParameter("has_normal_tex", normTex is not null);
                 if (normTex is not null)
                 {
+                    var surf = Ue2PbrMaterialRules.ComputeLitParticleSurfaceParams(
+                        resolvedMat?.Glossiness ?? 0f,
+                        resolvedMat?.SpecularBrightness ?? 0f);
                     shMat.SetShaderParameter("normal_tex", normTex);
+                    shMat.SetShaderParameter("particle_roughness", surf.Roughness);
+                    shMat.SetShaderParameter("particle_specular", surf.Specular);
+                    shMat.SetShaderParameter("normal_map_depth", surf.NormalDepth);
+                    shMat.SetShaderParameter("soft_depth_dist", surf.SoftDepthMeters);
                     shMat.RenderPriority = 3;
                 }
             }

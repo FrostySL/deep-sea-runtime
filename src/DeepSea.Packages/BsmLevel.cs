@@ -23,6 +23,7 @@ public sealed record PlacedMeshInstance(
     public IReadOnlyList<MaterialLightBinding>? MaterialLightBindings { get; init; }
     public string? Tag { get; init; }
     public string? AttachTag { get; init; }
+    public int SpecialLitChannel { get; init; }
 
     public int EffectiveMaterialRef(StaticMeshSection section)
     {
@@ -44,6 +45,7 @@ public sealed record PlacedSkeletalInstance(
     public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? Tag { get; init; }
     public string? AttachTag { get; init; }
+    public int SpecialLitChannel { get; init; }
     public IReadOnlyList<ActorAttachment> Attachments { get; init; } = [];
     public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
     public string? StartingPoseAnimation { get; init; }
@@ -158,6 +160,7 @@ public sealed record LevelDoor(
     public IReadOnlyList<int> MaterialOverrideRefs { get; init; } = [];
     public string? OpenAnimationName { get; init; }
     public string? CloseAnimationName { get; init; }
+    public int SpecialLitChannel { get; init; }
     public bool CanBeUsed { get; init; } = true;
     public bool BlocksPlayers { get; init; } = true;
     public string? OpenSoundSchema { get; init; }
@@ -222,6 +225,34 @@ public sealed record LevelSoundZone(
     float RadiusMeters,
     string? Schema1,
     string? Schema2);
+
+/// <summary>A placed Engine.xWeatherEffect actor (e.g. OceanBrineWeather) driving zone-scoped ambient particles.</summary>
+public sealed record PlacedWeatherEffect(
+    int ActorExportRef,
+    string ActorName,
+    string ClassName,
+    string? Label,
+    Vector3 Position,
+    int ZoneNumber,
+    byte WeatherType,
+    int NumParticles,
+    float MaxEyeDistanceMeters,
+    float SpawnDistanceMeters,
+    float FadeInDistanceMeters,
+    float MinClipDistanceMeters,
+    float SpeedMinMetersPerSec,
+    float SpeedMaxMetersPerSec,
+    float LifeMinSeconds,
+    float LifeMaxSeconds,
+    float SizeMinMeters,
+    float SizeMaxMeters,
+    Vector3 SpawnVelocity,
+    int NumCols,
+    int NumRows,
+    bool OnlyPlayInZone,
+    bool Unlit,
+    int MaterialRef,
+    float DrawScale);
 
 public enum EnemySpawnKind { Splicer, Turret, SecurityBot, BigDaddy }
 
@@ -335,6 +366,7 @@ public sealed record BsmLevelData(
     public IReadOnlyList<PlacedEmitterActor> PlacedEmitters { get; init; } = [];
     public IReadOnlyDictionary<string, EffectEmitterTemplate> EffectEmitters { get; init; } =
         new Dictionary<string, EffectEmitterTemplate>(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyList<PlacedWeatherEffect> WeatherEffects { get; init; } = [];
 
     public LevelPlayerStart? SelectPrimaryPlayerStart() =>
         PlayerStarts.Find(start => start.Enabled && !start.IsBacktrack) ??
@@ -731,6 +763,9 @@ public static class BsmLevelLoader
         var defaults = CreateClassDefaultsReader(GetOriginalRoot(pkg.FilePath));
         var externalRefs = new Dictionary<PackageObjectReference, int>();
         var textureOwners = new Dictionary<int, PackageObjectReference>();
+        const int ImportedTextureAliasBase = 1 << 29;
+        var importedTextureAliases = new Dictionary<int, int>();
+        var importedTextureAliasByLevelId = new Dictionary<int, int>();
         var externalMaterials = new Dictionary<UnrealPackage,
             (Dictionary<int, ResolvedMaterial> Materials, Dictionary<int, (int W, int H)> TextureSizes)>();
 
@@ -808,6 +843,7 @@ public static class BsmLevelLoader
         LevelAtmosphere? atmosphere = null;
         var volumes = new List<LevelVolume>(64);
         var zones = new List<ZoneAtmosphereProfile>(32);
+        var weatherEffects = new List<PlacedWeatherEffect>(8);
         SkyZoneInfoData? skyZone = null;
         var volumeReader = new VolumeReader(defaults);
         var zoneNumberByActor = VolumeReader.BuildZoneNumberMap(bspModel);
@@ -947,6 +983,62 @@ public static class BsmLevelLoader
                 continue;
             }
 
+            if (cls.Equals("xWeatherEffect", StringComparison.OrdinalIgnoreCase) ||
+                defaults.IsDerivedFrom(pkg, exp.ClassIndex, "xWeatherEffect"))
+            {
+                var effMeta = actorInfo?.EffectiveProperties ?? defaults.ResolveActor(pkg, exp, props);
+                var effProps = effMeta.Properties;
+                var wloc = effProps.GetVector3("Location") ?? props.GetVector3("Location") ?? Vector3.Zero;
+                var wpos = UnrealCoords.ToGodotPoint(wloc);
+                int wZone = BspModelReader.FindZoneNumberAt(bspModel, wpos);
+                byte weatherType = (byte)Math.Clamp(effProps.GetInt("WeatherType", 1), 0, 255);
+                int numParticles = Math.Clamp(effProps.GetInt("numParticles", 200), 1, 2048);
+                float maxEyeDist = MathF.Max(0.5f, effProps.GetFloat("maxPclEyeDist", 590f) * UnrealCoords.UnitToMeters);
+                float spawnDist = MathF.Max(1.0f, effProps.GetFloat("SpawnDistance", 1000f) * UnrealCoords.UnitToMeters);
+                float fadeInDist = MathF.Max(0f, effProps.GetFloat("FadeInDistance", 0f) * UnrealCoords.UnitToMeters);
+                float minClipDist = MathF.Max(0f, effProps.GetFloat("MinClipDistance", 0f) * UnrealCoords.UnitToMeters);
+                var (speedMinUu, speedMaxUu) = ReadRangeStruct(effMeta.GetPropertyOwner("speed") ?? pkg, effProps, "speed", 5f, 10f);
+                var (lifeMin, lifeMax) = ReadRangeStruct(effMeta.GetPropertyOwner("Life") ?? pkg, effProps, "Life", 5f, 6f);
+                var (sizeMinUu, sizeMaxUu) = ReadRangeStruct(effMeta.GetPropertyOwner("Size") ?? pkg, effProps, "Size", 100f, 200f);
+                var rawSpawnVel = effProps.GetVector3("spawnVel") ?? new Vector3(0f, 0f, -1f);
+                var spawnVel = UnrealCoords.ToGodotPoint(rawSpawnVel);
+                int numCols = Math.Max(1, (int)MathF.Round(effProps.GetFloat("numCols", effProps.GetInt("numCols", 1))));
+                int numRows = Math.Max(1, (int)MathF.Round(effProps.GetFloat("numRows", effProps.GetInt("numRows", 1))));
+                bool onlyInZone = effProps.GetBool("OnlyPlayInZone", false);
+                bool unlit = effProps.GetBool("bUnlit", true);
+                float wDrawScale = effProps.GetFloat("DrawScale", 1f);
+                if (!float.IsFinite(wDrawScale) || MathF.Abs(wDrawScale) < 1e-4f) wDrawScale = 1f;
+                var skinMats = LoadSkinMaterials(effMeta);
+                int matRef = skinMats.FirstOrDefault(id => id > 0);
+                weatherEffects.Add(new PlacedWeatherEffect(
+                    exp.Index,
+                    exp.Name,
+                    cls,
+                    actorLabel,
+                    wpos,
+                    wZone,
+                    weatherType,
+                    numParticles,
+                    maxEyeDist,
+                    spawnDist,
+                    fadeInDist,
+                    minClipDist,
+                    MathF.Max(0.01f, speedMinUu * UnrealCoords.UnitToMeters),
+                    MathF.Max(0.01f, speedMaxUu * UnrealCoords.UnitToMeters),
+                    MathF.Max(0.25f, lifeMin),
+                    MathF.Max(0.25f, lifeMax),
+                    MathF.Max(0.02f, sizeMinUu * UnrealCoords.UnitToMeters),
+                    MathF.Max(0.02f, sizeMaxUu * UnrealCoords.UnitToMeters),
+                    spawnVel,
+                    numCols,
+                    numRows,
+                    onlyInZone,
+                    unlit,
+                    matRef,
+                    wDrawScale));
+                continue;
+            }
+
             if (cls.Equals("SoundMarker", StringComparison.OrdinalIgnoreCase) ||
                 cls.Equals("AmbientSound", StringComparison.OrdinalIgnoreCase))
             {
@@ -975,7 +1067,8 @@ public static class BsmLevelLoader
                 bool locked = props.GetBool("bLocked", false);
                 doors.Add(new LevelDoor(exp.Index, exp.Name, cls, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(dloc), dyaw, width, height, locked)
                 {
-                    BlocksPlayers = sceneProps.GetBool("bBlockPlayers", true)
+                    BlocksPlayers = sceneProps.GetBool("bBlockPlayers", true),
+                    SpecialLitChannel = sceneProps.GetInt("SpecialLitChannel", 0)
                 });
             }
             else if (TryClassifyEnemySpawn(cls) is { } ekind && props.GetVector3("Location") is { } eloc)
@@ -1032,7 +1125,8 @@ public static class BsmLevelLoader
                 MaterialOverrideRefs = LoadSkinMaterials(actorInfo?.EffectiveProperties),
                 MaterialLightBindings = ReadMaterialLightBindings(pkg, defaults, sceneProps),
                 AttachTag = ReadCleanName(sceneProps, "AttachTag"),
-                Tag = ReadCleanName(sceneProps, "Tag")
+                Tag = ReadCleanName(sceneProps, "Tag"),
+                SpecialLitChannel = sceneProps.GetInt("SpecialLitChannel", 0)
             });
         }
 
@@ -1062,7 +1156,8 @@ public static class BsmLevelLoader
                         MaterialOverrideRefs = LoadSkinMaterials(info.EffectiveProperties),
                         MaterialLightBindings = ReadMaterialLightBindings(pkg, defaults, props),
                         AttachTag = ReadCleanName(props, "AttachTag"),
-                        Tag = ReadCleanName(props, "Tag")
+                        Tag = ReadCleanName(props, "Tag"),
+                        SpecialLitChannel = props.GetInt("SpecialLitChannel", 0)
                     });
                 }
             }
@@ -1157,7 +1252,8 @@ public static class BsmLevelLoader
                 ScriptedSequenceSteps = info.ScriptedSequenceSteps,
                 StartingPoseAnimation = ReadStartingAnimation(effective.GetPropertyOwner("StartingPose") ?? pkg,
                     effective.Properties) ?? ReadCleanName(effective.Properties, "DefaultAnimation"),
-                VisualMeshOriginMeters = visualOrigin
+                VisualMeshOriginMeters = visualOrigin,
+                SpecialLitChannel = effective.Properties.GetInt("SpecialLitChannel", 0)
             });
         }
 
@@ -1287,7 +1383,7 @@ public static class BsmLevelLoader
         // 3) Resolve all BSP materials and build BSP render + collision geometry
         foreach (var surf in bspModel.Surfaces)
             if (surf.MaterialRef > 0)
-                MaterialReader.Resolve(pkg, surf.MaterialRef, materials, textureSizes);
+                MaterialReader.Resolve(pkg, surf.MaterialRef, materials, textureSizes, resolveExternalTexture: ResolveImportTexture);
 
         var (bspSurfaces, bspCollision) = BspModelReader.BuildGeometry(bspModel, matRef =>
         {
@@ -1452,7 +1548,8 @@ public static class BsmLevelLoader
             Zones = zones,
             SkyZone = skyZone,
             PlacedEmitters = placedEmitters,
-            EffectEmitters = effectEmitters
+            EffectEmitters = effectEmitters,
+            WeatherEffects = weatherEffects
         };
 
         LevelDoor WithDoorMetadata(LevelDoor door, ActorPlacementMetadata info)
@@ -1491,7 +1588,8 @@ public static class BsmLevelLoader
                 BlocksPlayers = blocksPlayers,
                 OpenSoundSchema = openSchema,
                 CloseSoundSchema = closeSchema,
-                ScriptedSequenceSteps = info.ScriptedSequenceSteps
+                ScriptedSequenceSteps = info.ScriptedSequenceSteps,
+                SpecialLitChannel = fullDoorProps.GetInt("SpecialLitChannel", door.SpecialLitChannel)
             };
         }
 
@@ -1903,14 +2001,15 @@ public static class BsmLevelLoader
             if (materials.ContainsKey(id)) return id;
             if (source.Package == pkg)
             {
-                MaterialReader.Resolve(pkg, source.Index, materials, textureSizes);
+                MaterialReader.Resolve(pkg, source.Index, materials, textureSizes, resolveExternalTexture: ResolveImportTexture);
                 return id;
             }
 
             // Keep the material reader's caches in their native package index space.
             if (!externalMaterials.TryGetValue(source.Package, out var cache))
                 externalMaterials[source.Package] = cache = (new(), new());
-            var material = MaterialReader.Resolve(source.Package, source.Index, cache.Materials, cache.TextureSizes);
+            var material = MaterialReader.Resolve(source.Package, source.Index, cache.Materials, cache.TextureSizes,
+                resolveExternalTexture: ResolveExternalPackageImportTexture);
             materials[id] = material with
             {
                 ExportRef = id,
@@ -1922,18 +2021,58 @@ public static class BsmLevelLoader
                 EmissionTextureRef = MapTexture(material.EmissionTextureRef),
                 EmissiveMaskRef = MapTexture(material.EmissiveMaskRef),
                 OpacityTextureRef = MapTexture(material.OpacityTextureRef),
-                RimTextureRef = MapTexture(material.RimTextureRef)
+                RimTextureRef = MapTexture(material.RimTextureRef),
+                DustTextureRef = MapTexture(material.DustTextureRef),
+                SubsurfaceTextureRef = MapTexture(material.SubsurfaceTextureRef),
+                SubsurfaceMaskRef = MapTexture(material.SubsurfaceMaskRef)
             };
             return id;
 
             int MapTexture(int textureRef)
             {
                 if (textureRef <= 0) return 0;
+                if (importedTextureAliases.TryGetValue(textureRef, out int importedId)) return importedId;
                 var texture = new PackageObjectReference(source.Package, textureRef);
                 int textureId = LevelRef(texture);
                 textureOwners.TryAdd(textureId, texture);
                 return textureId;
             }
+        }
+
+        int ResolveExternalPackageImportTexture(UnrealPackage owner, int importRef)
+        {
+            int levelTextureId = ResolveImportTexture(owner, importRef);
+            if (levelTextureId <= 0) return 0;
+            if (!importedTextureAliasByLevelId.TryGetValue(levelTextureId, out int alias))
+            {
+                alias = ImportedTextureAliasBase + importedTextureAliases.Count;
+                importedTextureAliases[alias] = levelTextureId;
+                importedTextureAliasByLevelId[levelTextureId] = alias;
+            }
+            return alias;
+        }
+
+        int ResolveImportTexture(UnrealPackage owner, int importRef)
+        {
+            if (importRef >= 0) return importRef;
+            var resolved = defaults.ResolveExportWithFallbackPackages(new(owner, importRef), pkg, "ShockGame", "ShockAI", "Engine");
+            if (resolved is not { Index: > 0 } ext) return 0;
+            var extExp = ext.Package.GetExport(ext.Index);
+            if (extExp is null) return 0;
+            string extCls = ext.Package.GetClassName(extExp);
+            if (extCls.Equals("Texture", StringComparison.OrdinalIgnoreCase))
+            {
+                int textureId = LevelRef(ext);
+                textureOwners.TryAdd(textureId, ext);
+                return textureId;
+            }
+            if (MaterialReader.IsMaterialClass(extCls))
+            {
+                int matId = LoadMeshMaterial(ext.Package, ext.Index);
+                if (matId > 0 && materials.TryGetValue(matId, out var resolvedMat))
+                    return resolvedMat.AlbedoTextureRef > 0 ? resolvedMat.AlbedoTextureRef : resolvedMat.EmissionTextureRef;
+            }
+            return 0;
         }
 
         // Additional package exports get level-only keys beyond the map's own export range.
@@ -1969,7 +2108,10 @@ public static class BsmLevelLoader
                 EmissionTextureRef = OriginalRef(material.EmissionTextureRef),
                 EmissiveMaskRef = OriginalRef(material.EmissiveMaskRef),
                 OpacityTextureRef = OriginalRef(material.OpacityTextureRef),
-                RimTextureRef = OriginalRef(material.RimTextureRef)
+                RimTextureRef = OriginalRef(material.RimTextureRef),
+                DustTextureRef = OriginalRef(material.DustTextureRef),
+                SubsurfaceTextureRef = OriginalRef(material.SubsurfaceTextureRef),
+                SubsurfaceMaskRef = OriginalRef(material.SubsurfaceMaskRef)
             };
         }
 
@@ -1995,7 +2137,8 @@ public static class BsmLevelLoader
     private static int[] MaterialTextureRefs(ResolvedMaterial material) =>
     [
         material.AlbedoTextureRef, material.NormalTextureRef, material.SpecularTextureRef, material.SpecularMaskRef,
-        material.GlossMaskRef, material.EmissionTextureRef, material.EmissiveMaskRef, material.OpacityTextureRef, material.RimTextureRef
+        material.GlossMaskRef, material.EmissionTextureRef, material.EmissiveMaskRef, material.OpacityTextureRef, material.RimTextureRef,
+        material.DustTextureRef, material.SubsurfaceTextureRef, material.SubsurfaceMaskRef
     ];
 
     internal static float ReadYaw(PropertyBag properties)
@@ -2350,6 +2493,31 @@ public static class BsmLevelLoader
                                 isClose ? (existing.Close ?? schema) : existing.Close);
         }
         return map;
+    }
+
+    private static (float Min, float Max) ReadRangeStruct(
+        UnrealPackage owner,
+        PropertyBag props,
+        string name,
+        float defaultMin,
+        float defaultMax)
+    {
+        if (!props.TryGet(name, out var val) || val.Kind != PropertyKind.Struct || val.RawBytes.Length == 0)
+            return (defaultMin, defaultMax);
+        try
+        {
+            var reader = new UnrealReader(val.RawBytes);
+            var bag = PropertyReader.ReadTaggedProperties(owner, ref reader);
+            float min = bag.GetFloat("Min", defaultMin);
+            float max = bag.GetFloat("Max", defaultMax);
+            if (!float.IsFinite(min)) min = defaultMin;
+            if (!float.IsFinite(max)) max = defaultMax;
+            return min <= max ? (min, max) : (max, min);
+        }
+        catch (InvalidDataException)
+        {
+            return (defaultMin, defaultMax);
+        }
     }
 
     /// <summary>Counts action, reaction and message classes across the discovered campaign maps.</summary>

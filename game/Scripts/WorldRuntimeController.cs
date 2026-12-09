@@ -149,6 +149,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public RootMotionLibrary RootMotionLibrary { get; }
     public WorldEffectsDirector EffectsDirector { get; }
     public PackageEmitterPlayer PackageEmitters { get; }
+    private readonly WeatherEffectRuntime _weatherEffects;
     public WorldEffectsRenderer EffectsRenderer { get; }
     public EffectsCatalog EffectsCatalog { get; }
     public LocalizationReader Localization { get; }
@@ -272,6 +273,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         PackageEmitters = new PackageEmitterPlayer(levelRoot);
         EffectsRenderer = new WorldEffectsRenderer(levelRoot, PackageEmitters, level.EffectEmitters);
         PackageEmitters.BuildPlacedEmitters(level, matFactory, sharedStaticMeshes);
+        _weatherEffects = new WeatherEffectRuntime(levelRoot, level, matFactory);
         EffectsDirector.VisualEffectStarted += OnVisualEffectStarted;
         EffectsDirector.VisualEffectStopped += OnVisualEffectStopped;
         EffectsDirector.SoundEffectStopRequested += _audio.StopWorldSound;
@@ -642,6 +644,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 LightEnergy = enabled ? baseEnergy : 0f,
                 OmniRange = range,
                 OmniAttenuation = scaling.AttenuationOverride ?? GodotLevelBuilder.OmniAttenuation(range),
+                LightVolumetricFogEnergy = !string.IsNullOrWhiteSpace(binding.AttachmentBone) ? 0f : 1f,
                 ShadowEnabled = scaling.EnableShadows,
                 OmniShadowMode = OmniLight3D.ShadowMode.Cube,
                 ShadowBias = 0.03f,
@@ -755,6 +758,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 SpotAngle = GodotLevelBuilder.SpotAngle(spec.ConeDegrees),
                 SpotAttenuation = scaling.AttenuationOverride ?? GodotLevelBuilder.SpotAttenuation(range),
                 SpotAngleAttenuation = scaling.SpotAngleAttenuationOverride ?? 1.0f,
+                LightVolumetricFogEnergy = scaling.VolumetricFogEnergy,
+                ShadowEnabled = scaling.EnableShadows,
+                ShadowBias = 0.05f,
+                ShadowNormalBias = 1.25f,
+                ShadowBlur = 1.6f,
                 Basis = Basis.FromEuler(new Vector3(0f, -MathF.PI * 0.5f, 0f)),
                 Visible = enabled
             }
@@ -807,7 +815,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var levelLight = new LevelLight(
             lightRef, label, isSpot ? LevelLightKind.Spot : LevelLightKind.Omni,
             System.Numerics.Vector3.Zero, System.Numerics.Vector3.UnitZ,
-            spec.Color, brightness, range, spec.ConeDegrees, CastShadows: false)
+            spec.Color, brightness, range, spec.ConeDegrees, CastShadows: scaling.EnableShadows)
         {
             LightType = spec.LightType,
             LightPeriod = spec.LightPeriod,
@@ -928,6 +936,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         // Update particle/visual effects after setpiece root motion & bone sockets advance
         // so socket-followed world emitters track moving vehicles with zero frame lag.
         EffectsRenderer.Update(dt, camPos);
+        _weatherEffects.Update(dt, camPos, AtmosphereDirector.ActiveZoneNumber, AtmosphereDirector.FogColor);
 
         _movers.Advance(dt, playerPos, playerFloorRid, VehicleDirector.IsAttachedToVehicle ? null : carryPlayer);
 
@@ -1939,6 +1948,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             EffectsDirector.StopAll();
         LatestCameraFeedback = EffectsDirector.Update(0f);
         ResetLightsToInitial();
+        _weatherEffects.Reset();
         if (save.ActorStateSnapshot is not null)
         {
             ActorStateDirector.RestoreSnapshot(save.ActorStateSnapshot);

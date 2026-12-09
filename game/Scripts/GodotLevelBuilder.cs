@@ -333,7 +333,8 @@ public static class GodotLevelBuilder
                     Name = inst.ActorName,
                     Mesh = layout.Mesh,
                     Transform = xform,
-                    Visible = inst.Visible
+                    Visible = inst.Visible,
+                    Layers = Ue2PbrMaterialRules.ComputeSpecialLitActorLayers(inst.SpecialLitChannel)
                 };
                 bool castsShadow = false;
                 bool hasLightBeam = false;
@@ -450,7 +451,8 @@ public static class GodotLevelBuilder
                 {
                     Name = sk.ActorName,
                     Mesh = skMesh,
-                    Transform = xform
+                    Transform = xform,
+                    Layers = Ue2PbrMaterialRules.ComputeSpecialLitActorLayers(sk.SpecialLitChannel)
                 };
                 propsRoot.AddChild(mi);
                 RegisterNode(sk.ActorExportRef, mi);
@@ -710,7 +712,7 @@ public static class GodotLevelBuilder
                 : (isNightOceanCompactFixture
                     ? compactFixture.RangeMeters
                     : (isDeepSeaVistaLight
-                        ? Math.Clamp(l.RangeMeters * 1.45f, 1.5f, 120f)
+                        ? Math.Clamp(l.RangeMeters * Ue2PbrMaterialRules.ComputeLongVistaRangeScale(l.RangeMeters), 1.5f, 120f)
                         : (isDenseUnderwaterLight
                             ? Math.Clamp(l.RangeMeters, 1.5f, 26f)
                             : (isNightOceanLight
@@ -718,15 +720,19 @@ public static class GodotLevelBuilder
                                 : Math.Clamp(l.RangeMeters * (isExtendedLight ? 1.35f : 1.18f),
                                     1.5f, isExtendedLight ? 56f : 34f)))));
             bool initialEnabled = l.LightType != 0 && l.Brightness > Ue2PbrMaterialRules.DormantLightBrightnessThreshold;
-            float vistaEnergyMult = isDeepSeaVistaLight
-                ? Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot)
-                : (isNightOceanCompactFixture ? compactFixture.EnergyMultiplier : 1f);
+            float vistaEnergyMult = ComputePlacedLightEnergyScale(l, lightZone);
             float energy = initialEnabled
                 ? (isDirectional ? DirectionalEnergy(l.Brightness) : OmniEnergy(l.Brightness) * vistaEnergyMult)
                 : 0f;
             float effectiveEnergy = isSpot && initialEnabled ? SpotEnergy(l.Brightness) * vistaEnergyMult : energy;
             bool enableShadow = shadowedLights < MaxShadowedLights && initialEnabled && l.CastShadows &&
                                 l.RangeMeters >= 4.0f && effectiveEnergy >= 0.85f;
+            uint lightCullMask = Ue2PbrMaterialRules.ComputeSpecialLitLightCullMask(l.SpecialLitChannel);
+            float volFogEnergy = l.SpecialLitChannel != 0
+                ? 0f
+                : (isDeepSeaVistaLight
+                    ? Ue2PbrMaterialRules.ComputeDeepSeaVistaVolumetricFogEnergy(isSpot, enableShadow, l.RangeMeters, l.SpecialLitChannel)
+                    : (isNightOceanCompactFixture ? compactFixture.VolumetricFogEnergy : 1.0f));
 
             Light3D placedLightNode;
             if (isDirectional)
@@ -771,6 +777,8 @@ public static class GodotLevelBuilder
                         ? Ue2PbrMaterialRules.ComputeLongVistaSpotAttenuation(l.RangeMeters, projectorTex is not null)
                         : SpotAttenuation(l.RangeMeters, l.IsHeroBeacon, projectorTex is not null),
                     LightProjector = projectorTex,
+                    LightCullMask = lightCullMask,
+                    LightVolumetricFogEnergy = volFogEnergy,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
                     Visible = initialEnabled,
@@ -804,7 +812,8 @@ public static class GodotLevelBuilder
                             ? compactFixture.Attenuation
                             : OmniAttenuation(l.RangeMeters, l.IsHeroBeacon)),
                     LightSpecular = isNightOceanCompactFixture ? compactFixture.SpecularScale : 0.5f,
-                    LightVolumetricFogEnergy = isNightOceanCompactFixture ? compactFixture.VolumetricFogEnergy : 1.0f,
+                    LightCullMask = lightCullMask,
+                    LightVolumetricFogEnergy = volFogEnergy,
                     OmniShadowMode = OmniLight3D.ShadowMode.DualParaboloid,
                     ShadowEnabled = enableShadow,
                     ShadowBlur = 1.3f,
@@ -1018,7 +1027,7 @@ public static class GodotLevelBuilder
         Color lightColor)
     {
         bool active = enabled && float.IsFinite(brightness) && brightness > 0.01f;
-        float staticMult = active ? Math.Clamp(brightness * 1.15f, 0.35f, 3.0f) : 0.0f;
+        float staticMult = active ? Math.Clamp(brightness * 1.35f, 0.35f, 4.2f) : 0.0f;
         float dynScale = active ? Math.Clamp(brightness * 1.4f, 0.45f, 3.2f) : 0.0f;
         var tint = new Vector3(lightColor.R, lightColor.G, lightColor.B);
         var dynColor = active ? tint * dynScale : Vector3.Zero;
@@ -1188,6 +1197,9 @@ public static class GodotLevelBuilder
             environment.VolumetricFogAlbedo = uwFog;
             environment.VolumetricFogEmission = new Color(uwFog.R * 0.42f, uwFog.G * 0.50f, uwFog.B * 0.45f);
             environment.VolumetricFogEmissionEnergy = 0.26f;
+            environment.VolumetricFogGIInject = 1.0f;
+            environment.VolumetricFogAmbientInject = 0.0f;
+            environment.VolumetricFogAnisotropy = 0.55f;
             environment.VolumetricFogSkyAffect = 0.0f;
             environment.FogEnabled = true;
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
@@ -1212,33 +1224,42 @@ public static class GodotLevelBuilder
             if (!suppressOutdoorAmbient && (ambientColor.R + ambientColor.G + ambientColor.B) < 24)
             {
                 // Deep-sea city vistas author zero interior ambient and rely on restrained abyssal
-                // turquoise scattering so foreground towers keep ominous silhouette contrast while
-                // authored vista lights illuminate neon signs, sculptures and skybridges cleanly.
-                environment.AmbientLightColor = new Color(0.26f, 0.40f, 0.37f);
-                environment.AmbientLightEnergy = 0.78f;
+                // turquoise scattering so foreground towers keep dramatic Art Deco silhouette contrast
+                // while authored vista lights illuminate neon signs, sculptures and skybridges cleanly.
+                environment.AmbientLightColor = new Color(0.24f, 0.38f, 0.35f);
+                environment.AmbientLightEnergy = 0.50f;
             }
             // Match open ocean background seamlessly to per-pixel depth fog at authentic mid-dark
-            // abyssal luminance (0.88 energy) so canyon upwelling glows brighter than upper mist,
-            // and disable coarse volumetric froxels so distant cavern enclosures dissolve cleanly.
+            // abyssal luminance (0.88 energy). Apply range-limited Forward+ volumetric fog to both
+            // scene geometry and sky (VolumetricFogSkyAffect = 1.0) with extinction-compensated
+            // horizon/depth-fog energy so active spotlights scatter shafts cleanly while 555m+
+            // backdrop enclosures dissolve seamlessly into the ocean horizon with zero cutout seam.
+            const float volDensityVista = 0.0045f;
+            const float volLengthVista = 115f;
+            float horizonEnergy = Ue2PbrMaterialRules.ComputeDeepSeaVistaHorizonEnergy(0.88f, volDensityVista, volLengthVista);
             environment.BackgroundColor = vistaFog;
-            environment.BackgroundEnergyMultiplier = 0.88f;
+            environment.BackgroundEnergyMultiplier = horizonEnergy;
             environment.VolumetricFogAlbedo = vistaFog;
             environment.VolumetricFogEmission = Colors.Black;
             environment.VolumetricFogEmissionEnergy = 0.0f;
-            environment.VolumetricFogDensity = 0.0f;
-            environment.VolumetricFogLength = 185f;
-            environment.VolumetricFogSkyAffect = 0.0f;
+            environment.VolumetricFogGIInject = 0.0f;
+            environment.VolumetricFogAmbientInject = 0.0f;
+            environment.VolumetricFogDensity = volDensityVista;
+            environment.VolumetricFogAnisotropy = 0.68f;
+            environment.VolumetricFogDetailSpread = 2.0f;
+            environment.VolumetricFogLength = volLengthVista;
+            environment.VolumetricFogSkyAffect = 1.0f;
             environment.FogEnabled = true;
             environment.FogMode = Godot.Environment.FogModeEnum.Depth;
             environment.FogLightColor = vistaFog;
-            environment.FogLightEnergy = 0.88f;
-            // Balanced deep-sea vista extinction keeps moody turquoise-green haze, preserves central
-            // Art Deco hero skyscraper silhouettes and glowing cyan windows (~400..455m), and reaches
-            // full (100%) extinction at ~545m so ultra-distant hulls and windows dissolve together.
+            environment.FogLightEnergy = horizonEnergy;
+            // Balanced deep-sea vista extinction starts close to authored FogStartMeters so foreground,
+            // mid-ground neon canyon, and distant hero towers separate cleanly into depth layers while
+            // reaching full extinction around ~555..575m.
             environment.FogDensity = 1.0f;
-            environment.FogDepthBegin = MathF.Max(35.0f, safeStart);
+            environment.FogDepthBegin = MathF.Max(10.0f, safeStart);
             environment.FogDepthEnd = Math.Clamp(safeEnd * 0.282f, 555f, 575f);
-            environment.FogDepthCurve = 1.42f;
+            environment.FogDepthCurve = 1.48f;
             environment.FogSkyAffect = 1.0f;
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.DeepSeaVista);
         }
@@ -1263,7 +1284,14 @@ public static class GodotLevelBuilder
                 environment.VolumetricFogDensity = 0.0005f;
                 environment.VolumetricFogLength = 72f;
             }
+            else
+            {
+                environment.VolumetricFogEmissionEnergy = 0.10f;
+            }
             ApplyReflectionSkyTuning(environment, isOutdoorNightOcean ? ReflectionSkyMode.OutdoorNightOcean : ReflectionSkyMode.Default);
+            environment.VolumetricFogGIInject = 1.0f;
+            environment.VolumetricFogAmbientInject = 0.0f;
+            environment.VolumetricFogAnisotropy = 0.55f;
             environment.VolumetricFogSkyAffect = 0.0f;
             environment.BackgroundColor = new Color(0.008f, 0.020f, 0.026f);
             environment.FogEnabled = true;
@@ -1288,6 +1316,10 @@ public static class GodotLevelBuilder
         {
             skyZone?.SetUnderwaterFog(0f, Colors.Black);
             ApplyReflectionSkyTuning(environment, ReflectionSkyMode.Default);
+            environment.VolumetricFogEmissionEnergy = 0.10f;
+            environment.VolumetricFogGIInject = 1.0f;
+            environment.VolumetricFogAmbientInject = 0.0f;
+            environment.VolumetricFogAnisotropy = 0.55f;
             environment.VolumetricFogSkyAffect = 0.0f;
             environment.BackgroundColor = new Color(0.008f, 0.020f, 0.026f);
             environment.BackgroundEnergyMultiplier = 1.0f;
@@ -1418,11 +1450,11 @@ public static class GodotLevelBuilder
 
             GlowEnabled = true,
             GlowNormalized = true,
-            GlowIntensity = 0.42f,
-            GlowStrength = 0.78f,
-            GlowBloom = 0.14f,
-            GlowHdrThreshold = 1.15f,
-            GlowHdrScale = 1.8f,
+            GlowIntensity = 0.56f,
+            GlowStrength = 0.88f,
+            GlowBloom = 0.10f,
+            GlowHdrThreshold = 1.02f,
+            GlowHdrScale = 2.0f,
             GlowBlendMode = Godot.Environment.GlowBlendModeEnum.Screen,
 
             SsaoEnabled = true,
@@ -1455,11 +1487,12 @@ public static class GodotLevelBuilder
             VolumetricFogLength = 38f,
             VolumetricFogSkyAffect = 0.0f,
         };
-        env.SetGlowLevel(1, 0.35f);
-        env.SetGlowLevel(2, 0.75f);
-        env.SetGlowLevel(3, 0.65f);
-        env.SetGlowLevel(4, 0.35f);
-        env.SetGlowLevel(5, 0.15f);
+        env.SetGlowLevel(1, 0.45f);
+        env.SetGlowLevel(2, 0.85f);
+        env.SetGlowLevel(3, 0.75f);
+        env.SetGlowLevel(4, 0.45f);
+        env.SetGlowLevel(5, 0.22f);
+        env.SetGlowLevel(6, 0.08f);
         return env;
     }
 
@@ -1541,6 +1574,36 @@ public static class GodotLevelBuilder
         IReadOnlyList<ZoneAtmosphereProfile> zones,
         IReadOnlyDictionary<int, ZoneAtmosphereProfile> zonesByNumber) =>
         light.Kind != LevelLightKind.Directional && IsLongVistaZone(ResolveLightZone(light, zones, zonesByNumber));
+
+    internal static float ComputePlacedLightEnergyScale(
+        LevelLight light,
+        IReadOnlyList<ZoneAtmosphereProfile> zones,
+        IReadOnlyDictionary<int, ZoneAtmosphereProfile> zonesByNumber) =>
+        light.Kind == LevelLightKind.Directional
+            ? 1f
+            : ComputePlacedLightEnergyScale(light, ResolveLightZone(light, zones, zonesByNumber));
+
+    internal static float ComputePlacedLightEnergyScale(LevelLight light, ZoneAtmosphereProfile? lightZone)
+    {
+        if (light.Kind == LevelLightKind.Directional)
+            return 1f;
+        bool isSpot = light.Kind == LevelLightKind.Spot || light.ProjectionTextureRef > 0;
+        if (IsDeepSeaVistaZone(lightZone))
+            return Ue2PbrMaterialRules.ComputeLongVistaEnergyMultiplier(isSpot, light.RangeMeters);
+        bool isNightOceanCompactFixture = IsOutdoorNightOceanZone(lightZone) && !isSpot && !light.IsHeroBeacon &&
+                                          light.RangeMeters <= 6.0f && light.Brightness is >= 0.35f and <= 1.5f;
+        if (isNightOceanCompactFixture)
+            return Ue2PbrMaterialRules.ComputeNightOceanCompactFixtureLight(light.RangeMeters, light.Brightness).EnergyMultiplier;
+        return 1f;
+    }
+
+    internal static void ApplyVisualLayersRecursive(Node node, uint layers)
+    {
+        if (node is VisualInstance3D visual)
+            visual.Layers = layers;
+        foreach (Node child in node.GetChildren())
+            ApplyVisualLayersRecursive(child, layers);
+    }
 
     internal static float OmniEnergy(float brightness) =>
         Ue2PbrMaterialRules.ComputeOmniEnergy(brightness);
