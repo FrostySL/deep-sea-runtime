@@ -367,6 +367,8 @@ public partial class DeepSeaApp : Node3D
         _worldRuntime.ScreenWaterEffectTriggered += _ => _waterPostFx?.TriggerWaveDip(0.75f);
         _worldRuntime.VolumeDirector.BlockingVolumeCollisionChanged += (actorRef, enabled) =>
             _builtLevel?.SetBlockingVolumeDisabled(actorRef, !enabled);
+        _worldRuntime.VolumeDirector.BlockingVolumeSweepsChanged += (actorRef, blocks) =>
+            _builtLevel?.SetBlockingVolumeSweeps(actorRef, blocks);
         foreach (int actorRef in _builtLevel.BlockingVolumeShapes.Keys)
             _builtLevel.SetBlockingVolumeDisabled(actorRef, !_worldRuntime.VolumeDirector.IsBlockingEnabled(actorRef));
 

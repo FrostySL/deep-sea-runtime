@@ -86,6 +86,17 @@ public static class GodotLevelBuilder
             return true;
         }
 
+        /// <summary>Moves a blocking volume on or off the layer the player collides with.</summary>
+        public bool SetBlockingVolumeSweeps(int exportRef, bool blocks)
+        {
+            if (!BlockingVolumeBodies.TryGetValue(exportRef, out var body) || !GodotObject.IsInstanceValid(body))
+                return false;
+            body.CollisionLayer = blocks
+                ? body.CollisionLayer | ScriptedPropSurfaces.BlockingVolumeLayer
+                : body.CollisionLayer & ~ScriptedPropSurfaces.BlockingVolumeLayer;
+            return true;
+        }
+
         public void ApplyAtmosphere(UnrealColor ambientColor, UnrealColor fogColor,
             float fogDensity = 0.0085f, float fogLength = 38f, float ambientEnergyScale = 1f) =>
             ApplyZoneAtmosphere(Environment.Environment, ambientColor, fogColor, fogDensity, fogLength, ambientEnergyScale);

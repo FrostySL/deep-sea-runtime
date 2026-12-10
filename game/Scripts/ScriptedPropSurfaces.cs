@@ -15,7 +15,7 @@ internal sealed class ScriptedPropSurfaces(BsmLevelData level, Dictionary<int, L
     internal const uint BlockingVolumeTraceLayer = 1u << 5;
     internal const uint PlayerCollisionMask = 1u | BlockingVolumeLayer;
     internal const uint GameRayMask = ~(WorldLayer | BlockingVolumeLayer | BlockingVolumeTraceLayer);
-    // Zero-extent line traces: weapon fire, use and sight checks.
+    // Zero-extent line traces: weapon fire and sight checks.
     internal const uint GameTraceMask = GameRayMask | BlockingVolumeTraceLayer;
     private readonly Dictionary<CollisionShape3D, uint> _owners = [];
     private readonly List<StaticBody3D> _movingSurfaces = [];
