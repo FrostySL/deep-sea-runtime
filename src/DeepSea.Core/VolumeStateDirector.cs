@@ -11,6 +11,8 @@ public sealed record VolumeStateSnapshot(
     IReadOnlyList<int> CollisionEnabledVolumeRefs)
 {
     public IReadOnlyList<int>? EnabledTriggerRefs { get; init; }
+    /// <summary>Blocking volumes whose swept-shape switch differs from the map; null in saves that predate it.</summary>
+    public IReadOnlyDictionary<int, bool>? SweepOverrides { get; init; }
 }
 
 /// <summary>
@@ -36,6 +38,7 @@ public sealed class VolumeStateDirector
     private readonly Dictionary<int, bool> _volumeEnabled = new();
     private readonly Dictionary<int, bool> _blockingEnabled = new();
     private readonly Dictionary<int, bool> _triggerDisabled = new();
+    private readonly Dictionary<int, bool> _blocksSweeps = new();
 
     public VolumeStateDirector(BsmLevelData level)
         : this(level?.Volumes ?? throw new ArgumentNullException(nameof(level)),
@@ -68,6 +71,8 @@ public sealed class VolumeStateDirector
             _volumeEnabled[vol.ExportRef] = enabled;
             _initialBlockingEnabled[vol.ExportRef] = blocking;
             _blockingEnabled[vol.ExportRef] = blocking;
+            if (vol.Kind == LevelVolumeKind.Blocking)
+                _blocksSweeps[vol.ExportRef] = BlockingVolumeTraceRules.BlocksSweeps(vol);
 
             if (vol.Kind == LevelVolumeKind.Fluid || vol.WaterVolume)
                 fluid.Add(vol);
@@ -116,6 +121,8 @@ public sealed class VolumeStateDirector
     }
 
     public event Action<int, bool>? BlockingVolumeCollisionChanged;
+    /// <summary>A script changed whether a blocking volume stops swept shapes, including the player.</summary>
+    public event Action<int, bool>? BlockingVolumeSweepsChanged;
     public event Action<int, bool>? TriggerZoneDisabledChanged;
     public event Action<int, bool>? VolumeEnabledChanged;
 
@@ -126,6 +133,10 @@ public sealed class VolumeStateDirector
 
     public bool IsBlockingEnabled(int actorRef) =>
         _blockingEnabled.GetValueOrDefault(actorRef, false);
+
+    /// <summary>Whether an enabled blocking volume stops swept shapes. Scripts can change the authored value.</summary>
+    public bool BlocksSweeps(int actorRef) =>
+        _blocksSweeps.GetValueOrDefault(actorRef, false);
 
     public bool IsVolumeEnabled(int actorRef) =>
         _volumeEnabled.GetValueOrDefault(actorRef, true);
@@ -166,6 +177,14 @@ public sealed class VolumeStateDirector
         }
     }
 
+    private void SetBlocksSweeps(int actorRef, bool blocks)
+    {
+        if (!_blocksSweeps.TryGetValue(actorRef, out bool current) || current == blocks)
+            return;
+        _blocksSweeps[actorRef] = blocks;
+        BlockingVolumeSweepsChanged?.Invoke(actorRef, blocks);
+    }
+
     public void SetVolumeEnabled(int actorRef, bool enabled)
     {
         if (!_volumeEnabled.TryGetValue(actorRef, out bool current) || current != enabled)
@@ -203,21 +222,35 @@ public sealed class VolumeStateDirector
             enabled = true;
         }
 
+        // The sweep switch is independent: some actions change only this flag.
+        ApplySweepChange(change);
         if (enabled is not bool targetEnabled)
             return;
 
+        foreach (int r in ResolveVolumes(change.Target))
+            SetCollisionEnabled(r, targetEnabled);
+    }
+
+    private void ApplySweepChange(ActorCollisionChange change)
+    {
+        if (change.Properties.BlockNonZeroExtentTraces == CollisionChange.DoNotChange)
+            return;
+        foreach (int r in ResolveVolumes(change.Target))
+            SetBlocksSweeps(r, change.Properties.BlockNonZeroExtentTraces == CollisionChange.SetToTrue);
+    }
+
+    private HashSet<int> ResolveVolumes(ActorStateTarget target)
+    {
         var resolved = new HashSet<int>();
-        if (change.Target.ActorRef is int directRef && _volumesByRef.ContainsKey(directRef))
+        if (target.ActorRef is int directRef && _volumesByRef.ContainsKey(directRef))
             resolved.Add(directRef);
-        if (!string.IsNullOrWhiteSpace(change.Target.Label) &&
-            _volumeRefsByLabel.TryGetValue(change.Target.Label, out var byLabel))
+        if (!string.IsNullOrWhiteSpace(target.Label) &&
+            _volumeRefsByLabel.TryGetValue(target.Label, out var byLabel))
         {
             foreach (int r in byLabel)
                 resolved.Add(r);
         }
-
-        foreach (int r in resolved)
-            SetCollisionEnabled(r, targetEnabled);
+        return resolved;
     }
 
     public bool HandleWorldAction(WorldActionRequest request)
@@ -364,11 +397,17 @@ public sealed class VolumeStateDirector
             colDisabled,
             colEnabled)
         {
-            EnabledTriggerRefs = enabledTriggers.Count > 0 ? enabledTriggers : null
+            EnabledTriggerRefs = enabledTriggers.Count > 0 ? enabledTriggers : null,
+            SweepOverrides = _blocksSweeps
+                .Where(pair => pair.Value != BlockingVolumeTraceRules.BlocksSweeps(_volumesByRef[pair.Key]))
+                .ToDictionary()
         };
     }
 
-    public void RestoreSnapshot(VolumeStateSnapshot snapshot)
+    /// <param name="snapshot">The saved volume state.</param>
+    /// <param name="actorStates">Saved script changes; supplies the sweep switch for saves without <see
+    /// cref="VolumeStateSnapshot.SweepOverrides"/>.</param>
+    public void RestoreSnapshot(VolumeStateSnapshot snapshot, ActorStateSnapshot? actorStates = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
@@ -378,6 +417,8 @@ public sealed class VolumeStateDirector
             SetVolumeEnabled(actorRef, initial);
         foreach (var (actorRef, initial) in _initialBlockingEnabled)
             SetCollisionEnabled(actorRef, initial);
+        foreach (int actorRef in _blocksSweeps.Keys.ToArray())
+            SetBlocksSweeps(actorRef, BlockingVolumeTraceRules.BlocksSweeps(_volumesByRef[actorRef]));
 
         foreach (int actorRef in snapshot.DisabledTriggerRefs)
             SetTriggerDisabled(actorRef, true);
@@ -396,6 +437,18 @@ public sealed class VolumeStateDirector
             SetCollisionEnabled(actorRef, false);
         foreach (int actorRef in snapshot.CollisionEnabledVolumeRefs)
             SetCollisionEnabled(actorRef, true);
+
+        if (snapshot.SweepOverrides is { } sweeps)
+        {
+            foreach (var (actorRef, blocks) in sweeps)
+                SetBlocksSweeps(actorRef, blocks);
+        }
+        else if (actorStates is not null)
+        {
+            foreach (var state in actorStates.Actors)
+                if (state.Collision is { } collision)
+                    ApplySweepChange(new(state.Target, collision));
+        }
     }
 
     public (IReadOnlyList<string> DisabledTriggers, IReadOnlyList<string> DisabledVolumes, IReadOnlyList<string> EnabledVolumes) CaptureDeltaLabels()

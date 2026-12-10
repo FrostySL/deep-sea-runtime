@@ -86,6 +86,17 @@ public static class GodotLevelBuilder
             return true;
         }
 
+        /// <summary>Moves a blocking volume on or off the layer the player collides with.</summary>
+        public bool SetBlockingVolumeSweeps(int exportRef, bool blocks)
+        {
+            if (!BlockingVolumeBodies.TryGetValue(exportRef, out var body) || !GodotObject.IsInstanceValid(body))
+                return false;
+            body.CollisionLayer = blocks
+                ? body.CollisionLayer | ScriptedPropSurfaces.BlockingVolumeLayer
+                : body.CollisionLayer & ~ScriptedPropSurfaces.BlockingVolumeLayer;
+            return true;
+        }
+
         public void ApplyAtmosphere(UnrealColor ambientColor, UnrealColor fogColor,
             float fogDensity = 0.0085f, float fogLength = 38f, float ambientEnergyScale = 1f) =>
             ApplyZoneAtmosphere(Environment.Environment, ambientColor, fogColor, fogDensity, fogLength, ambientEnergyScale);
@@ -460,7 +471,8 @@ public static class GodotLevelBuilder
             }
         }
 
-        // 4c) Build BlockingVolume colliders on BlockingVolumeLayer (excluded from GameRayMask, active for PlayerCollisionMask)
+        // 4c) Build BlockingVolume colliders. BlockingVolumeLayer (player collision) takes volumes that stop swept
+        // shapes; BlockingVolumeTraceLayer (GameTraceMask) takes volumes that stop zero-extent traces.
         var blockingVolumeBodies = new Dictionary<int, CollisionObject3D>();
         var blockingVolumeShapes = new Dictionary<int, CollisionShape3D>();
         var blockingVolumesRoot = new Node3D { Name = "BlockingVolumes" };
@@ -497,7 +509,9 @@ public static class GodotLevelBuilder
             var body = new StaticBody3D
             {
                 Name = vol.Name,
-                CollisionLayer = ScriptedPropSurfaces.BlockingVolumeLayer,
+                CollisionLayer =
+                    (BlockingVolumeTraceRules.BlocksSweeps(vol) ? ScriptedPropSurfaces.BlockingVolumeLayer : 0u) |
+                    (BlockingVolumeTraceRules.BlocksLines(vol) ? ScriptedPropSurfaces.BlockingVolumeTraceLayer : 0u),
                 CollisionMask = 0u,
                 InputRayPickable = false
             };

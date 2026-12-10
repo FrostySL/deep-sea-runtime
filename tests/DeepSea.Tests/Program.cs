@@ -229,6 +229,7 @@ internal static class Program
         Wave6PackageMetadataTests.RunUnit(Check);
         Wave7BugReportTests.RunUnit(Check);
         Wave10FoundationTests.RunUnit(Check);
+        BlockingVolumeTraceTests.RunUnit(Check);
         Wave11EmitterAndWaterTests.RunUnit(Check);
         Wave12InteriorAudioRelayTests.RunUnit(Check);
         Wave13BathysphereProjectorTests.RunUnit(Check);
@@ -258,6 +259,7 @@ internal static class Program
             Wave6ProgressionTimelineTests.RunGameData(data.OriginalRoot, Check);
             Wave6PackageMetadataTests.RunGameData(data.OriginalRoot, Check);
             Wave10FoundationTests.RunGameData(data.OriginalRoot, Check);
+            BlockingVolumeTraceTests.RunGameData(data.OriginalRoot, Check);
             Wave11EmitterAndWaterTests.RunGameData(data.OriginalRoot, Check);
             Wave12InteriorAudioRelayTests.RunGameData(data.OriginalRoot, Check);
             Wave13BathysphereProjectorTests.RunGameData(data.OriginalRoot, Check);

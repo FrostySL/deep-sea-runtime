@@ -1967,7 +1967,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
             }
         }
         if (save.VolumeSnapshot is not null)
-            VolumeDirector.RestoreSnapshot(save.VolumeSnapshot);
+            VolumeDirector.RestoreSnapshot(save.VolumeSnapshot, save.ActorStateSnapshot);
         else if (save.DisabledTriggers is not null || save.DisabledVolumes is not null || save.EnabledVolumes is not null)
             VolumeDirector.RestoreDeltaLabels(save.DisabledTriggers, save.DisabledVolumes, save.EnabledVolumes);
         if (save.StorySnapshot is not null)

@@ -19,7 +19,10 @@ public sealed record LevelVolume(
     bool CollideActors,
     float DamagePerSec,
     int DamageType,
-    bool InitiallyDisabled);
+    bool InitiallyDisabled,
+    // Swept shapes such as the player's collider. Zero-extent traces are line checks (weapon fire, sight).
+    bool BlockNonZeroExtentTraces = true,
+    bool BlockZeroExtentTraces = false);
 
 public sealed record ZoneAtmosphereProfile(
     int ExportRef,
@@ -187,6 +190,8 @@ public sealed class VolumeReader
         bool blockPlayers = effective.GetBool("bBlockPlayers", false);
         bool blockActors = effective.GetBool("bBlockActors", false);
         bool collideActors = effective.GetBool("bCollideActors", false);
+        bool blockNonZeroExtentTraces = effective.GetBool("bBlockNonZeroExtentTraces", true);
+        bool blockZeroExtentTraces = effective.GetBool("bBlockZeroExtentTraces", false);
         bool initiallyDisabled = effective.GetBool("bInitiallyDisabled", false) ||
                                  effective.GetBool("Disabled", false) ||
                                  (effective.TryGet("bEnabled", out var enabledProp) && enabledProp.Value is bool bEnabled && !bEnabled);
@@ -230,7 +235,9 @@ public sealed class VolumeReader
             collideActors,
             damagePerSec,
             damageType,
-            initiallyDisabled);
+            initiallyDisabled,
+            blockNonZeroExtentTraces,
+            blockZeroExtentTraces);
     }
 
     public ZoneAtmosphereProfile ReadZoneInfo(
