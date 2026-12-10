@@ -87,6 +87,7 @@ public partial class DeepSeaApp : Node3D
     private float _damageFlashTimer;
     private float _toastTimer;
     private float _projectorFovBlend;
+    private Label _wheelLabel = null!;
 
     public override void _ExitTree()
     {
@@ -211,6 +212,7 @@ public partial class DeepSeaApp : Node3D
         _handProfile.CastPlasmidRequested += RequestElectroBolt;
         _player.ViewModel.EquippedElectroBoltReleased += PerformElectroBolt;
         _handProfile.SwapStarted += () => _audio.PlaySfx("switch");
+        _handProfile.SelectionChanged += OnHandSelectionChanged;
         _player.ViewModel.BindPlayerState(_playerState);
         _player.ViewModel.BindHandProfile(_handProfile);
 
@@ -827,6 +829,18 @@ public partial class DeepSeaApp : Node3D
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
+        _wheelLabel = new Label
+        {
+            // Upper left, clear of the centred interaction prompt and the health/EVE bars at the bottom left.
+            AnchorLeft = 0f, AnchorRight = 0f, AnchorTop = 0.2f, AnchorBottom = 0.2f,
+            OffsetLeft = 40, OffsetRight = 340, OffsetTop = 0, OffsetBottom = 180,
+            Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _wheelLabel.AddThemeFontSizeOverride("font_size", 18);
+        _wheelLabel.AddThemeColorOverride("font_color", new Color(0.95f, 0.85f, 0.55f));
+        _wheelLabel.AddThemeColorOverride("font_shadow_color", new Color(0f, 0f, 0f, 0.9f));
+        _uiLayer.AddChild(_wheelLabel);
+
         _toastLabel.AddThemeFontSizeOverride("font_size", 16);
         _toastLabel.AddThemeColorOverride("font_color", new Color(0.55f, 0.95f, 0.88f));
         _toastLabel.AddThemeColorOverride("font_shadow_color", new Color(0f, 0f, 0f, 0.9f));
@@ -963,6 +977,65 @@ public partial class DeepSeaApp : Node3D
         ShowToast("Skipped active cutscene / unlocked movement & HUD");
     }
 
+    private bool IsBlockingMoviePlaying => _binkOverlay is { IsPlaying: true };
+
+    /// <summary>
+    /// Original BioShock selection keys: 1-8 weapon slots; plasmid slots are Shift+F1-F6 for now, so the plain
+    /// F-keys stay free for the developer shortcuts. Returns true for every selection key, even an empty slot,
+    /// so Shift+F2 on an empty plasmid slot never falls through to the plain F2 shortcut.
+    /// </summary>
+    private bool TryHandleSelectionKey(Key keycode, bool shift)
+    {
+        if (keycode >= Key.Key1 && keycode <= Key.Key8)
+        {
+            _handProfile.EquipWeaponSlot((int)(keycode - Key.Key1) + 1);
+            return true;
+        }
+        if (shift && keycode >= Key.F1 && keycode <= Key.F6)
+        {
+            _handProfile.EquipPlasmidSlot((int)(keycode - Key.F1) + 1);
+            return true;
+        }
+        return false;
+    }
+
+    private void OnHandSelectionChanged(ActiveHandMode changedHand)
+    {
+        _player.ViewModel.SetWeapon(_playerState.ActiveWeapon);
+        _player.ViewModel.RefreshVisibility();
+        ShowToast(changedHand == ActiveHandMode.Plasmid
+            ? $"Plasmid: {PlasmidDisplayName(_playerState.ActivePlasmid)}"
+            : _playerState.ActiveWeapon == ActiveWeaponKind.Wrench
+                ? "Equipped Pipe Wrench"
+                : $"Equipped Pistol ({_playerState.PistolMag}/{_playerState.PistolReserve})");
+    }
+
+    private static string PlasmidDisplayName(string? className)
+    {
+        if (string.IsNullOrEmpty(className)) return "none";
+        string leaf = className[(className.LastIndexOf('.') + 1)..];
+        return leaf.Contains("ElectricBolt", StringComparison.OrdinalIgnoreCase) ? "Electro Bolt" : leaf;
+    }
+
+    /// <summary>Hold Shift (original LaunchPCWeaponSelection) to list weapon and plasmid slots with the active ones marked.</summary>
+    private void UpdateSelectionWheel()
+    {
+        bool show = Input.IsKeyPressed(Key.Shift) && Input.MouseMode == Input.MouseModeEnum.Captured && !_mapPanel.Visible;
+        if (show != _wheelLabel.Visible) _wheelLabel.Visible = show;
+        if (!show) return;
+        var sb = new System.Text.StringBuilder("WEAPONS\n");
+        foreach (var w in _playerState.OwnedWeapons)
+        {
+            sb.Append(_playerState.ActiveWeapon == w ? "> " : "  ").Append(w == ActiveWeaponKind.Wrench ? "1  Pipe Wrench\n" : "2  Pistol\n");
+        }
+        sb.Append("\nPLASMIDS\n");
+        int slot = 1;
+        foreach (var p in _playerState.OwnedPlasmids)
+            sb.Append(string.Equals(p, _playerState.ActivePlasmid, StringComparison.OrdinalIgnoreCase) ? "> " : "  ")
+              .Append($"Shift+F{slot++}  {PlasmidDisplayName(p)}\n");
+        _wheelLabel.Text = sb.ToString();
+    }
+
     private void TrySelectPlayerWeapon(ActiveWeaponKind weapon)
     {
         if (!_playerState.TrySelectWeapon(weapon))
@@ -1030,10 +1103,21 @@ public partial class DeepSeaApp : Node3D
 
             if (mb.ButtonIndex == MouseButton.Left) _handProfile.PressPrimary();
             else if (mb.ButtonIndex == MouseButton.Right) _handProfile.PressSecondary();
+            // Original defaults: wheel down = next, wheel up = previous item of the active hand.
+            else if (mb.ButtonIndex == MouseButton.WheelDown && !IsBlockingMoviePlaying) _handProfile.Scroll(+1);
+            else if (mb.ButtonIndex == MouseButton.WheelUp && !IsBlockingMoviePlaying) _handProfile.Scroll(-1);
         }
 
         if (@event is InputEventKey key && key.Pressed && !key.Echo)
         {
+            if (Input.MouseMode == Input.MouseModeEnum.Captured && !_mapPanel.Visible &&
+                _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true && !IsBlockingMoviePlaying &&
+                TryHandleSelectionKey(key.Keycode, key.ShiftPressed))
+            {
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+
             switch (key.Keycode)
             {
                 case Key.Tab:
@@ -1082,14 +1166,6 @@ public partial class DeepSeaApp : Node3D
                 case Key.N:
                     if (!_mapPanel.Visible) _player.Noclip = !_player.Noclip;
                     break;
-                case Key.Key1:
-                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
-                        TrySelectPlayerWeapon(ActiveWeaponKind.Wrench);
-                    break;
-                case Key.Key2:
-                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
-                        TrySelectPlayerWeapon(ActiveWeaponKind.Pistol);
-                    break;
                 case Key.R:
                     if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
                         _playerState.StartReload())
@@ -1102,10 +1178,6 @@ public partial class DeepSeaApp : Node3D
                 case Key.E:
                     if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
                         PerformInteract();
-                    break;
-                case Key.Q:
-                    if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true)
-                        _handProfile.PressPlasmid();
                     break;
                 case Key.H:
                     if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
@@ -1404,6 +1476,7 @@ public partial class DeepSeaApp : Node3D
         {
             _playerState.Step(dt);
             _handProfile.Advance(dt);
+            UpdateSelectionWheel();
             _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
                 _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
                 _player.Noclip ? null : _player.CollisionCenter,

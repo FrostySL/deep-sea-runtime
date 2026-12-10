@@ -75,7 +75,7 @@ public sealed record SetpiecePoseSnapshot(int ActorRef, string ClipName, double 
 /// <summary>
 /// Player combat, inventory, weapon and plasmid state driven by values from ConfigINI.IBF.
 /// </summary>
-public sealed class PlayerState
+public sealed class PlayerState : IHandLoadout
 {
     private const string ElectricBoltClass = "ShockGame.ElectricBolt";
     private readonly List<string> _ownedPlasmids = [];
@@ -190,6 +190,46 @@ public sealed class PlayerState
         }
         return true;
     }
+
+    // Classic slots: weapons have fixed number-key slots (1 = Wrench, 2 = Pistol); plasmids fill F1, F2, ... in pickup order.
+    private static readonly ActiveWeaponKind[] WeaponSlotOrder = [ActiveWeaponKind.Wrench, ActiveWeaponKind.Pistol];
+
+    public IReadOnlyList<ActiveWeaponKind> OwnedWeapons => WeaponSlotOrder.Where(HasWeapon).ToArray();
+
+    public bool TrySelectWeaponSlot(int slot) =>
+        slot >= 1 && slot <= WeaponSlotOrder.Length && TrySelectWeapon(WeaponSlotOrder[slot - 1]);
+
+    public bool CycleWeapon(int direction)
+    {
+        var owned = OwnedWeapons;
+        int index = ListIndexOf(owned, ActiveWeapon);
+        if (owned.Count < 2 || index < 0 || direction == 0) return false;
+        return TrySelectWeapon(owned[Wrap(index + Math.Sign(direction), owned.Count)]);
+    }
+
+    public bool TrySelectPlasmidSlot(int slot)
+    {
+        if (slot < 1 || slot > _ownedPlasmids.Count) return false;
+        ActivePlasmid = _ownedPlasmids[slot - 1];
+        return true;
+    }
+
+    public bool CyclePlasmid(int direction)
+    {
+        int index = ActivePlasmid is null ? -1 : _ownedPlasmids.FindIndex(n => string.Equals(n, ActivePlasmid, StringComparison.OrdinalIgnoreCase));
+        if (_ownedPlasmids.Count < 2 || index < 0 || direction == 0) return false;
+        ActivePlasmid = _ownedPlasmids[Wrap(index + Math.Sign(direction), _ownedPlasmids.Count)];
+        return true;
+    }
+
+    private static int ListIndexOf<T>(IReadOnlyList<T> list, T item)
+    {
+        for (int i = 0; i < list.Count; i++)
+            if (EqualityComparer<T>.Default.Equals(list[i], item)) return i;
+        return -1;
+    }
+
+    private static int Wrap(int index, int count) => (index % count + count) % count;
 
     public CombatHitResult TryPrimaryAttack(bool targetIsShocked = false)
     {
