@@ -13,6 +13,7 @@ public sealed class PlayerInventoryDirector
     {
         _player = player;
         _hands = hands;
+        _hands?.SetLoadout(_player);
         _hands?.SetAvailability(() => _player.HasAnyWeapon, () => _player.HasAnyPlasmid);
         EquipAvailableHand(_player.InventoryActiveHand);
     }

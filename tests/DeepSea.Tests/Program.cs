@@ -202,6 +202,7 @@ internal static class Program
 
         WorldDoorsTests.RunUnit(Check);
         AnimationHandTests.Run(Check);
+        ClassicHandSelectionTests.Run(Check);
         GamePathsTests.Run(Check);
         InstallPreflightTests.Run(Check);
         CutsceneScriptTests.RunUnit(Check);
