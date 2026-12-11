@@ -42,7 +42,74 @@ internal static class InlineTextureMipTests
             rgbaSame && rgbaSameCorr > 0.99 && !rgbaSwapped && rgbaSwappedCorr < 0.1,
             $"same={rgbaSame}({rgbaSameCorr:F3}) swapped={rgbaSwapped}({rgbaSwappedCorr:F3})");
 
+        CheckNativeRemasteredBulk(check);
         CheckSharedTextureFallback(check);
+    }
+
+    private static void CheckNativeRemasteredBulk(Action<string, bool, string?> check)
+    {
+        var directory = Directory.CreateTempSubdirectory("deepsea-native-texture-");
+        try
+        {
+            string packagePath = Path.Combine(directory.FullName, "Atlas.bsm");
+            using var stream = new MemoryStream();
+            using var properties = new BinaryWriter(stream);
+            properties.Write(4);
+            properties.Write(0);
+            foreach (byte nameIndex in new byte[] { 5, 6 })
+            {
+                SingleExportPackageFixture.WriteName(properties, nameIndex);
+                properties.Write((byte)0x22); // Four-byte integer.
+                properties.Write(8);
+            }
+            SingleExportPackageFixture.WriteName(properties, 0);
+            var remastered = SingleExportPackageFixture.Write(packagePath, 142, "Texture", stream.ToArray(), "USize", "VSize");
+            var original = SingleExportPackageFixture.Write(packagePath, 141, "Texture", stream.ToArray(), "USize", "VSize");
+
+            var blocks = BuildSyntheticDxt1Grid(2, 2, (x, y) => (ushort)(x == y ? 0xf800 : 0x07e0));
+            var bulk = WriteCatalog(blocks);
+            var decoded = TextureReader.TryDecode(remastered, 1, null, bulk, out bool rejected);
+            check("native_remastered_bulk_matches_packaged_dimensions",
+                decoded is { Width: 8, Height: 8, Origin: TextureDataOrigin.RemasteredBulk, HasFullMipChain: true } &&
+                decoded.Data.AsSpan(0, blocks.Length).SequenceEqual(blocks) && !rejected,
+                $"origin={decoded?.Origin.ToString() ?? "missing"} size={decoded?.Width}x{decoded?.Height}");
+            check("original_package_ignores_equal_size_remastered_texture",
+                TextureReader.TryDecode(original, 1, null, bulk) is null, null);
+            check("native_remastered_bulk_rejects_mismatched_entry",
+                TextureReader.TryDecode(remastered, 1, null, WriteCatalog([.. blocks, 0])) is null &&
+                TextureReader.TryDecode(remastered, 1, null, WriteCatalog(new byte[128])) is null, null);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+
+        BulkTextureCatalog WriteCatalog(byte[] blob)
+        {
+            File.WriteAllBytes(Path.Combine(directory.FullName, "Atlas.blk"), blob);
+            string path = Path.Combine(directory.FullName, "Catalog.bdc");
+            using (var catalog = new BinaryWriter(File.Create(path)))
+            {
+                catalog.Write(new byte[13]);
+                catalog.Write((byte)1); // Archive count.
+                catalog.Write(0d);
+                WriteString("Atlas.blk");
+                catalog.Write((byte)1); // Texture count.
+                WriteString("Fixture");
+                WriteString("Atlas");
+                catalog.Write(0u); // Flags.
+                catalog.Write(0u); // Offset.
+                catalog.Write((uint)blob.Length);
+                catalog.Write(new byte[8]);
+
+                void WriteString(string value)
+                {
+                    catalog.Write((byte)(value.Length + 1));
+                    catalog.Write(System.Text.Encoding.Unicode.GetBytes(value + '\0'));
+                }
+            }
+            return new(path);
+        }
     }
 
     private static void CheckSharedTextureFallback(Action<string, bool, string?> check)

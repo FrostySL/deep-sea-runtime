@@ -31,15 +31,10 @@ public sealed record SkeletalMeshData(
 }
 
 /// <summary>
-/// Reads USkeletalMesh exports from UE 141/56 maps, including LOD0 material sections
-/// and the 40-byte soft and 33-byte rigid vertex streams.
+/// Reads LOD0 material sections, geometry and skin influences from UE 141/56 and 142/56 skeletal meshes.
 /// </summary>
 public static class SkeletalMeshReader
 {
-    private const int VertexDataSize = 32;
-    private const int RigidVertexSize = 33;
-    private const int SoftVertexSize = 40;
-
     /// <summary>Resolves an authored attachment position in the mesh's native rest pose.</summary>
     public static bool TryGetRestSocketPosition(PackageObjectReference mesh, RootMotionLibrary motion,
         string? socketName, out Vector3 position)
@@ -144,16 +139,17 @@ public static class SkeletalMeshReader
             for (int i = 0; i < indexCount; i++)
                 indices[i] = r.ReadUInt16();
 
-            // Revision + SoftVertices[40B] + RigidVertices[33B]
+            // Revision, soft vertices, then rigid vertices.
+            var layout = new MeshVertexLayout(pkg.Version);
             _ = r.ReadInt32(); // revision
             int softCount = r.ReadCompactIndex();
-            if (softCount < 0 || softCount > 65535 || r.Remaining < softCount * SoftVertexSize + 1) return null;
+            if (softCount < 0 || softCount > 65535 || r.Remaining < softCount * layout.SoftStride + 1) return null;
 
             int softStart = r.Position;
-            r.Skip(softCount * SoftVertexSize);
+            r.Skip(softCount * layout.SoftStride);
 
             int rigidCount = r.ReadCompactIndex();
-            if (rigidCount < 0 || rigidCount > 65535 || r.Remaining < rigidCount * RigidVertexSize) return null;
+            if (rigidCount < 0 || rigidCount > 65535 || r.Remaining < rigidCount * layout.RigidStride) return null;
 
             int totalVerts = softCount + rigidCount;
             if (totalVerts <= 0) return null;
@@ -161,9 +157,9 @@ public static class SkeletalMeshReader
             SkeletalMeshSkinData? skin = null;
             if (skinBoneCount is int boneCount)
             {
-                skin = TryReadSkin(boneMapReader, boneMapCount, boneCount,
-                    payload.AsSpan(r.Position, rigidCount * RigidVertexSize),
-                    payload.AsSpan(softStart, softCount * SoftVertexSize));
+                skin = TryReadSkin(boneMapReader, boneMapCount, boneCount, layout,
+                    payload.AsSpan(r.Position, rigidCount * layout.RigidStride),
+                    payload.AsSpan(softStart, softCount * layout.SoftStride));
                 if (skin is null) return null;
             }
 
@@ -181,13 +177,7 @@ public static class SkeletalMeshReader
                 if (gp.Y < minY) minY = gp.Y;
                 if (gp.Y > maxY) maxY = gp.Y;
 
-                _ = vr.ReadUInt32(); // tangent X
-                _ = vr.ReadUInt32(); // tangent Y
-                uint packedN = vr.ReadUInt32(); // normal Z
-                float nx = ((packedN & 0xFF) - 127.5f) / 127.5f;
-                float ny = (((packedN >> 8) & 0xFF) - 127.5f) / 127.5f;
-                float nz = (((packedN >> 16) & 0xFF) - 127.5f) / 127.5f;
-                var gn = UnrealCoords.ToGodotDirection(new Vector3(nx, ny, nz));
+                var gn = layout.ReadNormal(ref vr);
                 float len = gn.Length();
                 if (len > 0.1f && float.IsFinite(len)) unpackedNormals[dstIdx] = gn / len;
                 else hasValidNormals = false;
@@ -198,9 +188,7 @@ public static class SkeletalMeshReader
                 vr.Skip(extraTailBytes);
             }
 
-            // CRITICAL BioShock USkeletalMesh index order:
-            // IndexBuffer indexes [0 .. rigidCount-1] = RigidVertices (33B), [rigidCount .. total-1] = SoftVertices (40B),
-            // even though SoftVertices are serialized before RigidVertices in the stream!
+            // The index buffer addresses rigid vertices first, although soft vertices are serialized first.
             for (int i = 0; i < rigidCount; i++)
                 ReadVertexBlock(ref r, i, 1);
 
@@ -217,7 +205,7 @@ public static class SkeletalMeshReader
             }
             if (sections.Count == 0) return null;
 
-            // Align triangle winding to Godot 4 CW front-faces using packed normals!
+            // Align triangle winding to Godot 4 CW front-faces using authored normals.
             var cwNormals = ComputeGodotCwNormals(positions, indices, sections);
             if (hasValidNormals)
             {
@@ -262,7 +250,7 @@ public static class SkeletalMeshReader
     }
 
     private static SkeletalMeshSkinData? TryReadSkin(UnrealReader paletteReader, int paletteCount, int rigBoneCount,
-        ReadOnlySpan<byte> rigid, ReadOnlySpan<byte> soft)
+        MeshVertexLayout layout, ReadOnlySpan<byte> rigid, ReadOnlySpan<byte> soft)
     {
         if (paletteCount == 0) return null;
         Span<ushort> palette = stackalloc ushort[paletteCount];
@@ -274,14 +262,14 @@ public static class SkeletalMeshReader
         }
 
         const int stride = SkeletalMeshSkinData.InfluencesPerVertex;
-        int rigidCount = rigid.Length / RigidVertexSize;
-        int softCount = soft.Length / SoftVertexSize;
+        int rigidCount = rigid.Length / layout.RigidStride;
+        int softCount = soft.Length / layout.SoftStride;
         var boneIndices = new int[(rigidCount + softCount) * stride];
         var weights = new float[boneIndices.Length];
 
         for (int i = 0; i < rigidCount; i++)
         {
-            int slot = rigid[i * RigidVertexSize + VertexDataSize];
+            int slot = rigid[i * layout.RigidStride + layout.SkinOffset];
             if (slot >= palette.Length) return null;
             boneIndices[i * stride] = palette[slot];
             weights[i * stride] = 1f;
@@ -289,7 +277,7 @@ public static class SkeletalMeshReader
 
         for (int i = 0; i < softCount; i++)
         {
-            int start = i * SoftVertexSize + VertexDataSize;
+            int start = i * layout.SoftStride + layout.SkinOffset;
             int destination = (rigidCount + i) * stride;
             int sum = 0;
             for (int influence = 0; influence < stride; influence++)

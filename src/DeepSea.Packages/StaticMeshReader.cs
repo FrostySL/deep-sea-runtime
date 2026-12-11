@@ -19,7 +19,7 @@ public sealed record StaticMeshData(
     int[] Indices,
     StaticMeshSection[] Sections);
 
-/// <summary>Reads BioShock Original UE 141/56 UStaticMesh (4,8) render and collision data.</summary>
+/// <summary>Reads BioShock UE 141/56 and 142/56 UStaticMesh (4,8) render and collision data.</summary>
 public static class StaticMeshReader
 {
     public static StaticMeshData? TryRead(UnrealPackage pkg, int exportRef)
@@ -81,20 +81,14 @@ public static class StaticMeshReader
         r.Skip(25);
 
         int vertexCount = r.ReadCompactIndex();
+        var layout = new MeshVertexLayout(pkg.Version);
         var positions = new Vector3[vertexCount];
         var unpackedNormals = new Vector3[vertexCount];
         for (int i = 0; i < vertexCount; i++)
         {
             var uePos = r.ReadVector3();
             positions[i] = UnrealCoords.ToGodotPoint(uePos);
-            _ = r.ReadUInt32(); // packed tangent X
-            _ = r.ReadUInt32(); // packed tangent Y
-            uint packedN = r.ReadUInt32(); // packed normal Z (4 signed/unsigned bytes)
-            // Unpack UE2.5 FPackedNormal ((b - 127.5) / 127.5)
-            float nx = ((packedN & 0xFF) - 127.5f) / 127.5f;
-            float ny = (((packedN >> 8) & 0xFF) - 127.5f) / 127.5f;
-            float nz = (((packedN >> 16) & 0xFF) - 127.5f) / 127.5f;
-            var gn = UnrealCoords.ToGodotDirection(new Vector3(nx, ny, nz));
+            var gn = layout.ReadNormal(ref r);
             float len = gn.Length();
             if (len > 0.9f && len < 1.1f)
                 unpackedNormals[i] = gn / len;

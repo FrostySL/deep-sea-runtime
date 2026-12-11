@@ -173,6 +173,19 @@ public static class TextureReader
     public static bool IsDxt(PackagePixelFormat format) =>
         format is PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n;
 
+    // A native bulk entry can end after any whole mip, with the smaller mips stored inline.
+    private static bool MatchesNativeMipChain(PackagePixelFormat format, int width, int height, uint bytes)
+    {
+        long size = CalculateMipByteSize(format, width, height);
+        while (size < bytes && (width > 1 || height > 1))
+        {
+            width = Math.Max(1, width / 2);
+            height = Math.Max(1, height / 2);
+            size += CalculateMipByteSize(format, width, height);
+        }
+        return size == bytes;
+    }
+
     public static int CalculateFullMipChainSize(PackagePixelFormat format, int width, int height)
     {
         if (width <= 0 || height <= 0) return 0;
@@ -977,17 +990,21 @@ public static class TextureReader
                 }
             }
 
-            BulkEntry? origEntry = originalBulk?.Find(outerPkg, exp.Name);
+            bool nativeRemastered = pkg.Version >= 142;
+            BulkEntry? origEntry = nativeRemastered ? null : originalBulk?.Find(outerPkg, exp.Name);
 
-            // 2) Check Remastered HiRes Bulk Overlay first, verifying UV-layout compatibility before reading full bulk data.
+            // 2) Remastered packages already declare their native dimensions. A HiRes replacement
+            // for a 2007 package also needs a larger resolution and a compatible UV layout.
             if (remasteredBulk is not null)
             {
                 var remEntry = remasteredBulk.Find(outerPkg, exp.Name);
+                int rw = width, rh = height, rMip0 = expectedMip0;
                 if (remEntry is not null && File.Exists(remEntry.BlkFilePath) &&
-                    TryMatchScaledMipChain(format, width, height, remEntry.Size, out int rw, out int rh, out int rMip0) &&
-                    (rw > width || rh > height))
+                    (nativeRemastered ? MatchesNativeMipChain(format, width, height, remEntry.Size) :
+                        TryMatchScaledMipChain(format, width, height, remEntry.Size, out rw, out rh, out rMip0) &&
+                        (rw > width || rh > height)))
                 {
-                    if (CheckRemasteredBulkUvCompatibility(
+                    if (nativeRemastered || CheckRemasteredBulkUvCompatibility(
                             format, width, height, expectedMip0, origEntry, bestInline, bestW, bestH, remEntry, rw, rh, rMip0))
                     {
                         if (IsDxt(format))
