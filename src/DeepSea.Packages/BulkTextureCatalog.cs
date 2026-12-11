@@ -135,6 +135,26 @@ public sealed class BulkTextureCatalog
         return null;
     }
 
+    // Baked maps can embed a logical package with its own groups. A group leaf
+    // alone is not a package identity and can name an unrelated bulk archive entry.
+    internal BulkEntry? FindNative(UnrealPackage package, ExportEntry texture)
+    {
+        if (texture.Outer != 0)
+        {
+            string path = package.GetFullName(texture.Outer);
+            bool bakedMap = Path.GetExtension(package.FilePath).Equals(".bsm", StringComparison.OrdinalIgnoreCase);
+            if (!bakedMap && !path.Equals(package.PackageName, StringComparison.OrdinalIgnoreCase) &&
+                !path.StartsWith(package.PackageName + ".", StringComparison.OrdinalIgnoreCase))
+                path = $"{package.PackageName}.{path}";
+            if (_byPkgAndName.TryGetValue((path, texture.Name), out var entry))
+                return entry;
+            int separator = path.IndexOf('.');
+            if (separator > 0 && _byPkgAndName.TryGetValue((path[..separator], texture.Name), out entry))
+                return entry;
+        }
+        return _byPkgAndName.GetValueOrDefault((package.PackageName, texture.Name));
+    }
+
     public static byte[] ReadSlice(BulkEntry entry, int byteCount)
     {
         using var fs = new FileStream(entry.BlkFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -997,7 +1017,7 @@ public static class TextureReader
             // for a 2007 package also needs a larger resolution and a compatible UV layout.
             if (remasteredBulk is not null)
             {
-                var remEntry = remasteredBulk.Find(outerPkg, exp.Name);
+                var remEntry = nativeRemastered ? remasteredBulk.FindNative(pkg, exp) : remasteredBulk.Find(outerPkg, exp.Name);
                 int rw = width, rh = height, rMip0 = expectedMip0;
                 if (remEntry is not null && File.Exists(remEntry.BlkFilePath) &&
                     (nativeRemastered ? MatchesNativeMipChain(format, width, height, remEntry.Size) :

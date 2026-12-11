@@ -64,7 +64,7 @@ public static class StaticMeshReader
         if (va != 4 || vb != 8)
             throw new InvalidDataException($"Unsupported UStaticMesh header ({va},{vb}) on {exp.Name}");
 
-        int sectionCount = r.ReadCompactIndex();
+        int sectionCount = ReadArrayCount(ref r, 14);
         var rawSections = new (int MatIdx, int FirstIdx, int TriCount)[sectionCount];
         for (int i = 0; i < sectionCount; i++)
         {
@@ -80,8 +80,8 @@ public static class StaticMeshReader
         // Declared render bounding box (6 floats + 1 byte = 25 bytes)
         r.Skip(25);
 
-        int vertexCount = r.ReadCompactIndex();
         var layout = new MeshVertexLayout(pkg.Version);
+        int vertexCount = ReadArrayCount(ref r, layout.StaticStride);
         var positions = new Vector3[vertexCount];
         var unpackedNormals = new Vector3[vertexCount];
         for (int i = 0; i < vertexCount; i++)
@@ -94,11 +94,11 @@ public static class StaticMeshReader
                 unpackedNormals[i] = gn / len;
         }
 
-        int uvStreamCount = r.ReadCompactIndex();
+        int uvStreamCount = ReadArrayCount(ref r, 5); // At least the compact count and revision per stream.
         var uvs = new Vector2[vertexCount];
         for (int s = 0; s < uvStreamCount; s++)
         {
-            int uvCount = r.ReadCompactIndex();
+            int uvCount = ReadArrayCount(ref r, 8);
             for (int i = 0; i < uvCount; i++)
             {
                 float u = r.ReadSingle();
@@ -109,7 +109,7 @@ public static class StaticMeshReader
             _ = r.ReadInt32(); // revision
         }
 
-        int indexCount = r.ReadCompactIndex();
+        int indexCount = ReadArrayCount(ref r, 2);
         var indices = new int[indexCount];
         for (int i = 0; i < indexCount; i++)
             indices[i] = r.ReadUInt16();
@@ -156,6 +156,14 @@ public static class StaticMeshReader
                 normals[i] = unpackedNormals[i];
 
         return new StaticMeshData(exp.Index, exp.Name, neverCollide, positions, normals, uvs, indices, sections.ToArray());
+    }
+
+    private static int ReadArrayCount(ref UnrealReader reader, int elementSize)
+    {
+        int count = reader.ReadCompactIndex();
+        if (count < 0 || count > reader.Remaining / elementSize)
+            throw new InvalidDataException($"Invalid static mesh array count {count} for {reader.Remaining} remaining bytes and stride {elementSize}.");
+        return count;
     }
 
     private static Vector3[] ComputeGodotCwNormals(Vector3[] positions, int[] indices, List<StaticMeshSection> sections)

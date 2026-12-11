@@ -57,6 +57,17 @@ internal static class SkeletalMeshSkinTests
                 scenery.Normals.All(IsRemasteredNormal) && scenery.Uvs.SequenceEqual([Vector2.Zero, Vector2.UnitX, Vector2.UnitY]) &&
                 scenery.Indices.SequenceEqual([0, 1, 2]) && scenery.Sections is [{ TriangleCount: 1 }],
                 $"vertices={scenery?.Positions.Length ?? 0}, sections={scenery?.Sections.Length ?? 0}");
+            check("remastered_static_mesh_rejects_invalid_vertex_counts",
+                RejectsVertexCount(0x81) && RejectsVertexCount(5), null);
+
+            bool RejectsVertexCount(byte count)
+            {
+                var invalid = SingleExportPackageFixture.Write(path, 142, "StaticMesh", BuildStaticPayload(count));
+                try { StaticMeshReader.Read(invalid, invalid.Exports[0]); }
+                catch (InvalidDataException) { return true; }
+                catch (OverflowException) { } // A negative count reached the array allocation.
+                return false;
+            }
 
             void CheckInvalid(string reason, ushort[] slots, byte rigidSlot, byte[] softPairs)
             {
@@ -130,7 +141,7 @@ internal static class SkeletalMeshSkinTests
     private static bool IsRemasteredNormal(Vector3 normal) =>
         Vector3.Distance(normal, new Vector3(0f, 0.8f, -0.6f)) < 1e-5f;
 
-    internal static byte[] BuildStaticPayload()
+    internal static byte[] BuildStaticPayload(byte vertexCount = 3)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -144,7 +155,7 @@ internal static class SkeletalMeshSkinTests
         writer.Write(new byte[12]); // material, index and vertex ranges
         writer.Write((ushort)1); // triangle count
         writer.Write(new byte[25]); // render bounds
-        writer.Write((byte)3);
+        writer.Write(vertexCount);
         foreach (var vertex in new[] { Vector3.Zero, Vector3.UnitX * 100, Vector3.UnitY * 100 })
         {
             WriteVector(writer, vertex);

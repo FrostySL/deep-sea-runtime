@@ -233,7 +233,7 @@ internal static class RemasteredSceneryOverlayTests
         finally { directory.Delete(recursive: true); }
     }
 
-    private static void WritePackage(string path, ushort version, List<string> names,
+    internal static void WritePackage(string path, ushort version, List<string> names,
         List<(string Name, int Class, int Super, int Outer, byte[] Payload)> exports,
         List<(string Class, int Outer, string Name)> imports)
     {

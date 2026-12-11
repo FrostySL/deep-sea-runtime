@@ -8,7 +8,8 @@ internal readonly struct MeshVertexLayout(ushort packageVersion)
     private readonly int _axisSize = packageVersion >= 142 ? 12 : 4;
 
     // Skeletal vertices also carry one UV pair, followed by their bone influence data.
-    public int SkinOffset => 12 + 3 * _axisSize + 8;
+    public int StaticStride => 12 + 3 * _axisSize;
+    public int SkinOffset => StaticStride + 8;
     public int RigidStride => SkinOffset + 1;
     public int SoftStride => SkinOffset + 8;
 

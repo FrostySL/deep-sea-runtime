@@ -78,29 +78,73 @@ internal static class InlineTextureMipTests
             check("native_remastered_bulk_rejects_mismatched_entry",
                 TextureReader.TryDecode(remastered, 1, null, WriteCatalog([.. blocks, 0])) is null &&
                 TextureReader.TryDecode(remastered, 1, null, WriteCatalog(new byte[128])) is null, null);
+            check("native_remastered_bulk_rejects_another_packages_same_size_texture",
+                TextureReader.TryDecode(remastered, 1, null, WriteCatalog(blocks, packageName: "Unrelated")) is null, null);
+
+            RemasteredSceneryOverlayTests.WritePackage(packagePath, 142,
+                ["None", "Core", "Class", "Texture", "Fixture", "USize", "VSize", "Package", "Garden", "Leaves"],
+                [("Garden", -2, 0, 0, []), ("Leaves", -2, 0, 1, []), ("Fixture", -1, 0, 2, stream.ToArray())],
+                [("Class", 0, "Texture"), ("Class", 0, "Package")]);
+            var grouped = new UnrealPackage(packagePath);
+            byte[] otherBlocks = BuildSyntheticDxt1Grid(2, 2, (_, _) => 0x001f);
+            foreach (string owner in new[] { "Garden.Leaves", "Garden", "Atlas" })
+            {
+                var candidates = WriteCatalog(blocks, owner, other: ("Leaves", otherBlocks));
+                var texture = TextureReader.TryDecode(grouped, 3, null, candidates);
+                check($"native_remastered_group_uses_owner_{owner}", texture is { Origin: TextureDataOrigin.RemasteredBulk } &&
+                    texture.Data.AsSpan(0, blocks.Length).SequenceEqual(blocks), null);
+            }
+            check("native_remastered_group_rejects_same_named_foreign_package",
+                TextureReader.TryDecode(grouped, 3, null, WriteCatalog(otherBlocks, "Leaves")) is null, null);
+            string standalonePath = Path.ChangeExtension(packagePath, ".u");
+            File.Copy(packagePath, standalonePath);
+            var standalone = new UnrealPackage(standalonePath);
+            var local = TextureReader.TryDecode(standalone, 3, null, WriteCatalog(blocks, "Atlas", other: ("Garden", otherBlocks)));
+            check("native_remastered_standalone_groups_keep_their_package_owner",
+                local is { Origin: TextureDataOrigin.RemasteredBulk } && local.Data.AsSpan(0, blocks.Length).SequenceEqual(blocks) &&
+                TextureReader.TryDecode(standalone, 3, null, WriteCatalog(otherBlocks, "Garden")) is null, null);
+
+            var originalBulk = WriteCatalog(blocks, archiveName: "Original");
+            var upscaled = BuildSyntheticDxt1Grid(4, 4, (x, y) => (ushort)(x / 2 == y / 2 ? 0xf800 : 0x07e0));
+            var repacked = BuildSyntheticDxt1Grid(4, 4, (x, y) => (ushort)(x / 2 != y / 2 ? 0xf800 : 0x07e0));
+            var compatible = TextureReader.TryDecode(original, 1, originalBulk, WriteCatalog(upscaled), out bool compatibleRejected);
+            var fallback = TextureReader.TryDecode(original, 1, originalBulk, WriteCatalog(repacked), out bool repackedRejected);
+            check("original_bulk_decode_keeps_uv_gate_for_same_name_hires_atlas",
+                compatible is { Origin: TextureDataOrigin.RemasteredBulk, Width: 16 } && !compatibleRejected &&
+                fallback is { Origin: TextureDataOrigin.OriginalBulk, Width: 8 } && repackedRejected &&
+                fallback.Data.AsSpan(0, blocks.Length).SequenceEqual(blocks), null);
         }
         finally
         {
             directory.Delete(recursive: true);
         }
 
-        BulkTextureCatalog WriteCatalog(byte[] blob)
+        BulkTextureCatalog WriteCatalog(byte[] blob, string packageName = "Atlas", string archiveName = "Remastered",
+            (string Package, byte[] Bytes)? other = null)
         {
-            File.WriteAllBytes(Path.Combine(directory.FullName, "Atlas.blk"), blob);
-            string path = Path.Combine(directory.FullName, "Catalog.bdc");
+            string archive = archiveName + ".blk";
+            string path = Path.Combine(directory.FullName, archiveName + ".bdc");
             using (var catalog = new BinaryWriter(File.Create(path)))
+            using (var bytes = File.Create(Path.Combine(directory.FullName, archive)))
             {
                 catalog.Write(new byte[13]);
                 catalog.Write((byte)1); // Archive count.
                 catalog.Write(0d);
-                WriteString("Atlas.blk");
-                catalog.Write((byte)1); // Texture count.
-                WriteString("Fixture");
-                WriteString("Atlas");
-                catalog.Write(0u); // Flags.
-                catalog.Write(0u); // Offset.
-                catalog.Write((uint)blob.Length);
-                catalog.Write(new byte[8]);
+                WriteString(archive);
+                catalog.Write((byte)(other.HasValue ? 2 : 1));
+                WriteEntry(packageName, blob);
+                if (other is { } entry) WriteEntry(entry.Package, entry.Bytes);
+
+                void WriteEntry(string owner, byte[] data)
+                {
+                    WriteString("Fixture");
+                    WriteString(owner);
+                    catalog.Write(0u); // Flags.
+                    catalog.Write((uint)bytes.Position);
+                    catalog.Write((uint)data.Length);
+                    catalog.Write(new byte[8]);
+                    bytes.Write(data);
+                }
 
                 void WriteString(string value)
                 {
