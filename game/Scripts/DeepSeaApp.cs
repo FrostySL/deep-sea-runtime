@@ -73,7 +73,7 @@ public partial class DeepSeaApp : Node3D
     private GameplayHud _gameplayHud = null!;
     private PanelContainer _telemetryPanel = null!;
     private Label _telemetryLabel = null!;
-    private PanelContainer _mapPanel = null!;
+    private DebugMenu _debugMenu = null!;
     private PauseMenu _pauseMenu = null!;
     private BugReportPopup _bugReportPopup = null!;
     private ColorRect _crosshair = null!;
@@ -545,7 +545,7 @@ public partial class DeepSeaApp : Node3D
         }
 
         _player.MovementDisabled = false;
-        _player.InputLocked = _mapPanel.Visible;
+        _player.InputLocked = _debugMenu.Visible;
         ApplyGameplayHudVisibility(true);
 
         if (pendingRestore is not null)
@@ -860,35 +860,19 @@ public partial class DeepSeaApp : Node3D
         _trainingLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.95f, 0.72f));
         _uiLayer.AddChild(_trainingLabel);
 
-        // 6) In-game 15-Map Switcher (F2)
-        _mapPanel = new PanelContainer
+        // 6) Developer menu with the campaign map picker (F7)
+        _debugMenu = new DebugMenu { Name = "DebugMenu" };
+        _debugMenu.SetMaps(_availableMaps);
+        _debugMenu.DiagnosticHudToggled += ToggleDiagnosticHud;
+        _debugMenu.LightingCycled += CycleLightingPreset;
+        _debugMenu.SpawnRequested += TeleportToSpawn;
+        _debugMenu.NextLandmarkRequested += TeleportToNextLandmark;
+        _debugMenu.MapSelected += map =>
         {
-            Visible = false,
-            Position = new Vector2(14, 150),
-            CustomMinimumSize = new Vector2(300, 480)
+            ToggleDebugMenu(false);
+            LoadMap(map);
         };
-        var vbox = new VBoxContainer();
-        var title = new Label { Text = "Campaign Maps (F2 to close)" };
-        title.AddThemeFontSizeOverride("font_size", 16);
-        vbox.AddChild(title);
-
-        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
-        var list = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        foreach (string map in _availableMaps)
-        {
-            string captured = map;
-            var btn = new Button { Text = map, Alignment = HorizontalAlignment.Left };
-            btn.Pressed += () =>
-            {
-                ToggleMapMenu(false);
-                LoadMap(captured);
-            };
-            list.AddChild(btn);
-        }
-        scroll.AddChild(list);
-        vbox.AddChild(scroll);
-        _mapPanel.AddChild(vbox);
-        _uiLayer.AddChild(_mapPanel);
+        _uiLayer.AddChild(_debugMenu);
 
         _pauseMenu = new PauseMenu { Name = "PauseMenu" };
         _pauseMenu.QuitRequested += OnWindowCloseRequested;
@@ -948,7 +932,7 @@ public partial class DeepSeaApp : Node3D
         if (_worldRuntime is not null)
         {
             var cs = _worldRuntime.CutsceneDirector;
-            _player.InputLocked = _mapPanel.Visible || cs.IsPlayerInputLocked;
+            _player.InputLocked = _debugMenu.Visible || cs.IsPlayerInputLocked;
             var feedback = _worldRuntime.LatestCameraFeedback;
             _player.ApplyCameraFeedback(new Vector3(feedback.ShakeOffsetMeters.X, feedback.ShakeOffsetMeters.Y,
                 feedback.ShakeOffsetMeters.Z), feedback.ShakeRollRadians);
@@ -980,20 +964,20 @@ public partial class DeepSeaApp : Node3D
     private bool IsBlockingMoviePlaying => _binkOverlay is { IsPlaying: true };
 
     /// <summary>
-    /// Original BioShock selection keys: 1-8 weapon slots; plasmid slots are Shift+F1-F6 for now, so the plain
-    /// F-keys stay free for the developer shortcuts. Returns true for every selection key, even an empty slot,
-    /// so Shift+F2 on an empty plasmid slot never falls through to the plain F2 shortcut.
+    /// Original BioShock selection keys: 1-8 weapon slots, F1-F6 plasmid slots, whatever modifier is held (Shift
+    /// shows the selection list, Ctrl crouches). Returns true for every selection key, even when the slot is empty
+    /// or <paramref name="canSelect"/> is false, so a selection key never reaches the developer shortcuts.
     /// </summary>
-    private bool TryHandleSelectionKey(Key keycode, bool shift)
+    private bool TryHandleSelectionKey(Key keycode, bool canSelect)
     {
         if (keycode >= Key.Key1 && keycode <= Key.Key8)
         {
-            _handProfile.EquipWeaponSlot((int)(keycode - Key.Key1) + 1);
+            if (canSelect) _handProfile.EquipWeaponSlot((int)(keycode - Key.Key1) + 1);
             return true;
         }
-        if (shift && keycode >= Key.F1 && keycode <= Key.F6)
+        if (keycode >= Key.F1 && keycode <= Key.F6)
         {
-            _handProfile.EquipPlasmidSlot((int)(keycode - Key.F1) + 1);
+            if (canSelect) _handProfile.EquipPlasmidSlot((int)(keycode - Key.F1) + 1);
             return true;
         }
         return false;
@@ -1020,7 +1004,7 @@ public partial class DeepSeaApp : Node3D
     /// <summary>Hold Shift (original LaunchPCWeaponSelection) to list weapon and plasmid slots with the active ones marked.</summary>
     private void UpdateSelectionWheel()
     {
-        bool show = Input.IsKeyPressed(Key.Shift) && Input.MouseMode == Input.MouseModeEnum.Captured && !_mapPanel.Visible;
+        bool show = Input.IsKeyPressed(Key.Shift) && Input.MouseMode == Input.MouseModeEnum.Captured && !_debugMenu.Visible;
         if (show != _wheelLabel.Visible) _wheelLabel.Visible = show;
         if (!show) return;
         var sb = new System.Text.StringBuilder("WEAPONS\n");
@@ -1032,7 +1016,7 @@ public partial class DeepSeaApp : Node3D
         int slot = 1;
         foreach (var p in _playerState.OwnedPlasmids)
             sb.Append(string.Equals(p, _playerState.ActivePlasmid, StringComparison.OrdinalIgnoreCase) ? "> " : "  ")
-              .Append($"Shift+F{slot++}  {PlasmidDisplayName(p)}\n");
+              .Append($"F{slot++}  {PlasmidDisplayName(p)}\n");
         _wheelLabel.Text = sb.ToString();
     }
 
@@ -1060,11 +1044,47 @@ public partial class DeepSeaApp : Node3D
             _worldRuntime?.TryInteract(_player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z);
     }
 
-    private void ToggleMapMenu(bool open)
+    private void ToggleDebugMenu(bool open)
     {
-        _mapPanel.Visible = open;
+        _debugMenu.Visible = open;
         _player.InputLocked = open || (_worldRuntime?.CutsceneDirector.IsPlayerInputLocked ?? false);
         Input.MouseMode = open ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
+        if (!open) return;
+        RefreshDebugMenu();
+        _debugMenu.FocusFirstCommand();
+    }
+
+    private void RefreshDebugMenu() => _debugMenu.Refresh(_telemetryPanel.Visible, LightingModeLabel);
+
+    private void ToggleDiagnosticHud()
+    {
+        _telemetryPanel.Visible = !_telemetryPanel.Visible;
+        UpdateHud();
+        RefreshDebugMenu();
+    }
+
+    private void CycleLightingPreset()
+    {
+        _lightingMode = (_lightingMode + 1) % 3;
+        ApplyLightingPreset();
+        ShowToast($"Lighting: {LightingModeLabel}");
+        UpdateHud();
+        RefreshDebugMenu();
+    }
+
+    private void TeleportToSpawn()
+    {
+        if (_builtLevel is not null)
+            _player.Teleport(_builtLevel.SpawnPosition, _builtLevel.SpawnYawRadians);
+    }
+
+    private void TeleportToNextLandmark()
+    {
+        if (_builtLevel is null || _builtLevel.Landmarks.Count == 0) return;
+        _landmarkIndex = (_landmarkIndex + 1) % _builtLevel.Landmarks.Count;
+        var lm = _builtLevel.Landmarks[_landmarkIndex];
+        _player.Teleport(lm.Position, lm.Yaw);
+        ShowToast($"Room {_landmarkIndex + 1}/{_builtLevel.Landmarks.Count}: {lm.Label}");
     }
 
     private string LightingModeLabel => _lightingMode switch
@@ -1090,7 +1110,7 @@ public partial class DeepSeaApp : Node3D
     {
         if (_bugReportPopup.IsOpen || _bugReportCaptureStarted) return;
 
-        if (@event is InputEventMouseButton mb && mb.Pressed && !_mapPanel.Visible)
+        if (@event is InputEventMouseButton mb && mb.Pressed && !_debugMenu.Visible)
         {
             if (Input.MouseMode != Input.MouseModeEnum.Captured)
             {
@@ -1110,9 +1130,9 @@ public partial class DeepSeaApp : Node3D
 
         if (@event is InputEventKey key && key.Pressed && !key.Echo)
         {
-            if (Input.MouseMode == Input.MouseModeEnum.Captured && !_mapPanel.Visible &&
-                _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true && !IsBlockingMoviePlaying &&
-                TryHandleSelectionKey(key.Keycode, key.ShiftPressed))
+            bool canSelect = Input.MouseMode == Input.MouseModeEnum.Captured && !_debugMenu.Visible &&
+                _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true && !IsBlockingMoviePlaying;
+            if (TryHandleSelectionKey(key.Keycode, canSelect))
             {
                 GetViewport().SetInputAsHandled();
                 return;
@@ -1121,37 +1141,15 @@ public partial class DeepSeaApp : Node3D
             switch (key.Keycode)
             {
                 case Key.Tab:
-                    SkipActiveCutsceneAndLocks();
+                    // In the debug menu Tab moves the focus.
+                    if (!_debugMenu.Visible) SkipActiveCutsceneAndLocks();
                     break;
                 case Key.Escape:
-                    if (_mapPanel.Visible) ToggleMapMenu(false);
+                    if (_debugMenu.Visible) ToggleDebugMenu(false);
                     else _pauseMenu.Open();
                     GetViewport().SetInputAsHandled();
                     break;
-                case Key.F2: ToggleMapMenu(!_mapPanel.Visible); break;
-                case Key.F3:
-                    _telemetryPanel.Visible = !_telemetryPanel.Visible;
-                    UpdateHud();
-                    break;
-                case Key.F4:
-                    _lightingMode = (_lightingMode + 1) % 3;
-                    ApplyLightingPreset();
-                    ShowToast($"Lighting: {LightingModeLabel} ([F4] cycle)");
-                    UpdateHud();
-                    break;
-                case Key.F5:
-                    if (_builtLevel is not null)
-                        _player.Teleport(_builtLevel.SpawnPosition, _builtLevel.SpawnYawRadians);
-                    break;
-                case Key.F6:
-                    if (_builtLevel is not null && _builtLevel.Landmarks.Count > 0)
-                    {
-                        _landmarkIndex = (_landmarkIndex + 1) % _builtLevel.Landmarks.Count;
-                        var lm = _builtLevel.Landmarks[_landmarkIndex];
-                        _player.Teleport(lm.Position, lm.Yaw);
-                        ShowToast($"Room {_landmarkIndex + 1}/{_builtLevel.Landmarks.Count}: {lm.Label}");
-                    }
-                    break;
+                case Key.F7: ToggleDebugMenu(!_debugMenu.Visible); break;
                 case Key.F8: SaveQuickSave(); break;
                 case Key.F9: LoadQuickSave(); break;
                 case Key.F10:
@@ -1164,7 +1162,7 @@ public partial class DeepSeaApp : Node3D
                     break;
                 case Key.F11: _worldRuntime?.TriggerLevelIntro(); break;
                 case Key.N:
-                    if (!_mapPanel.Visible) _player.Noclip = !_player.Noclip;
+                    if (!_debugMenu.Visible) _player.Noclip = !_player.Noclip;
                     break;
                 case Key.R:
                     if (!_player.InputLocked && _worldRuntime?.CutsceneDirector.IsPlayerInputLocked != true &&
@@ -1341,7 +1339,7 @@ public partial class DeepSeaApp : Node3D
         BugReportSanitizerOptions sanitizerOptions)
     {
         string baseDirectory = BugReportCollector.ResolveBaseReportsDirectory(_bugReportDirOverride);
-        _mapPanel.Visible = false;
+        _debugMenu.Visible = false;
         _preBugReportMouseMode = Input.MouseMode;
         _player.InputLocked = true;
         GetTree().Paused = true;
@@ -1365,7 +1363,7 @@ public partial class DeepSeaApp : Node3D
         _bugReportScreenshot = null;
         GetTree().Paused = false;
         Input.MouseMode = _preBugReportMouseMode;
-        _player.InputLocked = _mapPanel.Visible || (_worldRuntime?.CutsceneDirector.IsPlayerInputLocked ?? false);
+        _player.InputLocked = _debugMenu.Visible || (_worldRuntime?.CutsceneDirector.IsPlayerInputLocked ?? false);
     }
 
     private void SaveQuickSave()
@@ -1526,7 +1524,7 @@ public partial class DeepSeaApp : Node3D
             _player.Camera.Fov = baseFov + fb.ScreenBlurIntensity * 6.0f;
 
             var cs = _worldRuntime.CutsceneDirector.CaptureHudSnapshot();
-            _player.InputLocked = _mapPanel.Visible || cs.IsPlayerInputLocked;
+            _player.InputLocked = _debugMenu.Visible || cs.IsPlayerInputLocked;
             _cutsceneFade.Color = new Color(cs.FadeColor.X, cs.FadeColor.Y, cs.FadeColor.Z, cs.FadeAlpha);
             _letterboxTop.Visible = cs.IsLetterboxed;
             _letterboxBottom.Visible = cs.IsLetterboxed;
@@ -1898,8 +1896,8 @@ public partial class DeepSeaApp : Node3D
             $"Deep Sea Runtime (Forward+ {driverName}) | Map: {_currentStats.MapName} | FPS: {displayFps:F0} (Load {_currentStats.LoadMilliseconds:F0}ms + GPU {_lastBuildMs:F0}ms)\n" +
             $"Mode: {modeLabel} | Enemies: {_enemyManager?.AliveCount ?? 0}/{_enemyManager?.TotalCount ?? 0} (Anim {_enemyManager?.AnimatedCount ?? 0}) | Doors: {_worldRuntime?.DoorCount ?? 0} ({_worldRuntime?.AuthenticMeshDoorCount ?? 0} real) | Scripts: {_worldRuntime?.FiredScriptActions ?? 0}\n" +
             $"Meshes: {_builtLevel.RenderedMeshInstances} | Lights: {_builtLevel.PlacedLights} | Setpieces: {_worldRuntime?.AnimatedSetpieceCount ?? 0} | VFX: {_worldRuntime?.EffectsRenderer.ActiveVisualCount ?? 0}\n" +
-            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | Light: {LightingModeLabel} | {mouseHint}  [F2] Maps  [F4] Light  [F6] Rooms  [F8/F9] Save  [F10] Bug  [F11] Intro  [N] Noclip\n" +
+            $"Pos: ({p.X:F1}, {p.Y:F1}, {p.Z:F1}) | Light: {LightingModeLabel} | {mouseHint}  [F7] Debug Menu  [F8/F9] Save  [F10] Bug  [F11] Intro  [N] Noclip\n" +
             $"HP {_playerState.Health:F0}  [H] MedKits: {_playerState.MedKits}  |  EVE {_playerState.Eve:F0}  [V] Hypos: {_playerState.EveHypos}  |  ${_playerState.Dollars}  ADAM {_playerState.Adam}\n" +
-            $"{handLine}  |  {audioLine}  [M] Mute  [J] Next  [F3] Telemetry";
+            $"{handLine}  |  {audioLine}  [M] Mute  [J] Next";
     }
 }

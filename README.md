@@ -86,7 +86,7 @@ $env:DEEPSEA_ORIGINAL_ROOT = Read-Host 'Original game installation folder'
 ./scripts/play.ps1
 ```
 
-The player opens `1-Welcome.bsm`. Use `F2` to switch maps. To try Lighthouse with original textures, run the first command below. The switch passes `--texture-mode original` to the engine and disables Remastered texture discovery. The second launches Medical with Vulkan and uses the overlay if available.
+The player opens `1-Welcome.bsm`. Use the `F7` debug menu to switch maps. To try Lighthouse with original textures, run the first command below. The switch passes `--texture-mode original` to the engine and disables Remastered texture discovery. The second launches Medical with Vulkan and uses the overlay if available.
 
 ```powershell
 ./scripts/play.ps1 -Map 0-Lighthouse.bsm -NoRemasteredTextures
@@ -133,7 +133,7 @@ Weapon and plasmid selection follows the original PC defaults (`DefUser.ini`). O
 | `Right mouse button` | Switch between the weapon hand and the plasmid hand. | Base game |
 | `Mouse wheel` | Wheel down selects the next weapon or plasmid of the raised hand, wheel up the previous one (wraps around). | Base game |
 | `1`-`8` | Equip the weapon in that slot (`1` wrench, `2` pistol); raises the weapon hand. Empty slots do nothing. | Base game |
-| `Shift`+`F1`-`F6` | Equip the plasmid in that slot; raises the plasmid hand. Plain `F1`-`F6` are original plasmid keys but stay free for the developer shortcuts for now. | Differs from original (`F1`-`F6`) |
+| `F1`-`F6` | Equip the plasmid in that slot; raises the plasmid hand. Empty slots do nothing. | Base game |
 | `Shift` (hold) | Show the weapon and plasmid list with the selected items marked. | Simple list, not the full wheel artwork |
 | `R` | Reload. | Base game |
 | `E` | Interact with world objects or loot a defeated enemy. | Prototype |
@@ -146,10 +146,9 @@ These bindings are temporary inspection and testing helpers for engine developme
 
 | Input | Action |
 | --- | --- |
-| `Esc`, `F2` | `Esc` pauses play. Choose **Resume** or press `Esc` again to continue, or choose **Quit to Desktop** to exit. If the map selector or F10 dialog is open, `Esc` closes it first. `F2` opens the map selector. |
+| `Esc` | `Esc` pauses play. Choose **Resume** or press `Esc` again to continue, or choose **Quit to Desktop** to exit. If the debug menu or F10 dialog is open, `Esc` closes it first. |
 | `M`, `J` | Toggle mute or skip the current music track. |
-| `F3`, `F4` | Toggle the diagnostic HUD or cycle lighting presets. |
-| `F5`, `F6` | Return to the map spawn or jump to the next available landmark. |
+| `F7` | Open or close the debug menu: switch maps, toggle the diagnostic HUD, cycle lighting presets, return to the map spawn or jump to the next landmark. |
 | `F10` | Open the in-game bug report and diagnostics overlay. Save reports to `user://bugreports/`. |
 | `N` | Toggle noclip (`Space` ascends, `Ctrl` descends, `Shift` increases speed). |
 | `Tab`, `F11` | `Tab` skips the active cutscene and releases movement locks. `F11` triggers the level intro. |

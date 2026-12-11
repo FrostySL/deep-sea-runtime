@@ -146,7 +146,7 @@ public static class GodotLevelBuilder
         root.AddChild(worldEnv);
 
         // Directional fill stays OFF (0.0) in Remastered+ modes so underwater Rapture rooms keep authentic pitch-dark shadows;
-        // enabled only in Neutral Debug mode (F4).
+        // enabled only in Neutral Debug mode (F7 debug menu).
         var fillLight = new DirectionalLight3D
         {
             Name = "SubtleAmbientFill",
@@ -851,7 +851,7 @@ public static class GodotLevelBuilder
             if (enableShadow) shadowedLights++;
         }
 
-        // 6) Collect spawn landmarks: Primary PlayerStart at index 0 + remaining starts + well-lit walkable PathNodes (F6 tour!)
+        // 6) Collect spawn landmarks: Primary PlayerStart at index 0 + remaining starts + well-lit walkable PathNodes (F7 landmark tour!)
         // In UE2.5, PlayerStart.Location is the capsule center (~0.80m above feet); DeepSeaApp snaps onto a solid floor if present.
         var landmarks = new List<LevelLandmark>();
         var primaryStart = level.SelectPrimaryPlayerStart();
@@ -872,7 +872,7 @@ public static class GodotLevelBuilder
             var gNodes = level.WalkableNodes.Select(ToGodot).ToList();
             var gLights = level.Lights.Select(l => (Pos: ToGodot(l.Position), Score: l.Brightness * Math.Min(l.RangeMeters, 15f))).ToList();
 
-            // Rank PathNodes by local nearby light richness so F6 jumps directly into iconic lit Rapture rooms!
+            // Rank PathNodes by local nearby light richness so the landmark tour jumps directly into iconic lit Rapture rooms!
             var rankedNodes = gNodes
                 .Select((pos, idx) =>
                 {
@@ -928,7 +928,7 @@ public static class GodotLevelBuilder
         }
 
         // Prefer PlayerStart1 if present (in Welcome/Medical, PlayerStart0 is often inside an unspawned Bathysphere/airlock!)
-        // Also append one landmark facing a live Splicer/Enemy spawn for easy combat testing via F6!
+        // Also append one landmark facing a live Splicer/Enemy spawn for easy combat testing via the landmark tour!
         var firstSkelEnemy = level.EnemySpawns.FirstOrDefault(e => e.SkeletalMeshRef > 0 && e.Kind == EnemySpawnKind.Splicer)
                           ?? level.EnemySpawns.FirstOrDefault(e => e.SkeletalMeshRef > 0);
         if (firstSkelEnemy is not null)
@@ -940,7 +940,7 @@ public static class GodotLevelBuilder
             landmarks.Add(new LevelLandmark($"Enemy ({firstSkelEnemy.Label})", viewPos, lookYaw));
         }
 
-        // Add a landmark facing a Big Daddy when present on the map (for F6 tour & visual shader/attachment checks)
+        // Add a landmark facing a Big Daddy when present on the map (for landmark tour & visual shader/attachment checks)
         var firstBigDaddy = level.EnemySpawns.FirstOrDefault(e => e.Kind == EnemySpawnKind.BigDaddy);
         if (firstBigDaddy is not null)
         {
