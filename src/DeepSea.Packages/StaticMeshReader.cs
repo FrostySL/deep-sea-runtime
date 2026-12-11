@@ -19,7 +19,7 @@ public sealed record StaticMeshData(
     int[] Indices,
     StaticMeshSection[] Sections);
 
-/// <summary>Reads BioShock Original UE 141/56 UStaticMesh (4,8) render and collision data.</summary>
+/// <summary>Reads BioShock UE 141/56 and 142/56 UStaticMesh (4,8) render and collision data.</summary>
 public static class StaticMeshReader
 {
     public static StaticMeshData? TryRead(UnrealPackage pkg, int exportRef)
@@ -64,7 +64,7 @@ public static class StaticMeshReader
         if (va != 4 || vb != 8)
             throw new InvalidDataException($"Unsupported UStaticMesh header ({va},{vb}) on {exp.Name}");
 
-        int sectionCount = r.ReadCompactIndex();
+        int sectionCount = ReadArrayCount(ref r, 14);
         var rawSections = new (int MatIdx, int FirstIdx, int TriCount)[sectionCount];
         for (int i = 0; i < sectionCount; i++)
         {
@@ -80,31 +80,25 @@ public static class StaticMeshReader
         // Declared render bounding box (6 floats + 1 byte = 25 bytes)
         r.Skip(25);
 
-        int vertexCount = r.ReadCompactIndex();
+        var layout = new MeshVertexLayout(pkg.Version);
+        int vertexCount = ReadArrayCount(ref r, layout.StaticStride);
         var positions = new Vector3[vertexCount];
         var unpackedNormals = new Vector3[vertexCount];
         for (int i = 0; i < vertexCount; i++)
         {
             var uePos = r.ReadVector3();
             positions[i] = UnrealCoords.ToGodotPoint(uePos);
-            _ = r.ReadUInt32(); // packed tangent X
-            _ = r.ReadUInt32(); // packed tangent Y
-            uint packedN = r.ReadUInt32(); // packed normal Z (4 signed/unsigned bytes)
-            // Unpack UE2.5 FPackedNormal ((b - 127.5) / 127.5)
-            float nx = ((packedN & 0xFF) - 127.5f) / 127.5f;
-            float ny = (((packedN >> 8) & 0xFF) - 127.5f) / 127.5f;
-            float nz = (((packedN >> 16) & 0xFF) - 127.5f) / 127.5f;
-            var gn = UnrealCoords.ToGodotDirection(new Vector3(nx, ny, nz));
+            var gn = layout.ReadNormal(ref r);
             float len = gn.Length();
             if (len > 0.9f && len < 1.1f)
                 unpackedNormals[i] = gn / len;
         }
 
-        int uvStreamCount = r.ReadCompactIndex();
+        int uvStreamCount = ReadArrayCount(ref r, 5); // At least the compact count and revision per stream.
         var uvs = new Vector2[vertexCount];
         for (int s = 0; s < uvStreamCount; s++)
         {
-            int uvCount = r.ReadCompactIndex();
+            int uvCount = ReadArrayCount(ref r, 8);
             for (int i = 0; i < uvCount; i++)
             {
                 float u = r.ReadSingle();
@@ -115,7 +109,7 @@ public static class StaticMeshReader
             _ = r.ReadInt32(); // revision
         }
 
-        int indexCount = r.ReadCompactIndex();
+        int indexCount = ReadArrayCount(ref r, 2);
         var indices = new int[indexCount];
         for (int i = 0; i < indexCount; i++)
             indices[i] = r.ReadUInt16();
@@ -162,6 +156,14 @@ public static class StaticMeshReader
                 normals[i] = unpackedNormals[i];
 
         return new StaticMeshData(exp.Index, exp.Name, neverCollide, positions, normals, uvs, indices, sections.ToArray());
+    }
+
+    private static int ReadArrayCount(ref UnrealReader reader, int elementSize)
+    {
+        int count = reader.ReadCompactIndex();
+        if (count < 0 || count > reader.Remaining / elementSize)
+            throw new InvalidDataException($"Invalid static mesh array count {count} for {reader.Remaining} remaining bytes and stride {elementSize}.");
+        return count;
     }
 
     private static Vector3[] ComputeGodotCwNormals(Vector3[] positions, int[] indices, List<StaticMeshSection> sections)

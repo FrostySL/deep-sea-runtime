@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Text;
 using DeepSea.Packages;
 
 namespace DeepSea.Tests;
@@ -42,6 +41,34 @@ internal static class SkeletalMeshSkinTests
             CheckInvalid("active_soft_slot", palette, 0, [4, 80, 1, 70, 0, 60, 2, 45]);
             CheckInvalid("soft_weight_sum", palette, 0, [3, 80, 1, 70, 0, 60, 2, 44]);
 
+            var remastered = WriteFixture(path, palette, 0, fourInfluences, version: 142);
+            var restPose = SkeletalMeshReader.TryRead(remastered, 1);
+            var withSkin = SkeletalMeshReader.TryRead(remastered, 1, skinBoneCount: 300);
+            check("remastered_lod0_rest_pose_normals_uvs_and_skin_tails",
+                restPose is { Skin: null } && skinned?.Skin is { } originalSkin && withSkin?.Skin is { } remasteredSkin &&
+                restPose.Positions.SequenceEqual([Vector3.UnitX, Vector3.UnitZ, Vector3.UnitY]) &&
+                restPose.Normals.All(IsRemasteredNormal) && restPose.Uvs.All(uv => uv == new Vector2(0.25f, 0.75f)) &&
+                remasteredSkin.BoneIndices.SequenceEqual(originalSkin.BoneIndices) &&
+                remasteredSkin.Weights.SequenceEqual(originalSkin.Weights),
+                $"rest vertices={restPose?.Positions.Length ?? 0}, skin weights={withSkin?.Skin?.Weights.Length ?? 0}");
+            var scenery = StaticMeshReader.TryRead(SingleExportPackageFixture.Write(path, 142, "StaticMesh", BuildStaticPayload()), 1);
+            check("remastered_static_mesh_float_basis_uv_stream_and_triangle",
+                scenery is not null && scenery.Positions.SequenceEqual([Vector3.Zero, Vector3.UnitX, Vector3.UnitZ]) &&
+                scenery.Normals.All(IsRemasteredNormal) && scenery.Uvs.SequenceEqual([Vector2.Zero, Vector2.UnitX, Vector2.UnitY]) &&
+                scenery.Indices.SequenceEqual([0, 1, 2]) && scenery.Sections is [{ TriangleCount: 1 }],
+                $"vertices={scenery?.Positions.Length ?? 0}, sections={scenery?.Sections.Length ?? 0}");
+            check("remastered_static_mesh_rejects_invalid_vertex_counts",
+                RejectsVertexCount(0x81) && RejectsVertexCount(5), null);
+
+            bool RejectsVertexCount(byte count)
+            {
+                var invalid = SingleExportPackageFixture.Write(path, 142, "StaticMesh", BuildStaticPayload(count));
+                try { StaticMeshReader.Read(invalid, invalid.Exports[0]); }
+                catch (InvalidDataException) { return true; }
+                catch (OverflowException) { } // A negative count reached the array allocation.
+                return false;
+            }
+
             void CheckInvalid(string reason, ushort[] slots, byte rigidSlot, byte[] softPairs)
             {
                 var invalid = WriteFixture(path, slots, rigidSlot, softPairs);
@@ -58,13 +85,17 @@ internal static class SkeletalMeshSkinTests
     }
 
     private static UnrealPackage WriteFixture(string path, ushort[] palette, byte rigidSlot, byte[] softPairs,
-        int meshPitch = 0)
+        int meshPitch = 0, ushort version = 141) =>
+        SingleExportPackageFixture.Write(path, version, "SkeletalMesh", BuildSkeletalPayload(palette, rigidSlot, softPairs, meshPitch, version));
+
+    internal static byte[] BuildSkeletalPayload(ushort[] palette, byte rigidSlot, byte[] softPairs,
+        int meshPitch = 0, ushort version = 141)
     {
         using var payloadStream = new MemoryStream();
         using var payload = new BinaryWriter(payloadStream);
         payload.Write(4);
         payload.Write(0);
-        WriteName(payload, 0);
+        SingleExportPackageFixture.WriteName(payload, 0);
         payload.Write(new byte[25 + 16]); // FBox and FSphere
         payload.Write(4);
         payload.Write(5);
@@ -97,82 +128,80 @@ internal static class SkeletalMeshSkinTests
         payload.Write((ushort)2);
         payload.Write(0); // revision
         payload.Write((byte)2); // two soft vertices, serialized before the rigid vertex
-        WriteVertex(payload, new Vector3(0, 100, 0));
+        WriteVertex(payload, new Vector3(0, 100, 0), version);
         payload.Write(softPairs);
-        WriteVertex(payload, new Vector3(0, 0, 100));
+        WriteVertex(payload, new Vector3(0, 0, 100), version);
         payload.Write(new byte[] { 2, 255, 255, 0, 254, 0, 253, 0 });
         payload.Write((byte)1); // one rigid vertex
-        WriteVertex(payload, new Vector3(100, 0, 0));
+        WriteVertex(payload, new Vector3(100, 0, 0), version);
         payload.Write(rigidSlot);
-
-        const int nameOffset = 56, importOffset = 192, exportOffset = 224, payloadOffset = 256;
-        string[] names = ["None", "Core", "Class", "SkeletalMesh", "Fixture"];
-        using (var file = new BinaryWriter(File.Create(path)))
-        {
-            file.Write(UnrealPackage.Magic);
-            file.Write((ushort)141);
-            file.Write((ushort)56);
-            file.Write(0u);
-            file.Write(names.Length);
-            file.Write(nameOffset);
-            file.Write(1);
-            file.Write(exportOffset);
-            file.Write(1);
-            file.Write(importOffset);
-            file.Write(new byte[16]); // GUID
-            file.Write(0); // generation count
-
-            foreach (string name in names)
-            {
-                file.Write((byte)(name.Length + 1));
-                file.Write(Encoding.Unicode.GetBytes(name + '\0'));
-                file.Write(0UL);
-            }
-
-            file.BaseStream.Position = importOffset;
-            WriteName(file, 1);
-            WriteName(file, 2);
-            file.Write(0); // outer
-            WriteName(file, 3);
-
-            file.BaseStream.Position = exportOffset;
-            file.Write((byte)0x81); // class import -1
-            file.Write((byte)0); // super
-            file.Write(0); // outer
-            file.Write(0);
-            WriteName(file, 4);
-            file.Write(0UL); // flags
-            WriteTwoByteCompactIndex(file, (int)payloadStream.Length);
-            WriteTwoByteCompactIndex(file, payloadOffset);
-            file.Write(0);
-
-            file.BaseStream.Position = payloadOffset;
-            file.Write(payloadStream.ToArray());
-        }
-        return new UnrealPackage(path);
+        return payloadStream.ToArray();
     }
 
-    private static void WriteVertex(BinaryWriter writer, Vector3 position)
+    private static bool IsRemasteredNormal(Vector3 normal) =>
+        Vector3.Distance(normal, new Vector3(0f, 0.8f, -0.6f)) < 1e-5f;
+
+    internal static byte[] BuildStaticPayload(byte vertexCount = 3)
     {
-        writer.Write(position.X);
-        writer.Write(position.Y);
-        writer.Write(position.Z);
-        writer.Write(0u); // tangent X
-        writer.Write(0u); // tangent Y
-        writer.Write(0x00FFFFFFu); // normal Z
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(4);
+        writer.Write(0);
+        SingleExportPackageFixture.WriteName(writer, 0);
+        writer.Write(new byte[41]); // bounds
+        writer.Write(4);
+        writer.Write(8);
+        writer.Write((byte)1); // one section
+        writer.Write(new byte[12]); // material, index and vertex ranges
+        writer.Write((ushort)1); // triangle count
+        writer.Write(new byte[25]); // render bounds
+        writer.Write(vertexCount);
+        foreach (var vertex in new[] { Vector3.Zero, Vector3.UnitX * 100, Vector3.UnitY * 100 })
+        {
+            WriteVector(writer, vertex);
+            WriteFloatBasis(writer);
+        }
+        writer.Write((byte)1); // UV stream
+        writer.Write((byte)3);
+        foreach (var uv in new[] { Vector2.Zero, Vector2.UnitX, Vector2.UnitY })
+        {
+            writer.Write(uv.X);
+            writer.Write(uv.Y);
+        }
+        writer.Write(0); // revision
+        writer.Write((byte)3);
+        writer.Write((ushort)0);
+        writer.Write((ushort)1);
+        writer.Write((ushort)2);
+        return stream.ToArray();
+    }
+
+    private static void WriteVertex(BinaryWriter writer, Vector3 position, ushort version)
+    {
+        WriteVector(writer, position);
+        if (version == 142)
+            WriteFloatBasis(writer);
+        else
+        {
+            writer.Write(0u); // tangent X
+            writer.Write(0u); // tangent Y
+            writer.Write(0x00FFFFFFu); // normal Z
+        }
         writer.Write(0.25f);
         writer.Write(0.75f);
     }
 
-    private static void WriteName(BinaryWriter writer, byte index)
+    private static void WriteFloatBasis(BinaryWriter writer)
     {
-        writer.Write(index);
-        writer.Write(0); // instance
+        WriteVector(writer, Vector3.UnitX);
+        WriteVector(writer, new Vector3(0, 0.8f, 0.6f));
+        WriteVector(writer, new Vector3(0, -0.6f, 0.8f));
     }
 
-    private static void WriteTwoByteCompactIndex(BinaryWriter writer, int value)
+    private static void WriteVector(BinaryWriter writer, Vector3 value)
     {
-        writer.Write((byte)(0x40 | (value & 0x3F)));
-        writer.Write((byte)(value >> 6));
+        writer.Write(value.X);
+        writer.Write(value.Y);
+        writer.Write(value.Z);
     }
 }

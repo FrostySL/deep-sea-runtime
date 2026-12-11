@@ -15,7 +15,15 @@ internal static class InstallPreflightTests
             check("launcher_missing_original_blocks_play", InstallPreflight.CheckOriginal(original) is not null, null);
             WriteBulk(remastered, "ContentBaked/pc/BulkContent");
             check("launcher_remastered_only_identified", InstallPreflight.CheckOriginal(remastered)?.Contains("BioShock Remastered") == true, null);
-            check("launcher_remastered_texture_source_accepted", InstallPreflight.CheckRemastered(remastered) is null, null);
+            check("launcher_remastered_texture_source_accepted",
+                InstallPreflight.CheckRemastered(remastered, out var catalog) is null && catalog?.EntryCount == 1, null);
+            string overlayMaps = Directory.CreateDirectory(Path.Combine(remastered, "ContentBaked/pc/Maps")).FullName;
+            check("launcher_empty_remastered_maps_disables_scenery", !InstallPreflight.HasRemasteredMaps(remastered), null);
+            WriteMapHeader(Path.Combine(overlayMaps, "Fixture.bsm"), 142);
+            check("launcher_remastered_maps_offers_scenery", InstallPreflight.HasRemasteredMaps(remastered), null);
+            File.WriteAllBytes(Path.Combine(remastered, "ContentBaked/pc/BulkContent/test.blk"), [1]);
+            check("launcher_incomplete_remastered_bulk_leaves_catalog_unavailable",
+                InstallPreflight.CheckRemastered(remastered, out catalog) is not null && catalog is null, null);
 
             string[] maps = ["0-Lighthouse.bsm", "1-Welcome.bsm", "1-Medical.bsm"];
             string mapsDir = Directory.CreateDirectory(Path.Combine(original, "Content/Maps")).FullName;
@@ -72,11 +80,11 @@ internal static class InstallPreflightTests
         }
     }
 
-    private static void WriteMapHeader(string path)
+    private static void WriteMapHeader(string path, ushort version = 141)
     {
         using var writer = new BinaryWriter(File.Create(path));
         writer.Write(UnrealPackage.Magic);
-        writer.Write((ushort)141);
+        writer.Write(version);
         writer.Write((ushort)56);
         writer.Write(0u); // Uncompressed.
         writer.Write(1); writer.Write(64); // Names.

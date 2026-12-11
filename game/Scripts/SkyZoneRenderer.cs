@@ -129,13 +129,8 @@ public sealed partial class SkyZoneRenderer : Node3D
     public int SkyboxMeshCount { get; private set; }
     public SubViewport? SkyViewport => _subViewport;
 
-    internal static bool IsSkyZoneInstance(PlacedMeshInstance inst, SkyZoneInfoData? skyZone)
-    {
-        if (skyZone is null) return false;
-        var pos = new Vector3(inst.Position.X, inst.Position.Y, inst.Position.Z);
-        var skyPos = new Vector3(skyZone.Position.X, skyZone.Position.Y, skyZone.Position.Z);
-        return pos.DistanceTo(skyPos) <= SkyClusterRadiusMeters;
-    }
+    internal static bool IsSkyZonePosition(System.Numerics.Vector3 position, System.Numerics.Vector3? skyPosition) =>
+        skyPosition is { } origin && ToGodot(position).DistanceTo(ToGodot(origin)) <= SkyClusterRadiusMeters;
 
     internal static bool IsSkyZoneLight(LevelLight light, SkyZoneInfoData? skyZone)
     {
@@ -224,7 +219,7 @@ public sealed partial class SkyZoneRenderer : Node3D
             };
             if (level.StaticMeshes.TryGetValue(inst.StaticMeshRef, out var smData))
             {
-                bool isPartialPatch = IsPartialSkyPatch(smData);
+                bool isPartialPatch = IsPartialSkyPatch(smData.Positions);
                 int surf = 0;
                 foreach (var sec in smData.Sections)
                 {
@@ -324,12 +319,12 @@ public sealed partial class SkyZoneRenderer : Node3D
             SyncToCamera(mainCam);
     }
 
-    private static bool IsPartialSkyPatch(StaticMeshData mesh)
+    internal static bool IsPartialSkyPatch(System.Numerics.Vector3[] positions)
     {
-        if (mesh.Positions.Length == 0) return false;
+        if (positions.Length == 0) return false;
         float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
         float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
-        foreach (var p in mesh.Positions)
+        foreach (var p in positions)
         {
             if (p.X < minX) minX = p.X;
             if (p.X > maxX) maxX = p.X;
@@ -347,9 +342,9 @@ public sealed partial class SkyZoneRenderer : Node3D
         return mat;
     }
 
-    private static Material BuildSkyMaterial(
+    internal static Material BuildSkyMaterial(
         int materialRef,
-        BsmLevelData level,
+        ILevelMaterialAssets level,
         SkyZoneInfoData skyZone,
         bool isPartialPatch,
         GodotMaterialFactory matFactory)

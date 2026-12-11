@@ -12,6 +12,7 @@ public partial class DeepSeaApp : Node3D
 
     private string _originalRoot = "";
     private string? _remasteredRoot;
+    private bool _remasteredScenery;
     private string _currentMap = "1-Welcome.bsm";
     private string? _screenshotPath;
     private string? _bugReportDirOverride;
@@ -135,13 +136,14 @@ public partial class DeepSeaApp : Node3D
         }
     }
 
-    private void InitializeGame(string? selectedOriginal = null, string? selectedOverlay = null)
+    private void InitializeGame(string? selectedOriginal = null, string? selectedOverlay = null, bool scenery = false)
     {
         if (selectedOriginal is null) ParseArgs();
         else
         {
             _originalRoot = selectedOriginal;
             _remasteredRoot = selectedOverlay;
+            _remasteredScenery = scenery;
         }
         if (_originalRoot.Length == 0 || !Directory.Exists(Path.Combine(_originalRoot, "Content", "Maps")))
         {
@@ -157,8 +159,12 @@ public partial class DeepSeaApp : Node3D
 
         if (!string.IsNullOrEmpty(_remasteredRoot))
         {
-            string remBdc = Path.Combine(_remasteredRoot, "ContentBaked", "pc", "BulkContent", "Catalog.bdc");
-            if (File.Exists(remBdc)) _remBulk = new BulkTextureCatalog(remBdc);
+            if (InstallPreflight.CheckRemastered(_remasteredRoot, out _remBulk) is string problem)
+            {
+                GD.PushWarning($"Remastered visuals unavailable. {problem}");
+                _remasteredRoot = null;
+                _remasteredScenery = false;
+            }
         }
 
         // Load real BioShock weapon/plasmid configs from ConfigINI.IBF
@@ -241,6 +247,8 @@ public partial class DeepSeaApp : Node3D
             else if (a == "--original-root" && i + 1 < args.Length) _originalRoot = args[++i];
             else if (a == "--remastered-root" && i + 1 < args.Length) _remasteredRoot = args[++i];
             else if (a == "--no-remastered-textures") originalTexturesOnly = true;
+            else if (a == "--remastered-scenery") _remasteredScenery = true;
+            else if (a == "--no-remastered-scenery") _remasteredScenery = false;
             else if (a == "--texture-mode" && i + 1 < args.Length)
                 originalTexturesOnly |= args[++i].Equals("original", StringComparison.OrdinalIgnoreCase);
             else if (a == "--starter-loadout") _starterLoadout = true;
@@ -303,6 +311,7 @@ public partial class DeepSeaApp : Node3D
         }
         _originalRoot = GamePaths.FindOriginalRoot(_originalRoot) ?? "";
         _remasteredRoot = GamePaths.FindRemasteredRoot(_remasteredRoot, originalTexturesOnly);
+        _remasteredScenery &= _remasteredRoot is not null;
     }
 
     private void LoadMap(string mapFile, PlayerSaveState? pendingRestore = null)
@@ -344,7 +353,8 @@ public partial class DeepSeaApp : Node3D
         _currentMap = Path.GetFileName(mapPath);
 
         var buildSw = System.Diagnostics.Stopwatch.StartNew();
-        _builtLevel = GodotLevelBuilder.Build(data);
+        var scenery = RemasteredSceneryOverlayReader.Read(data, _remasteredRoot, _remasteredScenery, _remBulk);
+        _builtLevel = GodotLevelBuilder.Build(data, scenery);
         AddChild(_builtLevel.Root);
 
         _worldRuntime = new WorldRuntimeController(
@@ -679,7 +689,8 @@ public partial class DeepSeaApp : Node3D
                  $"Doors={_worldRuntime.DoorCount} (Anim={_worldRuntime.AnimatedDoorCount}, Att={_worldRuntime.DoorAttachmentCount}) Setpieces={_worldRuntime.AnimatedSetpieceCount} (Att={_worldRuntime.SetpieceAttachmentCount}, Alive={_worldRuntime.AliveSpawnCount}) Movers={_worldRuntime.MoverCount} Inter={_worldRuntime.InteractableCount} " +
                  $"Enemies={_enemyManager.TotalCount} (Anim={_enemyManager.AnimatedCount}, Att={_enemyManager.MountedAttachmentCount}) RootMotion={_worldRuntime.RootMotionLibrary.Clips.Count} " +
                  $"FX={_worldRuntime.EffectsCatalog.SoundEffects.Count}/{_worldRuntime.EffectsCatalog.VisualEffects.Count}/{_worldRuntime.EffectsCatalog.ModEffects.Count} Scripts={data.ScriptGraph.Scripts.Count} (Fired={_worldRuntime.FiredScriptActions}) | " +
-                 $"Textures={_currentStats.TextureCount} (Remastered HiRes={_currentStats.RemasteredTextureCount})");
+                 $"Textures={_currentStats.TextureCount} (Remastered HiRes={_currentStats.RemasteredTextureCount}) | " +
+                 $"Remastered scenery: static={_builtLevel.RemasteredSceneryStaticCount}, skeletal={_builtLevel.RemasteredScenerySkeletalCount}");
         UpdateHud();
         if (_capture is not null)
             _ = CaptureViewportAsync(_capture, data.SelectPrimaryPlayerStart(), data.Stats);

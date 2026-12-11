@@ -135,6 +135,26 @@ public sealed class BulkTextureCatalog
         return null;
     }
 
+    // Baked maps can embed a logical package with its own groups. A group leaf
+    // alone is not a package identity and can name an unrelated bulk archive entry.
+    internal BulkEntry? FindNative(UnrealPackage package, ExportEntry texture)
+    {
+        if (texture.Outer != 0)
+        {
+            string path = package.GetFullName(texture.Outer);
+            bool bakedMap = Path.GetExtension(package.FilePath).Equals(".bsm", StringComparison.OrdinalIgnoreCase);
+            if (!bakedMap && !path.Equals(package.PackageName, StringComparison.OrdinalIgnoreCase) &&
+                !path.StartsWith(package.PackageName + ".", StringComparison.OrdinalIgnoreCase))
+                path = $"{package.PackageName}.{path}";
+            if (_byPkgAndName.TryGetValue((path, texture.Name), out var entry))
+                return entry;
+            int separator = path.IndexOf('.');
+            if (separator > 0 && _byPkgAndName.TryGetValue((path[..separator], texture.Name), out entry))
+                return entry;
+        }
+        return _byPkgAndName.GetValueOrDefault((package.PackageName, texture.Name));
+    }
+
     public static byte[] ReadSlice(BulkEntry entry, int byteCount)
     {
         using var fs = new FileStream(entry.BlkFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -172,6 +192,19 @@ public static class TextureReader
 
     public static bool IsDxt(PackagePixelFormat format) =>
         format is PackagePixelFormat.Dxt1 or PackagePixelFormat.Dxt3 or PackagePixelFormat.Dxt5 or PackagePixelFormat.Dxt5n;
+
+    // A native bulk entry can end after any whole mip, with the smaller mips stored inline.
+    private static bool MatchesNativeMipChain(PackagePixelFormat format, int width, int height, uint bytes)
+    {
+        long size = CalculateMipByteSize(format, width, height);
+        while (size < bytes && (width > 1 || height > 1))
+        {
+            width = Math.Max(1, width / 2);
+            height = Math.Max(1, height / 2);
+            size += CalculateMipByteSize(format, width, height);
+        }
+        return size == bytes;
+    }
 
     public static int CalculateFullMipChainSize(PackagePixelFormat format, int width, int height)
     {
@@ -977,17 +1010,21 @@ public static class TextureReader
                 }
             }
 
-            BulkEntry? origEntry = originalBulk?.Find(outerPkg, exp.Name);
+            bool nativeRemastered = pkg.Version >= 142;
+            BulkEntry? origEntry = nativeRemastered ? null : originalBulk?.Find(outerPkg, exp.Name);
 
-            // 2) Check Remastered HiRes Bulk Overlay first, verifying UV-layout compatibility before reading full bulk data.
+            // 2) Remastered packages already declare their native dimensions. A HiRes replacement
+            // for a 2007 package also needs a larger resolution and a compatible UV layout.
             if (remasteredBulk is not null)
             {
-                var remEntry = remasteredBulk.Find(outerPkg, exp.Name);
+                var remEntry = nativeRemastered ? remasteredBulk.FindNative(pkg, exp) : remasteredBulk.Find(outerPkg, exp.Name);
+                int rw = width, rh = height, rMip0 = expectedMip0;
                 if (remEntry is not null && File.Exists(remEntry.BlkFilePath) &&
-                    TryMatchScaledMipChain(format, width, height, remEntry.Size, out int rw, out int rh, out int rMip0) &&
-                    (rw > width || rh > height))
+                    (nativeRemastered ? MatchesNativeMipChain(format, width, height, remEntry.Size) :
+                        TryMatchScaledMipChain(format, width, height, remEntry.Size, out rw, out rh, out rMip0) &&
+                        (rw > width || rh > height)))
                 {
-                    if (CheckRemasteredBulkUvCompatibility(
+                    if (nativeRemastered || CheckRemasteredBulkUvCompatibility(
                             format, width, height, expectedMip0, origEntry, bestInline, bestW, bestH, remEntry, rw, rh, rMip0))
                     {
                         if (IsDxt(format))

@@ -28,7 +28,7 @@ Deep Sea Runtime is an independent open-source C# engine rewrite for the origina
 | Area | Status | Notes |
 | --- | --- | --- |
 | Package, BSP, StaticMesh & SkeletalMesh loaders | Implemented | Generic UE 141/56 readers across campaign maps (no hardcoded map controllers). |
-| Textures & optional Remastered overlay | Implemented / Planned | Native DXT VRAM upload from original `.blk` archives with optional Remastered HiRes texture overlay (`-NoRemasteredTextures` forces original); optional read-only Remastered decorative scenery props are planned in #128. |
+| Textures & optional Remastered overlay | Implemented | Native DXT VRAM upload from original `.blk` archives, optional Remastered HiRes textures and opt-in decorative scenery. Skeletal scenery renders in its rest pose. |
 | Forward+ PBR, atmosphere & animated water | Implemented | Automatic UE2.5-to-PBR translation, ZoneInfo fog/atmosphere, volumetric fog and refraction water. |
 | Audio, saves & core scripting foundation | Implemented | `FSB3` / embedded audio decoding, JSON quicksave/quickload (`user://saves/`), generic VengeanceScript execution and AI pathing core. |
 | Weapon & plasmid controls, HUD & menus | Prototype / Placeholder | Temporary hand-switching (`Right-click` / `Q`), starter weapon hotkeys (`1`/`2`) and minimal HUD are drafts until original weapon/plasmid wheel, inventory and UI parity are implemented. |
@@ -37,7 +37,7 @@ Deep Sea Runtime is an independent open-source C# engine rewrite for the origina
 
 ## Game files and project scope
 
-You need a legally acquired copy of the original PC game to play. The engine ships without game files. A separate BioShock Remastered installation can supply optional visual overlays (high-resolution textures today, and planned opt-in decorative scenery props read directly from Remastered maps in #128). Maps, gameplay, collision and audio always come from the original 2007 game. Both installations are read-only inputs.
+You need a legally acquired copy of the original PC game to play. The engine ships without game files. A separate BioShock Remastered installation can supply high-resolution textures and additional decorative scenery. Campaign maps, gameplay, collision and audio come from the original 2007 game. Both installations are read-only inputs.
 
 Deep Sea Runtime is written from scratch in C# and Godot by reading the original package and asset formats and matching observed behavior. Contributions must be independently written or come from a verifiable source with a compatible license. Proprietary source code, decompiler output and extracted game assets have no place in the repository. The game and its assets belong to their respective rights holders. Deep Sea Runtime has no affiliation with or endorsement from 2K Games or Take-Two Interactive.
 
@@ -72,25 +72,25 @@ pwsh ./scripts/test.ps1 -Mode UnitOnly -Configuration Release
 DEEPSEA_ORIGINAL_ROOT=/path/to/BioShock pwsh ./scripts/play.ps1
 ```
 
-Starting the player without game arguments opens the launcher. It looks for the original BioShock (2007) PC game on Steam. You can also choose the folder containing `Content/Maps`. **Play Welcome** becomes available when the required files pass the checks. The launcher remembers your folders and texture choice in `user://launcher.cfg`.
+Starting the player without game arguments opens the launcher. It looks for the original BioShock (2007) PC game on Steam. You can also choose the folder containing `Content/Maps`. **Play Welcome** becomes available when the required files pass the checks. With Remastered textures enabled, select **Add Remastered decorative scenery** to show extra props from the Remastered maps. Scenery defaults to off. The launcher remembers your folders and visual settings in `user://launcher.cfg`.
 
 The command-line tools also discover Steam installations automatically. To select an installation explicitly, set its variable in the same PowerShell session.
 
 | Variable | Purpose |
 | --- | --- |
 | `DEEPSEA_ORIGINAL_ROOT` | Original PC installation for the campaign and data-backed checks. |
-| `DEEPSEA_REMASTERED_ROOT` | Optional Remastered installation supplying `ContentBaked/pc/BulkContent` for the HiRes texture overlay (and planned opt-in visual scenery props in #128). |
+| `DEEPSEA_REMASTERED_ROOT` | Optional Remastered installation supplying `ContentBaked/pc/BulkContent` for high-resolution textures and `ContentBaked/pc/Maps` for decorative scenery. |
 
 ```powershell
 $env:DEEPSEA_ORIGINAL_ROOT = Read-Host 'Original game installation folder'
 ./scripts/play.ps1
 ```
 
-The player opens `1-Welcome.bsm`. Use the `F7` debug menu to switch maps. To try Lighthouse with original textures, run the first command below. The switch passes `--texture-mode original` to the engine and disables Remastered texture discovery. The second launches Medical with Vulkan and uses the overlay if available.
+`play.ps1` opens `1-Welcome.bsm` directly and uses its command-line options independently of the launcher settings. Use the `F7` debug menu to switch maps. The first command below loads Lighthouse in Original mode. The second launches Medical with Vulkan and requests Remastered scenery. When launching the engine directly, use `--remastered-scenery` to enable scenery or `--no-remastered-scenery` to disable it. Either `--texture-mode original` or `--no-remastered-textures` disables both overlays.
 
 ```powershell
 ./scripts/play.ps1 -Map 0-Lighthouse.bsm -NoRemasteredTextures
-./scripts/play.ps1 -Map 1-Medical.bsm -Driver vulkan
+./scripts/play.ps1 -Map 1-Medical.bsm -Driver vulkan -RemasteredScenery
 ```
 
 Quicksaves go to `user://saves/` in Godot's per-user data directory. To see the inspector commands, list the installed maps, or run the full local test suite against game data, use the corresponding command below. The data suite needs a complete original installation. To exercise the high-resolution texture overlay, set `DEEPSEA_REMASTERED_ROOT` to your Remastered installation.

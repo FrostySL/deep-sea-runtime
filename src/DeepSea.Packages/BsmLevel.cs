@@ -307,6 +307,13 @@ public sealed record LevelLoadStats(
     int ScriptCount,
     double LoadMilliseconds);
 
+/// <summary>Material and texture references are local to the same set of decoded assets.</summary>
+public interface ILevelMaterialAssets
+{
+    IReadOnlyDictionary<int, ResolvedMaterial> Materials { get; }
+    IReadOnlyDictionary<int, DecodedTexture> Textures { get; }
+}
+
 public sealed record BsmLevelData(
     string MapName,
     string MapPath,
@@ -330,8 +337,10 @@ public sealed record BsmLevelData(
     ScriptGraphData ScriptGraph,
     Dictionary<int, ResolvedMaterial> Materials,
     Dictionary<int, DecodedTexture> Textures,
-    LevelLoadStats Stats)
+    LevelLoadStats Stats) : ILevelMaterialAssets
 {
+    IReadOnlyDictionary<int, ResolvedMaterial> ILevelMaterialAssets.Materials => Materials;
+    IReadOnlyDictionary<int, DecodedTexture> ILevelMaterialAssets.Textures => Textures;
     public IReadOnlyList<ActorPlacementMetadata> PlacementMetadata { get; init; } = [];
     public IReadOnlyDictionary<int, SecurityCameraBot> SecurityCameraBots { get; init; } = new Dictionary<int, SecurityCameraBot>();
     public IReadOnlyDictionary<string, AiRagdollBinding> SpawnedAiRagdolls { get; init; } =

@@ -20,7 +20,7 @@ public static class InstallPreflight
             string? error = CheckFile(root, $"Content/Maps/{map}", HasMapHeader);
             if (error is not null) return error;
         }
-        return CheckBulk(root, OriginalBulk)
+        return CheckBulk(root, OriginalBulk, out _)
             ?? CheckFile(root, "Content/ConfigINI.IBF", path =>
             {
                 var config = new ConfigIniArchive(path);
@@ -30,25 +30,35 @@ public static class InstallPreflight
             ?? CheckFile(root, "Content/Sounds_Windows/streams_1_audio.fsb", HasAudioHeader);
     }
 
-    public static string? CheckRemastered(string? root)
+    public static string? CheckRemastered(string? root) => CheckRemastered(root, out _);
+
+    public static string? CheckRemastered(string? root, out BulkTextureCatalog? catalog)
     {
+        catalog = null;
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
             return "Choose a BioShock Remastered installation to enable its textures.";
-        return CheckBulk(root, RemasteredBulk);
+        return CheckBulk(root, RemasteredBulk, out catalog);
     }
 
-    private static string? CheckBulk(string root, string directory)
+    public static bool HasRemasteredMaps(string root)
     {
-        BulkTextureCatalog? catalog = null;
+        try { return Directory.EnumerateFiles(Path.Combine(root, "ContentBaked", "pc", "Maps"), "*.bsm").Any(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private static string? CheckBulk(string root, string directory, out BulkTextureCatalog? catalog)
+    {
+        catalog = null;
+        BulkTextureCatalog? candidate = null;
         string? error = CheckFile(root, $"{directory}/Catalog.bdc", path =>
         {
-            catalog = new BulkTextureCatalog(path);
-            return catalog.EntryCount > 0;
+            candidate = new BulkTextureCatalog(path);
+            return candidate.EntryCount > 0;
         });
         if (error is not null) return error;
 
         string bulkPath = Path.GetFullPath(Path.Combine(root, directory));
-        foreach (var (archive, requiredLength) in catalog!.RequiredArchiveLengths)
+        foreach (var (archive, requiredLength) in candidate!.RequiredArchiveLengths)
         {
             if (Path.GetDirectoryName(archive) != bulkPath)
                 return $"Invalid texture archive path in {directory}/Catalog.bdc.";
@@ -56,6 +66,7 @@ public static class InstallPreflight
                 path => new FileInfo(path).Length >= Math.Max(1L, requiredLength));
             if (error is not null) return error;
         }
+        catalog = candidate;
         return null;
     }
 

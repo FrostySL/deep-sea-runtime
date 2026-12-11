@@ -63,7 +63,10 @@ public sealed class GodotMaterialFactory
         m.FullName.Contains("FakeBackdrop", StringComparison.OrdinalIgnoreCase) ||
         m.FullName.Contains("AntiPortal", StringComparison.OrdinalIgnoreCase);
 
-    public Material GetOrCreate(int materialRef, BsmLevelData level, bool forceTwoSided = false)
+    public Material GetOrCreate(int materialRef, BsmLevelData level, bool forceTwoSided = false) =>
+        GetOrCreate(materialRef, (ILevelMaterialAssets)level, forceTwoSided);
+
+    internal Material GetOrCreate(int materialRef, ILevelMaterialAssets level, bool forceTwoSided = false)
     {
         var key = (materialRef, forceTwoSided);
         if (_materialCache.TryGetValue(key, out var cached))
@@ -79,6 +82,8 @@ public sealed class GodotMaterialFactory
 
         if (forceTwoSided && !resolved.TwoSided)
             resolved = resolved with { TwoSided = true };
+        if (level is RemasteredSceneryOverlay && resolved.BlendMode == MaterialBlendMode.Translucent)
+            resolved = AsAdditiveTranslucent(resolved);
 
         Material created = resolved.ShaderKind switch
         {
@@ -249,21 +254,21 @@ public sealed class GodotMaterialFactory
         // unlit shaders can use an emission texture without a diffuse input.
         var display = source with { BlendMode = blend, TwoSided = true };
         if (blend == MaterialBlendMode.Translucent)
-        {
-            display = display with
-            {
-                BlendMode = MaterialBlendMode.Additive,
-                AlbedoTextureRef = source.AlbedoTextureRef != 0 ? source.AlbedoTextureRef : source.EmissionTextureRef,
-                OpacityTextureRef = source.OpacityTextureRef != 0 ? source.OpacityTextureRef : source.EmissiveMaskRef,
-                OpacityChannel = source.OpacityTextureRef != 0 ? source.OpacityChannel : source.EmissiveMaskChannel
-            };
-        }
+            display = AsAdditiveTranslucent(display);
         var material = BuildPbrMaterial(display, level, isFirstPersonEffect: true);
         material.ResourceName = source.FullName;
         return _firstPersonEffectMaterials[key] = material;
     }
 
-    private Material BuildRefractionMaterial(ResolvedMaterial m, BsmLevelData level)
+    private static ResolvedMaterial AsAdditiveTranslucent(ResolvedMaterial source) => source with
+    {
+        BlendMode = MaterialBlendMode.Additive,
+        AlbedoTextureRef = source.AlbedoTextureRef != 0 ? source.AlbedoTextureRef : source.EmissionTextureRef,
+        OpacityTextureRef = source.OpacityTextureRef != 0 ? source.OpacityTextureRef : source.EmissiveMaskRef,
+        OpacityChannel = source.OpacityTextureRef != 0 ? source.OpacityChannel : source.EmissiveMaskChannel
+    };
+
+    private Material BuildRefractionMaterial(ResolvedMaterial m, ILevelMaterialAssets level)
     {
         var mat = new ShaderMaterial { Shader = _refractionShader };
         var norm = GetTexture(m.NormalTextureRef, level);
@@ -284,7 +289,7 @@ public sealed class GodotMaterialFactory
         return mat;
     }
 
-    private Material BuildWaterMaterial(ResolvedMaterial m, BsmLevelData level)
+    private Material BuildWaterMaterial(ResolvedMaterial m, ILevelMaterialAssets level)
     {
         var norm = GetTexture(m.NormalTextureRef, level);
         var pan = m.DiffuseUvAnimator is { } anim
@@ -364,7 +369,7 @@ public sealed class GodotMaterialFactory
         return mat;
     }
 
-    private Material BuildBeamMaterial(ResolvedMaterial m, BsmLevelData level)
+    private Material BuildBeamMaterial(ResolvedMaterial m, ILevelMaterialAssets level)
     {
         var mat = new ShaderMaterial { Shader = _beamShader };
         var tex = GetTexture(m.AlbedoTextureRef, level);
@@ -403,7 +408,7 @@ public sealed class GodotMaterialFactory
         return mat;
     }
 
-    private Material BuildPbrMaterial(ResolvedMaterial m, BsmLevelData level, bool isFirstPersonEffect = false)
+    private Material BuildPbrMaterial(ResolvedMaterial m, ILevelMaterialAssets level, bool isFirstPersonEffect = false)
     {
         bool isGlass = m.ShaderKind == MaterialShaderKind.Glass ||
                        (m.BlendMode == MaterialBlendMode.Transparent &&
@@ -808,20 +813,20 @@ public sealed class GodotMaterialFactory
         return _emissionWhite = ImageTexture.CreateFromImage(pixel);
     }
 
-    private static int ResolveMaskChannel(int textureRef, int rawChannel, int normalTextureRef, BsmLevelData level)
+    private static int ResolveMaskChannel(int textureRef, int rawChannel, int normalTextureRef, ILevelMaterialAssets level)
     {
         PackagePixelFormat? format = level.Textures.TryGetValue(textureRef, out var tex) ? tex.Format : null;
         return DeepSea.Core.Ue2PbrMaterialRules.ResolveOpaqueMaskChannel(textureRef, rawChannel, normalTextureRef, format);
     }
 
-    private static int ResolveEmissiveMaskChannel(ResolvedMaterial m, BsmLevelData level)
+    private static int ResolveEmissiveMaskChannel(ResolvedMaterial m, ILevelMaterialAssets level)
     {
         PackagePixelFormat? format = level.Textures.TryGetValue(m.EmissiveMaskRef, out var tex) ? tex.Format : null;
         return DeepSea.Core.Ue2PbrMaterialRules.ResolveEmissiveMaskChannel(
             m.EmissiveMaskRef, m.EmissiveMaskChannel, m.EmissionTextureRef, m.AlbedoTextureRef, m.NormalTextureRef, format);
     }
 
-    private static bool IsDxt5nTexture(int textureRef, BsmLevelData level) =>
+    private static bool IsDxt5nTexture(int textureRef, ILevelMaterialAssets level) =>
         textureRef > 0 && level.Textures.TryGetValue(textureRef, out var tex) && tex.Format == PackagePixelFormat.Dxt5n;
 
     private static bool ContainsAny(string text, params string[] tokens)
@@ -832,7 +837,7 @@ public sealed class GodotMaterialFactory
         return false;
     }
 
-    internal ImageTexture? GetTexture(int texRef, BsmLevelData level)
+    internal ImageTexture? GetTexture(int texRef, ILevelMaterialAssets level)
     {
         if (texRef <= 0) return null;
         if (_textureCache.TryGetValue(texRef, out var cached))
