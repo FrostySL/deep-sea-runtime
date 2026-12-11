@@ -168,11 +168,12 @@ public partial class DeepSeaApp : Node3D
         {
             _config = new ConfigIniArchive(iniPath);
             var (w, p, b) = _config.ReadCoreCombatConfigs();
+            float boltEveCost = ReadElectroBoltEveCost() ?? b.EveCost;
             _playerState = new PlayerState(
                 p.MagazineSize, p.MaxAmmoReserve,
                 w.BaseDamage, w.TraceDistanceMeters, w.ShockedBonusMultiplier,
                 p.BaseDamage, p.FireRate, p.ReloadRate,
-                b.EveCost, b.Damage, b.StunSeconds,
+                boltEveCost, b.Damage, b.StunSeconds,
                 initialLoadout);
         }
         else
@@ -229,6 +230,23 @@ public partial class DeepSeaApp : Node3D
 
     private bool IsTimedCapture => _smokeFrames > 0 || !string.IsNullOrEmpty(_screenshotPath) ||
         !string.IsNullOrEmpty(_captureBugReportDir);
+
+    /// <summary>Electro Bolt EVE cost from the ability class defaults in ShockGame.u; null when unreadable.</summary>
+    private float? ReadElectroBoltEveCost()
+    {
+        try
+        {
+            string? path = BsmLevelLoader.EnumerateReleasePackages(_originalRoot).FirstOrDefault(file =>
+                Path.GetFileNameWithoutExtension(file).Equals("ShockGame", StringComparison.OrdinalIgnoreCase));
+            return path is null ? null : AbilityCostReader.ReadBioAmmoCost(
+                new UnrealPackage(path), BsmLevelLoader.CreateClassDefaultsReader(_originalRoot), AbilityCostReader.ElectroBoltClass);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            GD.PushWarning($"Electro Bolt EVE cost unreadable, using fallback: {ex.Message}");
+            return null;
+        }
+    }
 
     private void ParseArgs()
     {

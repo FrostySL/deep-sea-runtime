@@ -52,7 +52,7 @@ public sealed class ClassDefaultsReader
         "NotHackedSearchingSpotlightColor", "HackedSearchingSpotlightBrightness", "NotHackedSearchingSpotlightBrightness",
         "LightCone", "LightRadius", "LightBrightness", "LightColor", "LightEffect", "LightPhase", "ShadowProjectionMask", "LifeSpan",
         "StartValue", "DurationValue", "EndValue", "ParameterName", "IntroDuration", "OutroDuration",
-        "Duration", "FadeInTime", "FadeOutTime", "MaxBlurNearDepth", "FocalDepth", "MaxBlurFarDepth", "BlurMultiplier",
+        "BioAmmoCost", "Duration", "FadeInTime", "FadeOutTime", "MaxBlurNearDepth", "FocalDepth", "MaxBlurFarDepth", "BlurMultiplier",
         "Settings", "AnimationName", "AnimationBehavior", "CategoryName", "RotationMotionType",
         "XAxisMotionType", "YAxisMotionType", "ZAxisMotionType",
         "WeatherType", "numParticles", "deviation", "maxPclEyeDist", "numCols", "numRows",
