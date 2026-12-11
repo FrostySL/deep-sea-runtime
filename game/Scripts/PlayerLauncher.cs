@@ -21,6 +21,7 @@ public partial class PlayerLauncher : CenterContainer
         Visible = false, Modulate = AttentionColor, AutowrapMode = TextServer.AutowrapMode.WordSmart,
     };
     private readonly CheckButton _useOverlay = new() { Name = "UseOverlay", Text = "Use Remastered textures" };
+    private readonly CheckButton _useScenery = new() { Name = "UseScenery", Text = "Add Remastered decorative scenery" };
     private readonly Button _play = new() { Name = "Play", Text = "Play Welcome" };
     private readonly FileDialog _picker = new()
     {
@@ -31,20 +32,21 @@ public partial class PlayerLauncher : CenterContainer
     private string _original = "";
     private string _overlay = "";
     private bool _preferOverlay;
+    private bool _preferScenery;
     private bool _pickingOverlay;
-    private Action<string, string?> _start = null!;
+    private Action<string, string?, bool> _start = null!;
 
-    public static void Open(Node game, Action<string, string?> start)
+    public static void Open(Node game, Action<string, string?, bool> start)
     {
         var previousMode = game.ProcessMode;
         game.ProcessMode = ProcessModeEnum.Disabled;
         var launcher = new PlayerLauncher { Name = "PlayerLauncher", ProcessMode = ProcessModeEnum.Always };
-        launcher._start = (original, overlay) =>
+        launcher._start = (original, overlay, scenery) =>
         {
             game.ProcessMode = previousMode;
             try
             {
-                start(original, overlay);
+                start(original, overlay, scenery);
                 launcher.QueueFree();
             }
             catch (Exception ex)
@@ -74,6 +76,7 @@ public partial class PlayerLauncher : CenterContainer
         _original = ResolveFolder(settings, "original", () => GamePaths.FindOriginalRoot());
         _overlay = ResolveFolder(settings, "overlay", () => GamePaths.FindRemasteredRoot());
         _preferOverlay = settings.GetValue("textures", "use_overlay", true).AsBool();
+        _preferScenery = settings.GetValue("scenery", "use_overlay", false).AsBool();
 
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         var panel = new PanelContainer { CustomMinimumSize = new Vector2(740, 0) };
@@ -89,12 +92,18 @@ public partial class PlayerLauncher : CenterContainer
         AddHeading(column, "Deep Sea Runtime", 32);
         var browseOriginal = AddFolder(column, "BioShock (2007) PC installation", false, _originalFolder, _originalStatus);
         column.AddChild(new HSeparator());
-        AddFolder(column, "BioShock Remastered  ·  Optional textures", true, _overlayFolder, _overlayStatus);
+        AddFolder(column, "BioShock Remastered  ·  Optional visuals", true, _overlayFolder, _overlayStatus);
         column.AddChild(_useOverlay);
         _useOverlay.Toggled += enabled =>
         {
             _preferOverlay = enabled;
             Refresh();
+            SaveSelection();
+        };
+        column.AddChild(_useScenery);
+        _useScenery.Toggled += enabled =>
+        {
+            _preferScenery = enabled;
             SaveSelection();
         };
         column.AddChild(new HSeparator());
@@ -177,8 +186,11 @@ public partial class PlayerLauncher : CenterContainer
         string? overlayProblem = InstallPreflight.CheckRemastered(_overlay);
         _useOverlay.Disabled = overlayProblem is not null;
         _useOverlay.SetPressedNoSignal(_preferOverlay && !_useOverlay.Disabled);
+        _useScenery.Disabled = !_useOverlay.ButtonPressed ||
+            !Directory.Exists(Path.Combine(_overlay, "ContentBaked", "pc", "Maps"));
+        _useScenery.SetPressedNoSignal(_preferScenery && !_useScenery.Disabled);
         _overlayStatus.Text = _useOverlay.ButtonPressed
-            ? "Remastered textures are on where available. Maps and audio use the 2007 files."
+            ? "Remastered textures are on where available. Gameplay and audio use the 2007 files."
             : "Original 2007 textures will be used.";
         if (_overlay.Length > 0 && overlayProblem is not null) _overlayStatus.Text += " " + overlayProblem;
     }
@@ -189,6 +201,7 @@ public partial class PlayerLauncher : CenterContainer
         settings.SetValue("folders", "original", _original);
         settings.SetValue("folders", "overlay", _overlay);
         settings.SetValue("textures", "use_overlay", _preferOverlay);
+        settings.SetValue("scenery", "use_overlay", _preferScenery);
         _saveError.Visible = settings.Save(SettingsPath) != Error.Ok;
     }
 
@@ -199,6 +212,6 @@ public partial class PlayerLauncher : CenterContainer
         if (_play.Disabled) return;
         SaveSelection();
         Hide();
-        _start(_original, _useOverlay.ButtonPressed ? _overlay : null);
+        _start(_original, _useOverlay.ButtonPressed ? _overlay : null, _useScenery.ButtonPressed);
     }
 }

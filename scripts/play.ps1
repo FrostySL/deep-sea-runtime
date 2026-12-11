@@ -7,7 +7,8 @@ param(
     [string]$Screenshot = '',
     [int]$SmokeFrames = 0,
     [int]$Landmark = -1,
-    [ValidateSet('d3d12', 'vulkan')][string]$Driver = ''
+    [ValidateSet('d3d12', 'vulkan')][string]$Driver = '',
+    [switch]$RemasteredScenery
 )
 . "$PSScriptRoot/common.ps1"
 if (-not $Driver) { $Driver = $DefaultRenderingDriver }
@@ -24,6 +25,7 @@ try {
     } elseif ($RemasteredRoot) {
         $userArgs += @('--remastered-root', $RemasteredRoot)
     }
+    if ($RemasteredScenery) { $userArgs += '--remastered-scenery' }
     if ($Screenshot) {
         $absShot = if ([IO.Path]::IsPathRooted($Screenshot)) { $Screenshot } else { [IO.Path]::GetFullPath((Join-Path $RepoRoot $Screenshot)) }
         $userArgs += @('--screenshot', $absShot)

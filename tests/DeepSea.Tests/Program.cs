@@ -245,6 +245,7 @@ internal static class Program
             WorldDoorsTests.RunGameData(data.OriginalRoot, Check);
             CutsceneScriptTests.RunGameData(data.OriginalRoot, Check);
             Wave2DoorsShadersTests.RunGameData(data.OriginalRoot, data.RemasteredRoot, Check);
+            RemasteredSceneryMapTests.RunGameData(data, Check);
             Wave2PlaythroughTests.RunGameData(data.OriginalRoot, Check);
             Wave3EffectsEventsTests.RunGameData(data.OriginalRoot, Check);
             Wave3EmbeddedSoundTests.RunGameData(data.OriginalRoot, Check);

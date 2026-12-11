@@ -42,6 +42,8 @@ public static class GodotLevelBuilder
         int ShadowedLights,
         Dictionary<ulong, RaycastColliderMetadata> ColliderMetadata)
     {
+        public int RemasteredSceneryStaticCount { get; init; }
+        public int RemasteredScenerySkeletalCount { get; init; }
         public IReadOnlyDictionary<int, CollisionObject3D> BlockingVolumeBodies { get; init; } =
             new Dictionary<int, CollisionObject3D>();
         public IReadOnlyDictionary<int, CollisionShape3D> BlockingVolumeShapes { get; init; } =
@@ -134,7 +136,7 @@ public static class GodotLevelBuilder
         }
     }
 
-    public static BuiltLevel Build(BsmLevelData level)
+    public static BuiltLevel Build(BsmLevelData level, RemasteredSceneryOverlay? overlay = null)
     {
         var root = new Node3D { Name = $"Level_{level.MapName}" };
         var matFactory = new GodotMaterialFactory();
@@ -1017,10 +1019,13 @@ public static class GodotLevelBuilder
 
         var initial = landmarks.Count > 0 ? landmarks[0] : new LevelLandmark("Origin", new Vector3(0, 2, 0), 0f);
 
+        var scenery = RemasteredSceneryOverlayBuilder.Attach(root, overlay);
         return new BuiltLevel(root, worldEnv, fillLight, initial.Position, initial.Yaw, landmarks, actorNodes,
             sharedMeshes, sharedShapes, sharedSkelMeshes, matFactory, wrenchMesh, pistolMesh, meshInstances,
             placedLights, shadowedLights, colliderMetadata)
         {
+            RemasteredSceneryStaticCount = scenery.Static,
+            RemasteredScenerySkeletalCount = scenery.Skeletal,
             BlockingVolumeBodies = blockingVolumeBodies,
             BlockingVolumeShapes = blockingVolumeShapes,
             SkyZone = skyZoneRenderer,
