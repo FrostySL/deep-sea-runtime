@@ -215,6 +215,7 @@ internal static class Program
         Wave5HavokRootMotionTests.RunUnit(Check);
         NativeAnimationDecoderTests.RunUnit(Check);
         SkeletalMeshSkinTests.RunUnit(Check);
+        RemasteredSceneryOverlayTests.RunUnit(Check);
         Wave9PropImpulseTests.RunUnit(Check);
         Wave5AliveSpawnsTests.RunUnit(Check);
         Wave5ActorStateTests.RunUnit(Check);

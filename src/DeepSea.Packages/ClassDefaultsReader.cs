@@ -81,7 +81,8 @@ public sealed class ClassDefaultsReader
     public ActorPropertyMetadata ResolveClass(UnrealPackage package, int classIndex) =>
         ResolveProperties(package, classIndex, instance: null);
 
-    private ActorPropertyMetadata ResolveProperties(UnrealPackage package, int classIndex, PropertyBag? instance)
+    internal ActorPropertyMetadata ResolveProperties(UnrealPackage package, int classIndex, PropertyBag? instance,
+        IReadOnlySet<string>? additionalFields = null)
     {
         var properties = new PropertyBag();
         var owners = new Dictionary<(string Name, int Index), UnrealPackage>();
@@ -92,7 +93,8 @@ public sealed class ClassDefaultsReader
                 _defaults[source] = defaults = ReadDefaults(source.Package, cls);
             if (defaults is null) continue;
             foreach (var value in defaults.All)
-                if (Fields.Contains(value.Name)) Copy(source.Package, value);
+                if (Fields.Contains(value.Name) || additionalFields?.Contains(value.Name) == true)
+                    Copy(source.Package, value);
         }
         if (instance is not null)
             foreach (var value in instance.All) Copy(package, value);
