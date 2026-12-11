@@ -331,7 +331,7 @@ public static class GodotLevelBuilder
 
             if (!pickupRefs.Contains(inst.ActorExportRef) &&
                 !doorRefs.Contains(inst.ActorExportRef) &&
-                SkyZoneRenderer.IsSkyZoneInstance(inst, level.SkyZone))
+                SkyZoneRenderer.IsSkyZonePosition(inst.Position, level.SkyZone?.Position))
             {
                 if (layout.Mesh.GetSurfaceCount() > 0)
                     skyInstances.Add((inst, layout.Mesh));
@@ -1019,7 +1019,7 @@ public static class GodotLevelBuilder
 
         var initial = landmarks.Count > 0 ? landmarks[0] : new LevelLandmark("Origin", new Vector3(0, 2, 0), 0f);
 
-        var scenery = RemasteredSceneryOverlayBuilder.Attach(root, overlay);
+        var scenery = RemasteredSceneryOverlayBuilder.Attach(root, overlay, level.SkyZone, skyZoneRenderer?.SkyViewport);
         return new BuiltLevel(root, worldEnv, fillLight, initial.Position, initial.Yaw, landmarks, actorNodes,
             sharedMeshes, sharedShapes, sharedSkelMeshes, matFactory, wrenchMesh, pistolMesh, meshInstances,
             placedLights, shadowedLights, colliderMetadata)

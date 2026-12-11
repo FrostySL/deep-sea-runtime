@@ -104,6 +104,7 @@ internal static class RemasteredSceneryOverlayTests
             Actor("NearbyPlant", decoration, "Mesh", skeleton, 1.5f);
             Actor("MovedPlant", derived, "Mesh", skeleton, 55);
             Actor("WrongMesh", decoration, "Mesh", mesh, 70);
+            Actor("BackdropOrigin", Add("BackdropZone", super: Add("SkyZoneInfo")), null, 0, 625);
             Actor("UnplacedRock", staticClass, "StaticMesh", mesh, 80);
             actors.RemoveAt(actors.Count - 1);
             foreach (string gameplay in new[] { "DeadBodyContainer", "Pickup", "DeveloperFilm", "NonPhysicalReactiveActor" })
@@ -113,6 +114,8 @@ internal static class RemasteredSceneryOverlayTests
             WriteMap(Path.Combine(maps, "Fixture.bsm"), 142);
             var overlay = RemasteredSceneryOverlayReader.Read(original, directory.FullName, enabled: true);
             string[] expectedSkeletal = ["Plant", "ReusedPlant", "GroupedReuse", "ClassReuse", "GardenSprout"];
+            check("remastered_scenery_preserves_inherited_sky_camera_origin",
+                overlay?.SkyZonePosition == new Vector3(6.25f, 0, 0), null);
             check("remastered_scenery_includes_only_additional_visible_level_decorations",
                 overlay is not null && overlay.StaticInstances.Select(p => p.ActorName).SequenceEqual(["Rock"]) &&
                 overlay.SkeletalInstances.Select(p => p.ActorName).SequenceEqual(expectedSkeletal) &&

@@ -24,7 +24,8 @@ internal static class RemasteredSceneryMapTests
             if (overlay is null) continue;
             int collidable = overlay.StaticInstances.Concat(overlay.SkeletalInstances).Count(p => p.Collidable);
             check($"remastered_scenery_{map}_isolated_from_original_actors_and_collision",
-                collidable == 0 && BaseCounts(level) == baseline, null);
+                collidable == 0 && overlay.StaticMeshes.Values.All(m => m.NeverCollide && m.Sections.All(s => !s.EnableCollision)) &&
+                BaseCounts(level) == baseline, null);
             int nativeTextures = overlay.Textures.Values.Count(t => t.Origin == TextureDataOrigin.RemasteredBulk);
             check($"remastered_scenery_{map}_resolves_native_materials", overlay.Materials.Count > 0 && nativeTextures > 0, null);
             Console.WriteLine($"  DATA  {map}: original actors={baseline.Actors}, collidable static={baseline.Collidable}, " +

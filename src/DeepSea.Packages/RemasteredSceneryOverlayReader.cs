@@ -15,11 +15,16 @@ public sealed record RemasteredSceneryOverlay(
     IReadOnlyDictionary<int, StaticMeshData> StaticMeshes,
     IReadOnlyDictionary<int, SkeletalMeshData> SkeletalMeshes,
     IReadOnlyDictionary<int, ResolvedMaterial> Materials,
-    IReadOnlyDictionary<int, DecodedTexture> Textures) : ILevelMaterialAssets;
+    IReadOnlyDictionary<int, DecodedTexture> Textures) : ILevelMaterialAssets
+{
+    public Vector3? SkyZonePosition { get; init; }
+}
 
 /// <summary>Reads additional visual placements from the corresponding Remastered level.</summary>
 public static class RemasteredSceneryOverlayReader
 {
+    private enum ActorKind { Other, Static, Skeletal, SkyZone }
+
     private const float LocationTolerance = 2f; // Native Unreal units, before applying PrePivot.
     private static readonly HashSet<string> PlacementFields = new(StringComparer.OrdinalIgnoreCase)
         { "DefaultAnimation", "SpecialLitChannel", "Location", "Rotation" };
@@ -82,24 +87,32 @@ public static class RemasteredSceneryOverlayReader
         var statics = new List<RemasteredSceneryPlacement>();
         var skeletal = new List<RemasteredSceneryPlacement>();
         var assets = new Assets(package, defaults, remasteredBulk);
-        var skeletalClasses = new Dictionary<int, bool>();
+        var classKinds = new Dictionary<int, ActorKind>();
+        Vector3? skyZonePosition = null;
         foreach (int actorRef in actorRefs)
         {
             if (package.GetExport(actorRef) is not { ClassIndex: not 0 } actor) continue;
             string cls = package.GetClassName(actor);
             // StaticMeshActor subclasses also include interactive controls.
-            bool isStatic = cls.Equals("StaticMeshActor", StringComparison.OrdinalIgnoreCase);
-            if (!isStatic)
+            if (!classKinds.TryGetValue(actor.ClassIndex, out var kind))
             {
-                if (!skeletalClasses.TryGetValue(actor.ClassIndex, out bool isDecoration))
-                    skeletalClasses[actor.ClassIndex] = isDecoration =
-                        defaults.IsDerivedFrom(package, actor.ClassIndex, "SkeletalDecoration");
-                if (!isDecoration) continue;
+                if (cls.Equals("StaticMeshActor", StringComparison.OrdinalIgnoreCase)) kind = ActorKind.Static;
+                else if (defaults.IsDerivedFrom(package, actor.ClassIndex, "SkeletalDecoration")) kind = ActorKind.Skeletal;
+                else if (defaults.IsDerivedFrom(package, actor.ClassIndex, "SkyZoneInfo")) kind = ActorKind.SkyZone;
+                else kind = ActorKind.Other;
+                classKinds[actor.ClassIndex] = kind;
             }
+            if (kind == ActorKind.Other || (kind == ActorKind.SkyZone && skyZonePosition.HasValue)) continue;
 
             PropertyBag instance;
             try { instance = PropertyReader.ReadObjectProperties(package, actor, out _, isActor: true); }
             catch (InvalidDataException) { continue; }
+            if (kind == ActorKind.SkyZone)
+            {
+                skyZonePosition = new VolumeReader(defaults).ReadSkyZoneInfo(package, actor, instance).Position;
+                continue;
+            }
+            bool isStatic = kind == ActorKind.Static;
             var metadata = defaults.ResolveProperties(package, actor.ClassIndex, instance, PlacementFields);
             var props = metadata.Properties;
             if (props.GetBool("bHidden")) continue;
@@ -125,7 +138,8 @@ public static class RemasteredSceneryOverlayReader
         }
 
         return new(statics.AsReadOnly(), skeletal.AsReadOnly(), assets.StaticMeshes.AsReadOnly(),
-            assets.SkeletalMeshes.AsReadOnly(), assets.Materials.AsReadOnly(), assets.Textures.AsReadOnly());
+            assets.SkeletalMeshes.AsReadOnly(), assets.Materials.AsReadOnly(), assets.Textures.AsReadOnly())
+            { SkyZonePosition = skyZonePosition };
 
         static int Cell(Vector3 point) => (int)MathF.Floor(point.X / LocationTolerance);
 

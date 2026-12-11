@@ -82,6 +82,8 @@ public sealed class GodotMaterialFactory
 
         if (forceTwoSided && !resolved.TwoSided)
             resolved = resolved with { TwoSided = true };
+        if (level is RemasteredSceneryOverlay && resolved.BlendMode == MaterialBlendMode.Translucent)
+            resolved = AsAdditiveTranslucent(resolved);
 
         Material created = resolved.ShaderKind switch
         {
@@ -252,19 +254,19 @@ public sealed class GodotMaterialFactory
         // unlit shaders can use an emission texture without a diffuse input.
         var display = source with { BlendMode = blend, TwoSided = true };
         if (blend == MaterialBlendMode.Translucent)
-        {
-            display = display with
-            {
-                BlendMode = MaterialBlendMode.Additive,
-                AlbedoTextureRef = source.AlbedoTextureRef != 0 ? source.AlbedoTextureRef : source.EmissionTextureRef,
-                OpacityTextureRef = source.OpacityTextureRef != 0 ? source.OpacityTextureRef : source.EmissiveMaskRef,
-                OpacityChannel = source.OpacityTextureRef != 0 ? source.OpacityChannel : source.EmissiveMaskChannel
-            };
-        }
+            display = AsAdditiveTranslucent(display);
         var material = BuildPbrMaterial(display, level, isFirstPersonEffect: true);
         material.ResourceName = source.FullName;
         return _firstPersonEffectMaterials[key] = material;
     }
+
+    private static ResolvedMaterial AsAdditiveTranslucent(ResolvedMaterial source) => source with
+    {
+        BlendMode = MaterialBlendMode.Additive,
+        AlbedoTextureRef = source.AlbedoTextureRef != 0 ? source.AlbedoTextureRef : source.EmissionTextureRef,
+        OpacityTextureRef = source.OpacityTextureRef != 0 ? source.OpacityTextureRef : source.EmissiveMaskRef,
+        OpacityChannel = source.OpacityTextureRef != 0 ? source.OpacityChannel : source.EmissiveMaskChannel
+    };
 
     private Material BuildRefractionMaterial(ResolvedMaterial m, ILevelMaterialAssets level)
     {
