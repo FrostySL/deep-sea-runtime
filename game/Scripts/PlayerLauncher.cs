@@ -186,13 +186,13 @@ public partial class PlayerLauncher : CenterContainer
         string? overlayProblem = InstallPreflight.CheckRemastered(_overlay);
         _useOverlay.Disabled = overlayProblem is not null;
         _useOverlay.SetPressedNoSignal(_preferOverlay && !_useOverlay.Disabled);
-        _useScenery.Disabled = !_useOverlay.ButtonPressed ||
-            !Directory.Exists(Path.Combine(_overlay, "ContentBaked", "pc", "Maps"));
+        _useScenery.Disabled = !_useOverlay.ButtonPressed || !InstallPreflight.HasRemasteredMaps(_overlay);
         _useScenery.SetPressedNoSignal(_preferScenery && !_useScenery.Disabled);
         _overlayStatus.Text = _useOverlay.ButtonPressed
             ? "Remastered textures are on where available. Gameplay and audio use the 2007 files."
             : "Original 2007 textures will be used.";
         if (_overlay.Length > 0 && overlayProblem is not null) _overlayStatus.Text += " " + overlayProblem;
+        if (_useOverlay.ButtonPressed && _useScenery.Disabled) _overlayStatus.Text += " No Remastered maps available for scenery.";
     }
 
     private void SaveSelection()

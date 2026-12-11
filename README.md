@@ -86,7 +86,7 @@ $env:DEEPSEA_ORIGINAL_ROOT = Read-Host 'Original game installation folder'
 ./scripts/play.ps1
 ```
 
-The player opens `1-Welcome.bsm`. Use the `F7` debug menu to switch maps. The first command below loads Lighthouse in Original mode. The second launches Medical with Vulkan and requests Remastered scenery. When launching the engine directly, use `--remastered-scenery` to enable scenery or `--no-remastered-scenery` to disable it. Either `--texture-mode original` or `--no-remastered-textures` disables both overlays.
+`play.ps1` opens `1-Welcome.bsm` directly and uses its command-line options independently of the launcher settings. Use the `F7` debug menu to switch maps. The first command below loads Lighthouse in Original mode. The second launches Medical with Vulkan and requests Remastered scenery. When launching the engine directly, use `--remastered-scenery` to enable scenery or `--no-remastered-scenery` to disable it. Either `--texture-mode original` or `--no-remastered-textures` disables both overlays.
 
 ```powershell
 ./scripts/play.ps1 -Map 0-Lighthouse.bsm -NoRemasteredTextures

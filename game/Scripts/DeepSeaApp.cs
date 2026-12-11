@@ -159,8 +159,12 @@ public partial class DeepSeaApp : Node3D
 
         if (!string.IsNullOrEmpty(_remasteredRoot))
         {
-            string remBdc = Path.Combine(_remasteredRoot, "ContentBaked", "pc", "BulkContent", "Catalog.bdc");
-            if (File.Exists(remBdc)) _remBulk = new BulkTextureCatalog(remBdc);
+            if (InstallPreflight.CheckRemastered(_remasteredRoot, out _remBulk) is string problem)
+            {
+                GD.PushWarning($"Remastered visuals unavailable. {problem}");
+                _remasteredRoot = null;
+                _remasteredScenery = false;
+            }
         }
 
         // Load real BioShock weapon/plasmid configs from ConfigINI.IBF
