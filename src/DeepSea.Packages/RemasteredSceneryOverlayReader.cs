@@ -47,11 +47,11 @@ public static class RemasteredSceneryOverlayReader
             {
                 if (!actor.StaticMesh.HasValue && !actor.SkeletalMesh.HasValue) continue;
                 locations.Add(actor.EffectiveProperties.Properties.GetVector3("Location") ?? Vector3.Zero);
-                var placedMesh = actor.ClassName.Equals("StaticMeshActor", StringComparison.OrdinalIgnoreCase)
-                    ? actor.StaticMesh : actor.SkeletalMesh;
-                if (placedMesh is { } mesh)
-                    originalActors[original.Package.GetFullName(actor.Actor.Index)] =
-                        (actor.ClassName, mesh.Package.GetFullName(mesh.Index));
+                bool isStatic = actor.ClassName.Equals("StaticMeshActor", StringComparison.OrdinalIgnoreCase);
+                if ((isStatic ? actor.StaticMesh : actor.SkeletalMesh).HasValue)
+                    originalActors[original.Package.GetFullName(actor.Actor.Index)] = (
+                        ObjectPath(new(original.Package, actor.Actor.ClassIndex), original.Package),
+                        ObjectPath(isStatic ? actor.EffectiveProperties.StaticMesh : actor.EffectiveProperties.SkeletalMesh, original.Package));
             }
             return Read(package, ReadClassDependencies(remasteredRoot), link.ActorRefs.Distinct(), locations, remasteredBulk,
                 originalActors);
@@ -105,13 +105,13 @@ public static class RemasteredSceneryOverlayReader
             if (props.GetBool("bHidden")) continue;
             var location = props.GetVector3("Location") ?? Vector3.Zero;
             if (OverlapsOriginal(location)) continue;
-            var source = defaults.ResolveExport(isStatic ? metadata.StaticMesh : metadata.SkeletalMesh, package);
+            var meshReference = isStatic ? metadata.StaticMesh : metadata.SkeletalMesh;
+            var source = defaults.ResolveExport(meshReference, package);
             if (source is null) continue;
-            // Some shared props moved by more than two units. Confirm both object paths
-            // and class so a reused numbered actor name alone cannot suppress a new mesh.
+            // Some shared props moved by more than two units or changed backing files.
             if (originalActors.TryGetValue(package.GetFullName(actorRef), out var prior) &&
-                cls.Equals(prior.Class, StringComparison.OrdinalIgnoreCase) &&
-                source.Value.Package.GetFullName(source.Value.Index).Equals(prior.Mesh, StringComparison.OrdinalIgnoreCase))
+                ObjectPath(new(package, actor.ClassIndex), package).Equals(prior.Class, StringComparison.OrdinalIgnoreCase) &&
+                ObjectPath(meshReference, package).Equals(prior.Mesh, StringComparison.OrdinalIgnoreCase))
                 continue;
             int mesh = isStatic ? assets.LoadStatic(source.Value) : assets.LoadSkeletal(source.Value);
             if (mesh == 0) continue;
@@ -137,6 +137,18 @@ public static class RemasteredSceneryOverlayReader
                     if (Vector3.DistanceSquared(original, point) <= LocationTolerance * LocationTolerance) return true;
             return false;
         }
+    }
+
+    private static string ObjectPath(PackageObjectReference reference, UnrealPackage map)
+    {
+        var (owner, index) = reference;
+        string path = owner.GetFullName(index);
+        // Imports name their package explicitly. Baked maps also embed exports under
+        // their original package outers. A standalone package's local groups need its name.
+        if (index < 0 || (owner == map && owner.GetExport(index) is { Outer: not 0 }) ||
+            path.StartsWith(owner.PackageName + ".", StringComparison.OrdinalIgnoreCase))
+            return path;
+        return $"{owner.PackageName}.{path}";
     }
 
     // The map and its imported script packages have separate export tables. Give every
