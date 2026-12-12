@@ -260,7 +260,7 @@ internal static class Wave7BugReportTests
                 roundTrip.Raycast == sanitized.Raycast &&
                 output.Contains("9.25, -8.50, 7.75", StringComparison.Ordinal) &&
                 output.Contains("80.00 / -12.00 / 15.00", StringComparison.Ordinal) &&
-                output.Contains("FOV (degrees)** 64", StringComparison.Ordinal) &&
+                output.Contains("FOV (degrees)** `64`", StringComparison.Ordinal) &&
                 output.Contains($"Using player camera** {(sameNode ? "Yes" : "No")}", StringComparison.Ordinal) &&
                 !data.Contains("SyntheticReporter", StringComparison.Ordinal), null);
         }
