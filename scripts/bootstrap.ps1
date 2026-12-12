@@ -7,17 +7,30 @@ try {
     if ($UnsupportedHost) { throw $UnsupportedHost }
 
     function Get-PinnedArchive($Package) {
-        $archivePath = Join-Path $SharedGodotDir $Package.file
-        if (-not (Test-Path -LiteralPath $archivePath)) {
-            New-Item -ItemType Directory -Force -Path $GodotDownloadDir | Out-Null
-            $archivePath = Join-Path $GodotDownloadDir $Package.file
-            if (-not (Test-Path -LiteralPath $archivePath)) {
-                Invoke-Checked $(if ($IsLinuxHost) { 'curl' } else { 'curl.exe' }) @('-fL', '--retry', '2', '-o', $archivePath, $Package.url)
+        $sharedPath = Join-Path $SharedGodotDir $Package.file
+        if (Test-Path -LiteralPath $sharedPath) {
+            if ((Get-FileHash -LiteralPath $sharedPath -Algorithm SHA256).Hash -ne $Package.sha256) {
+                throw "Archive hash mismatch: $sharedPath"
             }
+            return $sharedPath
         }
-        $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
-        if ($hash -ne $Package.sha256) {
-            throw "Archive hash mismatch: $archivePath"
+        $archivePath = Join-Path $GodotDownloadDir $Package.file
+        if ((Test-Path -LiteralPath $archivePath) -and
+            (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -eq $Package.sha256) {
+            return $archivePath
+        }
+
+        # Older bootstraps could leave partial downloads under the final name.
+        New-Item -ItemType Directory -Force -Path $GodotDownloadDir | Out-Null
+        $partial = "$archivePath.$([IO.Path]::GetRandomFileName()).part"
+        try {
+            Invoke-Checked $(if ($IsLinuxHost) { 'curl' } else { 'curl.exe' }) @('-fL', '--retry', '2', '-o', $partial, $Package.url)
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Package.sha256) {
+                throw "Archive hash mismatch: $archivePath"
+            }
+            [IO.File]::Move($partial, $archivePath, $true)
+        } finally {
+            if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
         }
         return $archivePath
     }
