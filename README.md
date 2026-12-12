@@ -101,6 +101,17 @@ Quicksaves go to `user://saves/` in Godot's per-user data directory. To see the 
 ./scripts/test.ps1 -Mode WithGameData -Configuration Release
 ```
 
+### Check all 15 campaign maps in separate processes
+
+Use the original installation, .NET 10 and Node.js 22 or later. Run the synthetic checks without game data using `node --test tests/scripts/check-campaign.test.cjs`. For a full run, build the Inspector once and launch the checker from the repository root.
+
+```powershell
+dotnet build tools/DeepSea.Inspector/DeepSea.Inspector.csproj -c Release -m:1
+node scripts/check-campaign.cjs
+```
+
+The checker starts one Inspector process at a time with texture decoding off. Each JSON line reports a map's status and, on success, its loader time and the process's peak working set. These measurements exclude Godot rendering. A process has 120 seconds to finish. The checker skips a load if less than 4 GiB of RAM is free. Missing, duplicate or unexpected maps, skipped loads and failures result in a nonzero exit code. To check a single map, run `./scripts/inspect.ps1 load-stats 1-Welcome.bsm`.
+
 ### Build the portable Windows x64 preview
 
 Start from a clean Git checkout on Windows x64 with PowerShell 7.2 or later, the .NET 10 SDK and Python 3.10 or later. From the repository root, run the command below. It downloads the pinned Godot .NET tools and export templates as needed. Packaging works without either game installation.

@@ -31,6 +31,28 @@ internal static class Program
                     Console.WriteLine(m);
                 return 0;
 
+            case "load-stats":
+                {
+                    if (args.Length < 2 || !BsmLevelLoader.DiscoverCampaignMaps(originalRoot)
+                            .Contains(args[1], StringComparer.Ordinal))
+                    {
+                        Console.Error.WriteLine("Specify one installed campaign map from list-maps.");
+                        return 2;
+                    }
+
+                    string path = Path.Combine(originalRoot, "Content", "Maps", args[1]);
+                    var level = BsmLevelLoader.LoadMap(path, decodeTextures: false);
+                    using var process = System.Diagnostics.Process.GetCurrentProcess();
+                    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        level.Stats.MapName,
+                        level.Stats.LoadMilliseconds,
+                        process.PeakWorkingSet64
+                    }));
+                    GC.KeepAlive(level);
+                    return 0;
+                }
+
             case "audit-geometry":
                 return AuditGeometry(originalRoot, GetTestMaps(args, originalRoot), args.Contains("--details"), phase2: false);
 
@@ -326,7 +348,7 @@ internal static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("Usage: DeepSea.Inspector <command> [map.bsm] [options]");
-        Console.WriteLine("Commands: list-maps, inspect, audit-geometry, test-maps, scan-actions, audit, diagnose, dump-shaders, inspect-phase2, test-phase2");
+        Console.WriteLine("Commands: list-maps, load-stats, inspect, audit-geometry, test-maps, scan-actions, audit, diagnose, dump-shaders, inspect-phase2, test-phase2");
         Console.WriteLine("Options: --original-root <path>, --remastered-root <path>, --texture-mode original, --no-remastered-textures, --all, --details, --metadata-only");
     }
 
