@@ -1418,8 +1418,7 @@ public partial class DeepSeaApp : Node3D
         }
         try
         {
-            var save = JsonSerializer.Deserialize<PlayerSaveState>(File.ReadAllText(QuickSavePath));
-            if (save is null) return;
+            var save = QuickSaveReader.Read(File.ReadAllText(QuickSavePath));
             if (!string.Equals(save.MapName, _currentMap, StringComparison.OrdinalIgnoreCase))
             {
                 string? map = _availableMaps.FirstOrDefault(name =>
