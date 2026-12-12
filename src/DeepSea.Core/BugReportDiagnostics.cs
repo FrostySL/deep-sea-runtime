@@ -218,7 +218,16 @@ public sealed record BugReportReproContext(
     bool OnFloor, bool Crouching, bool Noclip,
     float VelX, float VelY, float VelZ,
     string ActiveSoundZone,
-    string CliReproCommand);
+    string CliReproCommand)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BugReportCameraPose? ActiveCamera { get; init; }
+}
+
+public sealed record BugReportCameraPose(
+    float PosX, float PosY, float PosZ,
+    float YawDegrees, float PitchDegrees, float RollDegrees,
+    float FovDegrees, bool IsPlayerCamera);
 
 public sealed record BugReportRaycastHit(
     bool HasHit,
@@ -633,6 +642,17 @@ public static class BugReportMarkdownBuilder
         Field("Velocity (m/s)", Vector(repro.VelX, repro.VelY, repro.VelZ));
         Field("Active sound zone", repro.ActiveSoundZone);
         AppendCodeBlock(markdown, repro.CliReproCommand);
+
+        if (repro.ActiveCamera is { } camera)
+        {
+            markdown.Append("\n## Active viewport camera\n\n");
+            Field("World position (m)", Vector(camera.PosX, camera.PosY, camera.PosZ));
+            Field("Yaw / pitch / roll (degrees, YXZ)", FormattableString.Invariant(
+                $"{camera.YawDegrees:F2} / {camera.PitchDegrees:F2} / {camera.RollDegrees:F2}"));
+            Field("FOV (degrees)", camera.FovDegrees);
+            Field("Using player camera", camera.IsPlayerCamera);
+            markdown.Append("\nThe command above places the player. Camera effects can change the view.\n");
+        }
 
         markdown.Append("\n## Crosshair Raycast Inspector\n\n");
         Field("Hit", hit.HasHit);
