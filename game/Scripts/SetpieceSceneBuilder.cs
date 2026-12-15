@@ -51,18 +51,14 @@ internal sealed class SetpieceSceneBuilder(
             NativeSetpieceAnimation? nativeAnimation = null;
             HavokSkeleton? nativeSkeleton = null;
             string? firstStepClip = sk.ScriptedSequenceSteps.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.AnimationName))?.AnimationName;
-            string? startingPose = sk.ScriptedSequenceSteps.Count == 0 ? sk.StartingPoseAnimation : null;
+            string? startingPose = !string.IsNullOrWhiteSpace(sk.StartingPoseAnimation)
+                ? sk.StartingPoseAnimation
+                : null;
             var nativeClipSource = sk.MeshReference;
             var nativeVisualOffset = sk.VisualMeshOriginMeters is { } visualOrigin ? -ToGodot(visualOrigin) : Vector3.Zero;
-            bool isWildlife = meshHint.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
-                              meshHint.Contains("Squid", StringComparison.OrdinalIgnoreCase) ||
-                              meshHint.Contains("Whale", StringComparison.OrdinalIgnoreCase) ||
-                              sk.ClassName.Contains("FishSchool", StringComparison.OrdinalIgnoreCase) ||
-                              sk.ClassName.Contains("AnimatedDecor", StringComparison.OrdinalIgnoreCase) ||
-                              sk.ClassName.Contains("Int_Crab", StringComparison.OrdinalIgnoreCase);
-            bool isAmbient = isWildlife ||
-                             meshHint.Contains("InteriorWires", StringComparison.OrdinalIgnoreCase) ||
-                             meshHint.Contains("SecCamera", StringComparison.OrdinalIgnoreCase);
+            bool isAmbientLoop = sk.IsSkeletalDecoration || sk.HasStartupLoopGroup;
+            bool isVistaAmbient = sk.IsSkeletalDecoration;
+            string? ambientLoopClip = null;
             bool isHumanoidRig = meshHint.Contains("Agg_", StringComparison.OrdinalIgnoreCase) ||
                                  meshHint.Contains("Aggressor", StringComparison.OrdinalIgnoreCase) ||
                                  meshHint.Contains("Gatherer", StringComparison.OrdinalIgnoreCase) ||
@@ -113,15 +109,25 @@ internal sealed class SetpieceSceneBuilder(
                     if (tinyAxes >= 2) createdNative.Mesh.Visible = false;
                 }
 
+                if (startingPose is not null && !createdNative.HasClip(startingPose, allowPartial: false))
+                    startingPose = null;
+
                 var initialClip = NativeAnimationResolver.ResolveInitialSetpieceClip(
-                    createdNative.Rig.Clips, startingPose, firstStepClip, isAmbient);
+                    createdNative.Rig.Clips, startingPose, firstStepClip, isAmbientLoop);
                 if (initialClip is not null)
                 {
-                    if (isAmbient && sk.Visible &&
-                        (isWildlife || startingPose is null || startingPose.Contains("Loop", StringComparison.OrdinalIgnoreCase)))
-                        createdNative.Play(initialClip.Name, loop: true, blendSeconds: 0f, allowPartial: false);
+                    if (isAmbientLoop)
+                    {
+                        ambientLoopClip = initialClip.Name;
+                        if (sk.Visible)
+                            createdNative.Play(initialClip.Name, loop: true, blendSeconds: 0f, allowPartial: false);
+                        else
+                            createdNative.Park(initialClip.Name, 0.0, allowPartial: false);
+                    }
                     else
+                    {
                         createdNative.Park(initialClip.Name, 0.0, allowPartial: false);
+                    }
                 }
 
                 nativeRig = createdNative;
@@ -152,9 +158,10 @@ internal sealed class SetpieceSceneBuilder(
             float baseYaw = MathF.Atan2(-basis.Column0.X, -basis.Column0.Z);
             var state = new SetpieceRigState(
                 sk.ActorExportRef, label, sk.ClassName, meshHint, setpieceRoot, animPlayer,
-                basis, baseYaw, isChildAttachment: false, isAmbient, sk.ScriptedSequenceSteps, nativeSkeleton)
+                basis, baseYaw, isChildAttachment: false, isAmbientLoop, sk.ScriptedSequenceSteps, nativeSkeleton)
             {
-                IsWildlife = isWildlife,
+                IsVistaAmbient = isVistaAmbient,
+                AmbientLoopClipName = ambientLoopClip,
                 UseExactClipNames = startingPose is not null,
                 StartingPoseAnimation = startingPose,
                 NativeClipSource = nativeClipSource,

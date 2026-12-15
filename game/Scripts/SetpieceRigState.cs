@@ -22,7 +22,9 @@ internal sealed class SetpieceRigState
     public System.Numerics.Vector3 SpawnPosition { get; }
     public bool IsChildAttachment { get; }
     public bool IsAmbientLoop { get; }
-    public bool IsWildlife { get; init; }
+    public bool IsVistaAmbient { get; init; }
+    public string? AmbientLoopClipName { get; init; }
+    public bool AmbientLoopSuppressed { get; set; }
     public bool UseExactClipNames { get; init; }
     public string? StartingPoseAnimation { get; init; }
     public PackageObjectReference? NativeClipSource { get; init; }
@@ -80,6 +82,7 @@ internal sealed class SetpieceRigState
             HeldPose = null;
             ActiveSequence = null;
             ActiveRootMotion = null;
+            AmbientLoopSuppressed = pose is not null;
             if (nr.ResolveClipName(requested, allowPartial: false) is not { } nativeClip)
                 return;
             nr.Park(nativeClip, pose?.PositionSeconds ?? 0, allowPartial: false);
@@ -96,6 +99,7 @@ internal sealed class SetpieceRigState
         HeldPose = null;
         ActiveSequence = null;
         ActiveRootMotion = null;
+        AmbientLoopSuppressed = pose is not null;
         if (Player is not { } player ||
             NativeSetpieceAnimation.ResolveAnimName(player, requested, allowPartial: false) is not { } clip)
             return;

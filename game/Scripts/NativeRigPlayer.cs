@@ -18,6 +18,9 @@ internal sealed class NativeRigPlayer
     private readonly HavokLocalPose[] _pose;
     private readonly HavokLocalPose[] _blendFrom;
     private readonly HavokLocalPose[] _sampled;
+    private readonly Aabb _baseMeshAabb;
+    private readonly Dictionary<HavokLocalClip, Aabb> _clipAabbCache = new();
+    private HavokLocalClip? _customAabbClip;
 
     private HavokLocalClip? _clip;
     private string? _clipName;
@@ -93,6 +96,7 @@ internal sealed class NativeRigPlayer
 
         if (arrayMesh is not null)
         {
+            _baseMeshAabb = arrayMesh.GetAabb();
             var skin = new Skin();
             for (int i = 0; i < boneCount; i++)
                 skin.AddBind(i, Skeleton.GetBoneGlobalRest(i).AffineInverse());
@@ -217,6 +221,7 @@ internal sealed class NativeRigPlayer
         _time = effectiveRate < 0f ? clip.DurationSeconds : 0f;
         _playing = true;
         Active = true;
+        UpdateCustomAabb(clip);
         ApplyPose();
         return true;
     }
@@ -250,6 +255,7 @@ internal sealed class NativeRigPlayer
         _time = startTime;
         _playing = true;
         Active = true;
+        UpdateCustomAabb(clip);
         ApplyPose();
         return true;
     }
@@ -272,6 +278,7 @@ internal sealed class NativeRigPlayer
             : 0f;
         _playing = false;
         Active = false;
+        UpdateCustomAabb(clip);
         ApplyPose();
         SyncBoneAttachments();
         return true;
@@ -770,6 +777,95 @@ internal sealed class NativeRigPlayer
             mesh.SurfaceSetMaterial(mesh.GetSurfaceCount() - 1, materials.GetOrCreate(materialRef, level));
         }
         return mesh;
+    }
+
+    private void UpdateCustomAabb(HavokLocalClip clip)
+    {
+        if (Mesh is null || ReferenceEquals(_customAabbClip, clip))
+            return;
+        _customAabbClip = clip;
+        if (!_clipAabbCache.TryGetValue(clip, out var aabb))
+        {
+            aabb = ComputeExpandedClipAabb(clip, Rig.Bones, _baseMeshAabb);
+            _clipAabbCache[clip] = aabb;
+        }
+        Mesh.CustomAabb = aabb;
+    }
+
+    private static Aabb ComputeExpandedClipAabb(
+        HavokLocalClip clip,
+        IReadOnlyList<HavokLocalBone> bones,
+        Aabb baseMeshAabb)
+    {
+        int boneCount = bones.Count;
+        if (clip.IsAdditive || boneCount == 0 || clip.FrameCount <= 0)
+            return default;
+
+        var restPos = new System.Numerics.Vector3[boneCount];
+        var restRot = new System.Numerics.Quaternion[boneCount];
+        var restScale = new System.Numerics.Vector3[boneCount];
+        for (int b = 0; b < boneCount; b++)
+        {
+            var p = bones[b].ReferencePose;
+            int parent = bones[b].ParentIndex;
+            if (parent >= 0 && parent < b)
+            {
+                restPos[b] = restPos[parent] + System.Numerics.Vector3.Transform(p.PositionMeters * restScale[parent], restRot[parent]);
+                restRot[b] = System.Numerics.Quaternion.Normalize(restRot[parent] * p.Rotation);
+                restScale[b] = restScale[parent] * p.Scale;
+            }
+            else
+            {
+                restPos[b] = p.PositionMeters;
+                restRot[b] = p.Rotation;
+                restScale[b] = p.Scale;
+            }
+        }
+
+        int sampleCount = Math.Min(clip.FrameCount, 64);
+        var sampled = new HavokLocalPose[boneCount];
+        var modelPos = new System.Numerics.Vector3[boneCount];
+        var modelRot = new System.Numerics.Quaternion[boneCount];
+        var modelScale = new System.Numerics.Vector3[boneCount];
+        var minPos = new System.Numerics.Vector3(float.PositiveInfinity);
+        var maxPos = new System.Numerics.Vector3(float.NegativeInfinity);
+        float maxTravelSq = 0f;
+
+        for (int s = 0; s < sampleCount; s++)
+        {
+            float t = sampleCount > 1 ? clip.DurationSeconds * s / (sampleCount - 1) : 0f;
+            clip.Sample(t, sampled);
+            for (int b = 0; b < boneCount; b++)
+            {
+                var p = sampled[b];
+                int parent = bones[b].ParentIndex;
+                if (parent >= 0 && parent < b)
+                {
+                    modelPos[b] = modelPos[parent] + System.Numerics.Vector3.Transform(p.PositionMeters * modelScale[parent], modelRot[parent]);
+                    modelRot[b] = System.Numerics.Quaternion.Normalize(modelRot[parent] * p.Rotation);
+                    modelScale[b] = modelScale[parent] * p.Scale;
+                }
+                else
+                {
+                    modelPos[b] = p.PositionMeters;
+                    modelRot[b] = p.Rotation;
+                    modelScale[b] = p.Scale;
+                }
+
+                minPos = System.Numerics.Vector3.Min(minPos, modelPos[b]);
+                maxPos = System.Numerics.Vector3.Max(maxPos, modelPos[b]);
+                float dSq = System.Numerics.Vector3.DistanceSquared(modelPos[b], restPos[b]);
+                if (dSq > maxTravelSq) maxTravelSq = dSq;
+            }
+        }
+
+        if (maxTravelSq <= 1.0f || !float.IsFinite(minPos.X) || !float.IsFinite(maxPos.X))
+            return default;
+
+        float pad = baseMeshAabb.Size.Length() * 0.5f + 1.0f;
+        var padVec = new Vector3(pad, pad, pad);
+        var travelAabb = new Aabb(ToGodot(minPos) - padVec, ToGodot(maxPos - minPos) + padVec * 2f);
+        return baseMeshAabb.HasVolume() ? baseMeshAabb.Merge(travelAabb) : travelAabb;
     }
 
     private static Transform3D ToTransform(HavokLocalPose pose) =>

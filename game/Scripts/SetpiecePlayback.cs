@@ -25,6 +25,7 @@ internal sealed class SetpiecePlayback(
             }
             sp.Root.Visible = true;
             sp.ActiveSequence = seq;
+            sp.AmbientLoopSuppressed = true;
             sp.ActiveRootMotion = null;
             sp.ScriptedStepIndex = 0;
             sp.ScriptedWaitRemaining = 0f;
@@ -54,6 +55,7 @@ internal sealed class SetpiecePlayback(
                     speedScale: seq.AnimationRate, allowPartial: false))
                 return;
             sp.ActiveSequence = seq;
+            if (!seq.Loop) sp.AmbientLoopSuppressed = true;
             sp.HeldPose = null;
 
             if (sp.Colliders.Count > 0 && SetpieceRigState.IsOpeningClip(resolvedNative))
@@ -90,6 +92,7 @@ internal sealed class SetpiecePlayback(
             sp.Root.Visible = true;
             sp.ScriptedStepIndex = -1;
             sp.ActiveSequence = seq;
+            if (!seq.Loop) sp.AmbientLoopSuppressed = true;
 
             if (SetpieceRigState.IsOpeningClip(seq.ClipName))
             {
@@ -127,6 +130,7 @@ internal sealed class SetpiecePlayback(
         if (sp.NativeAnimation is not null)
             sp.Player.Seek(0, update: true);
         sp.ActiveSequence = seq;
+        if (!seq.Loop) sp.AmbientLoopSuppressed = true;
         sp.HeldPose = null;
 
         // Release attached door collision (e.g. Wel_BathDoorCollision on Wel_BatDoor) once an opening clip plays.
@@ -228,21 +232,21 @@ internal sealed class SetpiecePlayback(
                     cutscenes.CompleteSequence(activeSeq);
                 }
             }
-            else if (sp.NativeRig is { } ambientNative && sp.IsAmbientLoop)
+            else if (sp.NativeRig is { } ambientNative && sp.IsAmbientLoop && !sp.AmbientLoopSuppressed)
             {
-                float ambientRange = sp.IsWildlife ? 220f : 45f;
+                float ambientRange = sp.IsVistaAmbient ? 220f : 45f;
                 bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < ambientRange;
                 ambientNative.Active = shouldRun;
                 if (shouldRun)
                 {
-                    if (!ambientNative.IsPlaying && ambientNative.CurrentClipName is { } ambClip)
+                    if (!ambientNative.IsPlaying && sp.AmbientLoopClipName is { } ambClip)
                         ambientNative.Play(ambClip, loop: true, blendSeconds: 0f, allowPartial: false);
                     advanceNativeRig(sp, ambientNative, dt);
                 }
             }
-            else if (sp.Player is not null && sp.IsAmbientLoop)
+            else if (sp.Player is not null && sp.IsAmbientLoop && !sp.AmbientLoopSuppressed)
             {
-                float ambientRange = sp.IsWildlife ? 220f : 45f;
+                float ambientRange = sp.IsVistaAmbient ? 220f : 45f;
                 bool shouldRun = sp.Root.Visible && sp.Root.GlobalPosition.DistanceTo(playerPos) < ambientRange;
                 if (sp.Player.Active != shouldRun) sp.Player.Active = shouldRun;
             }

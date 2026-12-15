@@ -148,6 +148,7 @@ internal sealed class AliveSetpieceSpawner(
                     nativeSkeleton: aliveNativeSkeleton)
                 {
                     NativeRig = childNative,
+                    AmbientLoopClipName = isAmbientAlive && attachedRigPose is null ? initialClip?.Name : null,
                     UseExactClipNames = attachedRigPose is not null,
                     StartingPoseAnimation = attachedRigPose ?? binding.StartingPoseAnimation,
                     NativeClipSource = aliveSource
