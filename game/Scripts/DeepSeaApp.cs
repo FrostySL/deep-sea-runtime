@@ -609,6 +609,7 @@ public partial class DeepSeaApp : Node3D
                         (socketPos, socketYaw, yawDelta, snap) =>
                             _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
                     _builtLevel.AdvanceRotatingLights(dtStep);
+                    _builtLevel.AdvanceRemasteredScenery(dtStep);
                     if (_lightingMode != 2)
                         _worldRuntime.ApplyCurrentAtmosphere();
                     bool simProjectorView = _worldRuntime.VehicleDirector.IsAttachedToVehicle &&
@@ -1554,6 +1555,7 @@ public partial class DeepSeaApp : Node3D
             if (_builtLevel?.SkyZone is { } skyZone)
                 skyZone.SyncToCamera(_player.Camera);
             _builtLevel?.AdvanceRotatingLights(dt);
+            _builtLevel?.AdvanceRemasteredScenery(dt);
 
             if (_lightingMode != 2)
                 _worldRuntime.ApplyCurrentAtmosphere();

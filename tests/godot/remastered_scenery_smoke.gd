@@ -23,16 +23,32 @@ func check_level() -> void:
 	var sky_viewport := level.get_node_or_null("SkyZoneRenderer/SkyZoneViewport")
 	var expect_scenery := "--expect-scenery" in OS.get_cmdline_user_args()
 	var visual_count := 0
+	var skeleton_count := 0
 	var invalid_count := 0
 	var surfaces := 0
 	var effect_instances := 0
 	var sky_instances := 0
+	var skeletons: Array[Skeleton3D] = []
 	for scenery in groups:
 		var sky := scenery.get_parent() == sky_viewport
 		if not sky and scenery.get_parent() != level:
 			invalid_count += 1
 		for node in scenery.find_children("*", "", true, false):
-			if not node is MeshInstance3D or node.mesh == null or node.get_script() != null:
+			if node.get_script() != null:
+				invalid_count += 1
+				continue
+			if node is Skeleton3D:
+				skeleton_count += 1
+				if node.get_bone_count() <= 0:
+					invalid_count += 1
+				else:
+					skeletons.append(node)
+				continue
+			if node is PhysicalBoneSimulator3D:
+				if not node.get_parent() is Skeleton3D or node.is_simulating_physics() or node.get_child_count() > 0:
+					invalid_count += 1
+				continue
+			if not node is MeshInstance3D or node.mesh == null:
 				invalid_count += 1
 				continue
 			visual_count += 1
@@ -62,10 +78,31 @@ func check_level() -> void:
 					invalid_count += 1
 		if scenery.get_class() != "Node3D" or scenery.get_script() != null:
 			invalid_count += 1
+	var initial_poses: Array = []
+	for skel in skeletons:
+		var poses: Array[Transform3D] = []
+		for b in skel.get_bone_count():
+			poses.append(skel.get_bone_pose(b))
+		initial_poses.append(poses)
+	for _f in 12:
+		await process_frame
+	var moved_skeletons := 0
+	for si in skeletons.size():
+		var skel: Skeleton3D = skeletons[si]
+		var before_poses: Array = initial_poses[si]
+		var moved := false
+		for b in skel.get_bone_count():
+			var t0: Transform3D = before_poses[b]
+			var t1: Transform3D = skel.get_bone_pose(b)
+			if t0.origin.distance_to(t1.origin) > 1e-4 or t0.basis.get_rotation_quaternion().angle_to(t1.basis.get_rotation_quaternion()) > 1e-4:
+				moved = true
+				break
+		if moved:
+			moved_skeletons += 1
 	var colliders := level.find_children("*", "CollisionObject3D", true, false).size()
 	var shapes := level.find_children("*", "CollisionShape3D", true, false).size()
 	var base_meshes := level.find_children("*", "MeshInstance3D", true, false).size() - visual_count
-	print("Scenery smoke | visuals=%d surfaces=%d invalid=%d level_colliders=%d level_shapes=%d effect_instances=%d sky=%d base_meshes=%d"
-		% [visual_count, surfaces, invalid_count, colliders, shapes, effect_instances, sky_instances, base_meshes])
-	var matches := (expect_scenery and visual_count > 0) or (not expect_scenery and groups.is_empty())
+	print("Scenery smoke | visuals=%d skeletons=%d moved_skeletons=%d surfaces=%d invalid=%d level_colliders=%d level_shapes=%d effect_instances=%d sky=%d base_meshes=%d"
+		% [visual_count, skeleton_count, moved_skeletons, surfaces, invalid_count, colliders, shapes, effect_instances, sky_instances, base_meshes])
+	var matches := (expect_scenery and visual_count > 0 and skeleton_count > 0 and moved_skeletons > 0) or (not expect_scenery and groups.is_empty())
 	quit(0 if matches and invalid_count == 0 else 1)

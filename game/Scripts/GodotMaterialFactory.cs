@@ -410,6 +410,7 @@ public sealed class GodotMaterialFactory
 
     private Material BuildPbrMaterial(ResolvedMaterial m, ILevelMaterialAssets level, bool isFirstPersonEffect = false)
     {
+        bool isRemasteredOverlay = level is RemasteredSceneryOverlay;
         bool isGlass = m.ShaderKind == MaterialShaderKind.Glass ||
                        (m.BlendMode == MaterialBlendMode.Transparent &&
                         m.SurfaceType is "ThickGlass" or "ThinGlass" or "ExteriorGlass" or "Glass");
@@ -438,11 +439,21 @@ public sealed class GodotMaterialFactory
                 addMat.SetShaderParameter("opacity_tex", op);
                 addMat.SetShaderParameter("opacity_ch", m.OpacityChannel);
             }
-            addMat.SetShaderParameter("diffuse_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
             float maxEnergy = isFirstPersonEffect ? 1.85f : 4.0f;
-            addMat.SetShaderParameter("energy", Math.Clamp(m.EmissiveBrightness > 0 ? m.EmissiveBrightness * 0.45f : 0.45f, 0.12f, maxEnergy));
+            if (isRemasteredOverlay && m.EmissionTextureRef > 0 && m.EmissiveBrightness > 0.01f)
+            {
+                var emParams = DeepSea.Core.Ue2PbrMaterialRules.ComputeEmissiveParameters(
+                    m.EmissiveColor, m.EmissiveBrightness, m.EmissiveMaskRef > 0, isMaskedColorEmission: false);
+                addMat.SetShaderParameter("diffuse_color", new Color(emParams.ColorR, emParams.ColorG, emParams.ColorB, 1f));
+                addMat.SetShaderParameter("energy", Math.Clamp(emParams.Energy, 0.12f, maxEnergy));
+            }
+            else
+            {
+                addMat.SetShaderParameter("diffuse_color", new Color(m.DiffuseColor.Rf, m.DiffuseColor.Gf, m.DiffuseColor.Bf, 1f));
+                addMat.SetShaderParameter("energy", Math.Clamp(m.EmissiveBrightness > 0 ? m.EmissiveBrightness * 0.45f : 0.45f, 0.12f, maxEnergy));
+            }
             addMat.SetShaderParameter("compress_hdr", !isFirstPersonEffect);
-            ApplyMaterialAnimators(addMat, m, preferEmissiveAnimator: true, isAdditive: true);
+            ApplyMaterialAnimators(addMat, m, preferEmissiveAnimator: true, isAdditive: true, isRemasteredOverlay: isRemasteredOverlay);
             return addMat;
         }
 
@@ -771,25 +782,51 @@ public sealed class GodotMaterialFactory
                 float specBoost = 1.0f + Math.Clamp(MathF.Log2(MathF.Max(1.0f, m.SpecularBrightness)) * 0.38f, 0f, 1.45f);
                 mat.SetShaderParameter("specular_energy_boost", specBoost);
             }
-            ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false);
+            ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false, isAdditive: false, isRemasteredOverlay: isRemasteredOverlay);
         }
         else if (shader == _pbrCutout)
         {
-            ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false);
+            ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false, isAdditive: false, isRemasteredOverlay: isRemasteredOverlay);
+            if (isRemasteredOverlay && m.ShaderKind == MaterialShaderKind.Plant &&
+                m.PlantVertDisplacement > 0.01f && MathF.Abs(m.PlantTimeScale) > 0.001f)
+            {
+                mat.SetShaderParameter("plant_sway_amp", Math.Clamp(m.PlantVertDisplacement * UnrealCoords.UnitToMeters, 0f, 0.65f));
+                mat.SetShaderParameter("plant_sway_speed", Math.Clamp(MathF.Abs(m.PlantTimeScale) * 1.25f, 0.2f, 6.0f));
+            }
+        }
+        else if (isRemasteredOverlay && (shader == _pbrTransparent || shader == _pbrTransparent2S))
+        {
+            ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: true, isAdditive: false, isRemasteredOverlay: true);
         }
 
         return mat;
     }
 
     private static void ApplyMaterialAnimators(
-        ShaderMaterial mat, ResolvedMaterial m, bool preferEmissiveAnimator, bool isAdditive = false)
+        ShaderMaterial mat, ResolvedMaterial m, bool preferEmissiveAnimator, bool isAdditive = false, bool isRemasteredOverlay = false)
     {
         var anim = preferEmissiveAnimator
             ? (m.EmissiveUvAnimator ?? m.DiffuseUvAnimator)
             : (m.DiffuseUvAnimator ?? m.EmissiveUvAnimator);
         if (anim is not null)
         {
-            mat.SetShaderParameter("uv_pan_speed", new Vector2(anim.UPan, anim.VPan));
+            if (anim.PanWaveform == 1 && anim.PanPeriodSeconds > 0.01f)
+            {
+                if (isRemasteredOverlay)
+                {
+                    mat.SetShaderParameter("uv_pan_speed", Vector2.Zero);
+                    mat.SetShaderParameter("uv_pan_osc_amp", new Vector2(anim.UPan, anim.VPan));
+                    mat.SetShaderParameter("uv_pan_osc_freq", 1f / anim.PanPeriodSeconds);
+                }
+                else
+                {
+                    mat.SetShaderParameter("uv_pan_speed", new Vector2(anim.UPan / anim.PanPeriodSeconds, anim.VPan / anim.PanPeriodSeconds));
+                }
+            }
+            else
+            {
+                mat.SetShaderParameter("uv_pan_speed", new Vector2(anim.UPan, anim.VPan));
+            }
             float oscU = anim.ScaleWaveformU > 0 ? Math.Clamp(anim.ScaleU, 0f, 2f) : 0f;
             float oscV = anim.ScaleWaveformV > 0 ? Math.Clamp(anim.ScaleV, 0f, 2f) : 0f;
             mat.SetShaderParameter("uv_scale_amp", new Vector2(oscU, oscV));

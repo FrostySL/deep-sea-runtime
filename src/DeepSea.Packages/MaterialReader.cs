@@ -12,7 +12,9 @@ public sealed record MaterialUvAnimator(
     float ScaleV,
     byte ScaleWaveformU,
     byte ScaleWaveformV,
-    float RotateSpeedRadPerSec);
+    float RotateSpeedRadPerSec,
+    byte PanWaveform = 0,
+    float PanPeriodSeconds = 0f);
 
 public sealed record MaterialColorCycle(float DurationSeconds, IReadOnlyList<UnrealColor> Colors);
 
@@ -64,6 +66,8 @@ public sealed record ResolvedMaterial(
     public MaterialUvAnimator? DiffuseUvAnimator { get; init; }
     public MaterialUvAnimator? EmissiveUvAnimator { get; init; }
     public MaterialColorCycle? EmissiveColorCycle { get; init; }
+    public float PlantTimeScale { get; init; }
+    public float PlantVertDisplacement { get; init; }
 }
 
 /// <summary>Resolves BioShock UE 2.5 shader/material graphs into PBR-friendly material descriptors.</summary>
@@ -460,6 +464,15 @@ public static class MaterialReader
                 "FacingEmissiveTextureAnimator");
             var emissiveCycle = TryReadFirstColorCycle(pkg, props,
                 "SelfIllumColorAnimator", "EdgeSelfIllumColorAnimator", "FacingSelfIllumColorAnimator");
+            float plantTimeScale = 0f;
+            float plantVertDisp = 0f;
+            if (shaderKind == MaterialShaderKind.Plant)
+            {
+                float rawTimeScale = props.GetFloat("TimeScale", 0f);
+                float rawVertDisp = props.GetFloat("VertDisplacement", 0f);
+                if (float.IsFinite(rawTimeScale)) plantTimeScale = rawTimeScale;
+                if (float.IsFinite(rawVertDisp) && rawVertDisp > 0f) plantVertDisp = rawVertDisp;
+            }
 
             return cache[materialRef] = new ResolvedMaterial(
                 materialRef, fullName, cls, shaderKind, blendMode, twoSided,
@@ -483,7 +496,9 @@ public static class MaterialReader
                 SurfaceType = surfaceType,
                 DiffuseUvAnimator = diffuseUvAnim,
                 EmissiveUvAnimator = emissiveUvAnim,
-                EmissiveColorCycle = emissiveCycle
+                EmissiveColorCycle = emissiveCycle,
+                PlantTimeScale = plantTimeScale,
+                PlantVertDisplacement = plantVertDisp
             };
         }
         catch
@@ -547,14 +562,20 @@ public static class MaterialReader
             float u = bag.GetFloat("UPan", 0f);
             float v = bag.GetFloat("VPan", 0f);
             float panTime = bag.GetFloat("PanTime", 0f);
+            byte waveform = (byte)Math.Clamp(bag.GetInt("Waveform", 0), 0, 255);
             if (!float.IsFinite(u)) u = 0f;
             if (!float.IsFinite(v)) v = 0f;
+            if (MathF.Abs(u) < 1e-6f && MathF.Abs(v) < 1e-6f) return null;
+            if (waveform == 1)
+            {
+                float period = float.IsFinite(panTime) && panTime > 0.01f ? panTime : 1f;
+                return new MaterialUvAnimator(u, v, 0f, 0f, 0, 0, 0f, waveform, period);
+            }
             if (float.IsFinite(panTime) && panTime > 0.01f)
             {
                 u /= panTime;
                 v /= panTime;
             }
-            if (MathF.Abs(u) < 1e-6f && MathF.Abs(v) < 1e-6f) return null;
             return new MaterialUvAnimator(u, v, 0f, 0f, 0, 0, 0f);
         }
 

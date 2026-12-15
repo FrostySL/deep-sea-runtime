@@ -37,11 +37,27 @@ uniform float alpha_scissor = 0.45;
 uniform float emissive_override_multiplier = 1.0;
 uniform vec3 emissive_override_tint = vec3(1.0);
 uniform vec2 uv_pan_speed = vec2(0.0);
+uniform vec2 uv_pan_osc_amp = vec2(0.0);
+uniform float uv_pan_osc_freq = 0.0;
 uniform vec2 uv_scale_amp = vec2(0.0);
 uniform float uv_rotate_speed = 0.0;
+uniform float plant_sway_amp = 0.0;
+uniform float plant_sway_speed = 0.0;
 uniform vec4 color_cycle_a : source_color = vec4(1.0);
 uniform vec4 color_cycle_b : source_color = vec4(1.0);
 uniform float color_cycle_freq = 0.0;
+
+void vertex() {
+    if (plant_sway_amp > 0.0001 && plant_sway_speed > 0.0001) {
+        float anchor = clamp(abs(VERTEX.y) * 0.25, 0.0, 1.0);
+        vec3 world_origin = MODEL_MATRIX[3].xyz;
+        float phase = dot(world_origin, vec3(0.37, 0.19, 0.53)) + VERTEX.y * 0.45;
+        float sway_x = sin(TIME * plant_sway_speed + phase);
+        float sway_z = cos(TIME * plant_sway_speed * 0.83 + phase * 1.17);
+        VERTEX.x += sway_x * plant_sway_amp * anchor;
+        VERTEX.z += sway_z * plant_sway_amp * 0.72 * anchor;
+    }
+}
 
 vec2 animate_uv(vec2 base_uv) {
     vec2 uv = base_uv;
@@ -59,7 +75,10 @@ vec2 animate_uv(vec2 base_uv) {
         }
         uv = centered + vec2(0.5);
     }
-    return uv + uv_pan_speed * TIME;
+    vec2 pan_osc = uv_pan_osc_freq > 0.0001
+        ? uv_pan_osc_amp * sin(TIME * uv_pan_osc_freq * 6.2831853)
+        : vec2(0.0);
+    return uv + uv_pan_speed * TIME + pan_osc;
 }
 
 vec3 compress_neon_hdr(vec3 raw_em, float energy_hint) {
