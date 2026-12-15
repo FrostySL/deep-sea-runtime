@@ -195,8 +195,16 @@ public static partial class HavokRootMotionReader
 
         byte[] payload = package.GetPayload(export);
         var reader = new UnrealReader(payload, WrapperPrefixSize);
-        // The empty property list ends with a variable-width FName.
-        if (!reader.ReadFName(package.Names).Equals("None", StringComparison.OrdinalIgnoreCase)) return false;
+        if (payload.Length >= WrapperPrefixSize && ReadInt(payload, 0) == 4)
+        {
+            _ = PropertyReader.ReadObjectProperties(package, export, out int nativeOffset, isActor: false);
+            if (nativeOffset <= WrapperPrefixSize) return false;
+            reader.Position = nativeOffset;
+        }
+        else if (!reader.ReadFName(package.Names).Equals("None", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
 
         // A compact-size TArray<byte> follows the native header and can have trailing data.
         reader.Skip(WrapperNativeHeaderSize);
@@ -242,13 +250,15 @@ public static partial class HavokRootMotionReader
     {
         public Section[] Sections { get; }
         public Address Root { get; }
+        public bool IsHavok2012 { get; }
         public Dictionary<Address, Address> Pointers { get; } = new();
         public Dictionary<Address, string> Classes { get; } = new();
 
-        public PackfileIndex(Section[] sections, Address root)
+        public PackfileIndex(Section[] sections, Address root, bool isHavok2012 = false)
         {
             Sections = sections;
             Root = root;
+            IsHavok2012 = isHavok2012;
         }
 
         public bool Contains(Address address, int size) =>
@@ -264,9 +274,13 @@ public static partial class HavokRootMotionReader
         if (bytes.Length < HeaderSize ||
             BinaryPrimitives.ReadUInt32LittleEndian(bytes) != 0x57E0E057 ||
             BinaryPrimitives.ReadUInt32LittleEndian(bytes[4..]) != 0x10C0C010 ||
-            ReadInt(bytes, 12) != 4 ||
-            ReadInt(bytes, 16) != 0x01000104 ||
-            !bytes[40..].StartsWith("Havok-4.1."u8))
+            ReadInt(bytes, 16) != 0x01000104)
+            return null;
+
+        int fileVersion = ReadInt(bytes, 12);
+        bool isHavok2012 = fileVersion == 9 && bytes[40..].StartsWith("hk_2012."u8);
+        bool isHavok41 = fileVersion == 4 && bytes[40..].StartsWith("Havok-4.1."u8);
+        if (!isHavok41 && !isHavok2012)
             return null;
 
         int count = ReadInt(bytes, 20);
@@ -303,13 +317,14 @@ public static partial class HavokRootMotionReader
         }
 
         var root = new Address(ReadInt(bytes, 24), ReadInt(bytes, 28));
-        var index = new PackfileIndex(sections, root);
+        var index = new PackfileIndex(sections, root, isHavok2012);
         var rootClass = new Address(ReadInt(bytes, 32), ReadInt(bytes, 36));
+        string expectedRootClass = isHavok2012 ? "AnimationPackageRoot" : "ap4AnimationPackageRoot";
         if (!index.Contains(root, PointerSize) ||
             !index.Contains(rootClass, 1) ||
             sections[rootClass.Section].Name != "__classnames__" ||
             !TryReadString(bytes, index, rootClass, out string? rootClassName) ||
-            rootClassName != "ap4AnimationPackageRoot")
+            rootClassName != expectedRootClass)
             return null;
 
         for (int i = 0; i < sections.Length; i++)
@@ -391,7 +406,7 @@ public static partial class HavokRootMotionReader
         RootMotionLibrary library)
     {
         PackfileIndex? index = ReadIndex(bytes);
-        if (index is null)
+        if (index is null || index.IsHavok2012)
             return;
 
         HavokSkeleton? poseRig = null;
