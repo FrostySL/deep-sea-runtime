@@ -40,6 +40,39 @@ internal static class Havok2012SplineTests
             check($"havok2012_all_clips_decode_{key}",
                 totalClips > 0 && failedClips == 0,
                 $"decoded={decodedClips}/{totalClips} failed={failedClips} first={firstFailure}");
+
+            if (map == "0-Lighthouse.bsm")
+            {
+                var origPkg = new UnrealPackage(Path.Combine(data.OriginalRoot, "Content", "Maps", map));
+                var oExp = origPkg.Exports.FirstOrDefault(e => origPkg.GetClassName(e) == "SkeletalMesh" &&
+                    origPkg.GetFullName(e.Index).EndsWith("GiantSquid_Mesh", StringComparison.OrdinalIgnoreCase));
+                var rExp = remPkg.Exports.FirstOrDefault(e => remPkg.GetClassName(e) == "SkeletalMesh" &&
+                    remPkg.GetFullName(e.Index).EndsWith("GiantSquid_Mesh", StringComparison.OrdinalIgnoreCase));
+                var oRig = oExp is not null ? HavokRootMotionReader.ReadLocalRig(origPkg, oExp.Index, true) : null;
+                var rRig = rExp is not null ? HavokRootMotionReader.ReadLocalRig(remPkg, rExp.Index, true) : null;
+                float maxPosErr = float.PositiveInfinity, maxRotDeg = float.PositiveInfinity;
+                if (oRig is not null && rRig is not null && oRig.Bones.Count == rRig.Bones.Count &&
+                    oRig.TryReadClip("GiantSquid_Path", out var oc) && rRig.TryReadClip("GiantSquid_Path", out var rc))
+                {
+                    maxPosErr = 0f; maxRotDeg = 0f;
+                    var op = new HavokLocalPose[oRig.Bones.Count];
+                    var rp = new HavokLocalPose[rRig.Bones.Count];
+                    for (int f = 0; f < oc.FrameCount; f++)
+                    {
+                        float t = oc.DurationSeconds * f / Math.Max(1, oc.FrameCount - 1);
+                        oc.Sample(t, op); rc.Sample(t, rp);
+                        for (int b = 0; b < oRig.Bones.Count; b++)
+                        {
+                            maxPosErr = MathF.Max(maxPosErr, Vector3.Distance(op[b].PositionMeters, rp[b].PositionMeters));
+                            float dot = Math.Clamp(MathF.Abs(Quaternion.Dot(op[b].Rotation, rp[b].Rotation)), 0f, 1f);
+                            maxRotDeg = MathF.Max(maxRotDeg, 2f * MathF.Acos(dot) * (180f / MathF.PI));
+                        }
+                    }
+                }
+                check("havok2012_matches_havok41_giant_squid_path",
+                    maxPosErr < 0.2f && maxRotDeg < 1.0f,
+                    $"maxPosErr={maxPosErr:F4}m maxRotDeg={maxRotDeg:F3}deg");
+            }
         }
     }
 
@@ -106,18 +139,25 @@ internal static class Havok2012SplineTests
     private static void CheckMultiBlock8BitAndQuatFormats(Action<string, bool, string?> check)
     {
         // Two blocks with maxFramesPerBlock=4, numFrames=6 -> blk0: frames 0..3 (4 frames), blk1: frames 3..5 (3 frames).
-        // Tests 8-bit scalar quantization + 48-bit quat (blk0) and 32-bit quat (blk1).
+        // Tests 8-bit scalar quantization + 48-bit quat (blk0) and 40-bit quat (blk1), plus rejection of unsupported quant=0 (POLAR32).
         var midRot = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI * 0.25f);
         var endRot = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI * 0.5f);
         byte[] blk0 = BuildBlock(posQuant: 0, rotQuant: 2, sclQuant: 0,
             posMask: 0x10, rotMask: 0x10, sclMask: 0x00,
             ctrlPosX: [0, 255], minPosX: 0f, maxPosX: 300f, staticPosY: 0f,
             ctrlQuats: [Quaternion.Identity, midRot], staticScaleX: 1f, knots: [0, 0, 3, 3]);
-        byte[] blk1 = BuildBlock(posQuant: 0, rotQuant: 0, sclQuant: 0,
+        byte[] blk1 = BuildBlock(posQuant: 0, rotQuant: 1, sclQuant: 0,
             posMask: 0x10, rotMask: 0x10, sclMask: 0x00,
             ctrlPosX: [0, 255], minPosX: 300f, maxPosX: 500f, staticPosY: 0f,
-            ctrlQuats: [midRot, endRot], staticScaleX: 1f, knots: [0, 0, 2, 2]);
+            ctrlQuats: [midRot, -endRot], staticScaleX: 1f, knots: [0, 0, 2, 2]); // negated endRot verifies hemisphere alignment
         byte[] hkx = BuildHavok2012Packfile(numFrames: 6, maxFramesPerBlock: 4, blockPayloads: [blk0, blk1]);
+
+        byte[] unsupportedPolar = BuildBlock(posQuant: 0, rotQuant: 0, sclQuant: 0,
+            posMask: 0x10, rotMask: 0x01, sclMask: 0x00,
+            ctrlPosX: [0, 255], minPosX: 0f, maxPosX: 100f, staticPosY: 0f,
+            ctrlQuats: [Quaternion.Identity], staticScaleX: 1f, knots: [0, 0, 2, 2]);
+        var polarRig = HavokRootMotionReader.ReadLocalRigFromHkxBytes(BuildHavok2012Packfile(3, 4, [unsupportedPolar]));
+        bool polarRejected = polarRig is not null && !polarRig.TryReadClip("TestSpline", out _);
 
         var rig = HavokRootMotionReader.ReadLocalRigFromHkxBytes(hkx);
         var pMid = new HavokLocalPose[2];
@@ -129,12 +169,12 @@ internal static class Havok2012SplineTests
             c.Sample(c.DurationSeconds, pEnd);
         }
         var expEndRot = Quaternion.Normalize(new Quaternion(0f, -MathF.Sin(MathF.PI * 0.25f), 0f, MathF.Cos(MathF.PI * 0.25f)));
-        check("havok2012_spline_multiblock_8bit_and_32_48bit_quats",
-            ok && MathF.Abs(pMid[0].PositionMeters.X - 3f) < 0.02f &&
+        check("havok2012_spline_multiblock_8bit_and_40_48bit_quats",
+            ok && polarRejected && MathF.Abs(pMid[0].PositionMeters.X - 3f) < 0.02f &&
             MathF.Abs(pEnd[0].PositionMeters.X - 5f) < 0.02f &&
             MathF.Abs(Quaternion.Dot(pEnd[0].Rotation, expEndRot)) > 0.995f &&
             Vector3.Distance(pEnd[0].Scale, Vector3.One) < 1e-4f,
-            ok ? $"midX={pMid[0].PositionMeters.X:F3} endX={pEnd[0].PositionMeters.X:F3} rot={pEnd[0].Rotation}" : "decode failed");
+            ok ? $"midX={pMid[0].PositionMeters.X:F3} endX={pEnd[0].PositionMeters.X:F3} polarRejected={polarRejected}" : "decode failed");
     }
 
     private static void CheckAdditiveCubicUncompressedAndMalformed(Action<string, bool, string?> check)
@@ -159,13 +199,30 @@ internal static class Havok2012SplineTests
         var expRot = Quaternion.Normalize(new Quaternion(0f, -MathF.Sin(MathF.PI * 0.25f), 0f, MathF.Cos(MathF.PI * 0.25f)));
         bool truncatedSafe = HavokRootMotionReader.ReadLocalRigFromHkxBytes(hkx[..(hkx.Length / 2)]) is null &&
                              HavokRootMotionReader.ReadLocalRigFromHkxBytes([]) is null;
+        // Malformed splines: nCtrl <= degree must reject safely without IndexOutOfRangeException, and non-monotonic knots must reject.
+        byte[] badCtrlCount = BuildBlock(posQuant: 0, rotQuant: 1, sclQuant: 0,
+            posMask: 0x10, rotMask: 0x00, sclMask: 0x00,
+            ctrlPosX: [0], minPosX: 0f, maxPosX: 100f, staticPosY: 0f,
+            ctrlQuats: [Quaternion.Identity], staticScaleX: 1f, knots: [0, 0, 0, 0, 3], degree: 3);
+        byte[] badKnots = BuildBlock(posQuant: 0, rotQuant: 1, sclQuant: 0,
+            posMask: 0x10, rotMask: 0x00, sclMask: 0x00,
+            ctrlPosX: [0, 50, 100, 255], minPosX: 0f, maxPosX: 100f, staticPosY: 0f,
+            ctrlQuats: [Quaternion.Identity], staticScaleX: 1f, knots: [0, 0, 5, 2, 10, 10], degree: 1);
+        var badCtrlRig = HavokRootMotionReader.ReadLocalRigFromHkxBytes(BuildHavok2012Packfile(4, 4, [badCtrlCount]));
+        var badKnotRig = HavokRootMotionReader.ReadLocalRigFromHkxBytes(BuildHavok2012Packfile(4, 4, [badKnots]));
+        bool malformedSplinesSafe = (badCtrlRig is not null && !badCtrlRig.TryReadClip("TestSpline", out _)) &&
+                                    (badKnotRig is not null && !badKnotRig.TryReadClip("TestSpline", out _));
+        // Single-frame clip (numFrames=1, maxFramesPerBlock=1, static pose) must decode cleanly.
+        byte[] singleFrame = Encode(w => { w.Write((byte)0x45); w.Write((byte)0x01); w.Write((byte)0x00); w.Write((byte)0x00); w.Write(150f); });
+        var singleRig = HavokRootMotionReader.ReadLocalRigFromHkxBytes(BuildHavok2012Packfile(1, 1, [singleFrame]));
+        bool singleFrameOk = singleRig is not null && singleRig.TryReadClip("TestSpline", out var sc) && sc.FrameCount == 1;
         check("havok2012_spline_additive_cubic_128bit_quat_and_malformed_safe",
-            ok && truncatedSafe &&
+            ok && truncatedSafe && malformedSplinesSafe && singleFrameOk &&
             MathF.Abs(pMid[0].PositionMeters.X - 1.5f) < 0.02f &&
             MathF.Abs(pEnd[0].PositionMeters.X - 3.0f) < 0.02f &&
             MathF.Abs(Quaternion.Dot(pEnd[0].Rotation, expRot)) > 0.999f &&
             Vector3.Distance(pEnd[1].PositionMeters, Vector3.Zero) < 1e-5f,
-            ok ? $"midX={pMid[0].PositionMeters.X:F3} endX={pEnd[0].PositionMeters.X:F3} b1={pEnd[1].PositionMeters} truncSafe={truncatedSafe}" : "decode failed");
+            ok ? $"midX={pMid[0].PositionMeters.X:F3} endX={pEnd[0].PositionMeters.X:F3} malSafe={malformedSplinesSafe} single={singleFrameOk}" : "decode failed");
     }
 
     private static byte[] BuildBlock(int posQuant, int rotQuant, int sclQuant, byte posMask, byte rotMask, byte sclMask,
@@ -230,11 +287,7 @@ internal static class Havok2012SplineTests
         }
         else if (quant == 0)
         {
-            uint c0 = (uint)Math.Clamp((int)MathF.Round(rem[0] / f * 511f + 511f), 0, 1023);
-            uint c1 = (uint)Math.Clamp((int)MathF.Round(rem[1] / f * 511f + 511f), 0, 1023);
-            uint c2 = (uint)Math.Clamp((int)MathF.Round(rem[2] / f * 255f + 255f), 0, 511);
-            uint v = c0 | (c1 << 10) | (c2 << 20) | ((uint)shift << 29) | (neg ? 0x80000000u : 0u);
-            w.Write(v);
+            w.Write(0u);
         }
         else if (quant == 2)
         {

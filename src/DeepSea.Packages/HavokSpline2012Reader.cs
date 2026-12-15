@@ -138,7 +138,8 @@ public static partial class HavokRootMotionReader
 
         if (endian != 0 || !float.IsFinite(duration) || duration < 0f ||
             trackCount <= 0 || trackCount > boneCount || animTracks != trackCount ||
-            numFrames <= 0 || numBlocks <= 0 || maxFramesPerBlock < 2 || blockOffsetCount < numBlocks ||
+            numFrames <= 0 || numBlocks <= 0 || maxFramesPerBlock < 1 ||
+            (numBlocks > 1 && maxFramesPerBlock < 2) || blockOffsetCount < numBlocks ||
             maskSize < animTracks * 4 || dataLength <= 0 || (long)numFrames * boneCount > 1_000_000 ||
             !index.TryGetPointer(binding.At(16), out var trackMapAddr) || !index.Contains(trackMapAddr, trackCount * sizeof(short)) ||
             !index.TryGetPointer(animation.At(68), out var blockOffsetsAddr) || !index.Contains(blockOffsetsAddr, numBlocks * sizeof(int)) ||
@@ -173,7 +174,7 @@ public static partial class HavokRootMotionReader
         var posBuf = new Vector3[maxFramesPerBlock];
         var rotBuf = new Quaternion[maxFramesPerBlock];
         var sclBuf = new Vector3[maxFramesPerBlock];
-        int maxBlockSpan = maxFramesPerBlock - 1;
+        int maxBlockSpan = Math.Max(1, maxFramesPerBlock - 1);
 
         for (int blk = 0; blk < numBlocks; blk++)
         {
@@ -239,8 +240,9 @@ public static partial class HavokRootMotionReader
         pos += 2;
         int degree = data[pos++];
         int nKnots = nCtrl + degree + 1;
-        if (degree < 1 || degree > 8 || nCtrl > 4096 || blockEnd - pos < nKnots) return false;
+        if (degree < 1 || degree > 8 || nCtrl <= degree || nCtrl > 4096 || blockEnd - pos < nKnots) return false;
         var knots = data.Slice(pos, nKnots);
+        if (!IsNonDecreasing(knots)) return false;
         pos += nKnots;
         AlignBlock(blockStart, ref pos, 4);
 
@@ -303,8 +305,8 @@ public static partial class HavokRootMotionReader
             return true;
         }
 
-        int qSize = quant switch { 0 => 4, 1 => 5, 2 => 6, 5 => 16, _ => 0 };
-        int qAlign = quant switch { 0 => 4, 1 => 1, 2 => 2, 5 => 4, _ => 0 };
+        int qSize = quant switch { 1 => 5, 2 => 6, 5 => 16, _ => 0 };
+        int qAlign = quant switch { 1 => 1, 2 => 2, 5 => 4, _ => 0 };
         if (qSize == 0) return false;
 
         if ((mask & 0xF0) == 0)
@@ -322,8 +324,9 @@ public static partial class HavokRootMotionReader
         pos += 2;
         int degree = data[pos++];
         int nKnots = nCtrl + degree + 1;
-        if (degree < 1 || degree > 8 || nCtrl > 4096 || blockEnd - pos < nKnots) return false;
+        if (degree < 1 || degree > 8 || nCtrl <= degree || nCtrl > 4096 || blockEnd - pos < nKnots) return false;
         var knots = data.Slice(pos, nKnots);
+        if (!IsNonDecreasing(knots)) return false;
         pos += nKnots;
         AlignBlock(blockStart, ref pos, qAlign);
         if (blockEnd - pos < nCtrl * qSize) return false;
@@ -340,9 +343,11 @@ public static partial class HavokRootMotionReader
             int span = FindKnotSpan(nCtrl, degree, f, knots);
             EvaluateBSplineBasis(span, f, degree, knots, basis);
             float x = 0f, y = 0f, z = 0f, w = 0f;
+            var first = ctrl[span - degree];
             for (int i = 0; i <= degree; i++)
             {
                 var c = ctrl[span - degree + i];
+                if (Quaternion.Dot(c, first) < 0f) c = -c;
                 float bw = basis[i];
                 x += c.X * bw; y += c.Y * bw; z += c.Z * bw; w += c.W * bw;
             }
@@ -365,16 +370,6 @@ public static partial class HavokRootMotionReader
             float b = ((int)((v >> 12) & 0xFFF) - 2047) * scale;
             float c = ((int)((v >> 24) & 0xFFF) - 2047) * scale;
             q = UnpackSmallestThree(a, b, c, (int)((v >> 36) & 3), ((v >> 38) & 1) != 0);
-            return true;
-        }
-        if (quant == 0) // 32-bit: 10+10+9-bit + 2-bit shift + 1-bit sign.
-        {
-            uint v = BinaryPrimitives.ReadUInt32LittleEndian(data[pos..]);
-            pos += 4;
-            float a = ((int)(v & 0x3FF) - 511) * (QuatFractal / 511f);
-            float b = ((int)((v >> 10) & 0x3FF) - 511) * (QuatFractal / 511f);
-            float c = ((int)((v >> 20) & 0x1FF) - 255) * (QuatFractal / 255f);
-            q = UnpackSmallestThree(a, b, c, (int)((v >> 29) & 3), (v & 0x80000000u) != 0);
             return true;
         }
         if (quant == 2) // 48-bit: 3x15-bit + shift in top bits of x/y + sign in top bit of z.
@@ -438,6 +433,13 @@ public static partial class HavokRootMotionReader
         int v = stride == 1 ? data[pos] : BinaryPrimitives.ReadUInt16LittleEndian(data[pos..]);
         pos += stride;
         return v;
+    }
+
+    private static bool IsNonDecreasing(ReadOnlySpan<byte> knots)
+    {
+        for (int i = 1; i < knots.Length; i++)
+            if (knots[i] < knots[i - 1]) return false;
+        return true;
     }
 
     private static int FindKnotSpan(int nCtrl, int degree, float u, ReadOnlySpan<byte> knots)
