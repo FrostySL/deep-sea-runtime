@@ -51,6 +51,13 @@ internal static class RemasteredSceneryAnimationTests
                     kelpPlant is { ShaderKind: MaterialShaderKind.Plant, PlantTimeScale: -0.5f, PlantVertDisplacement: 30f },
                     $"outer={jellyOuter?.EmissiveUvAnimator} inner={jellyInner?.EmissiveColorCycle?.DurationSeconds} kelp={kelpLong?.DiffuseUvAnimator} plant=({kelpPlant?.PlantTimeScale},{kelpPlant?.PlantVertDisplacement})");
             }
+            else if (map == "1-Welcome.bsm" && overlay is not null)
+            {
+                var streamer = overlay.Materials.Values.FirstOrDefault(m => m.FullName.EndsWith(".Streamer_Diffuse", StringComparison.OrdinalIgnoreCase));
+                check("remastered_scenery_1_welcome_overlay_opaque2s_plant_streamer",
+                    streamer is { ShaderKind: MaterialShaderKind.Plant, BlendMode: MaterialBlendMode.Opaque, TwoSided: true, PlantTimeScale: -1f, PlantVertDisplacement: 8f },
+                    $"streamer=({streamer?.ShaderKind},{streamer?.BlendMode},{streamer?.TwoSided},{streamer?.PlantTimeScale},{streamer?.PlantVertDisplacement})");
+            }
         }
     }
 

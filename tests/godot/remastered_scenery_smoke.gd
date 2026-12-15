@@ -104,5 +104,7 @@ func check_level() -> void:
 	var base_meshes := level.find_children("*", "MeshInstance3D", true, false).size() - visual_count
 	print("Scenery smoke | visuals=%d skeletons=%d moved_skeletons=%d surfaces=%d invalid=%d level_colliders=%d level_shapes=%d effect_instances=%d sky=%d base_meshes=%d"
 		% [visual_count, skeleton_count, moved_skeletons, surfaces, invalid_count, colliders, shapes, effect_instances, sky_instances, base_meshes])
-	var matches := (expect_scenery and visual_count > 0 and skeleton_count > 0 and moved_skeletons > 0) or (not expect_scenery and groups.is_empty())
+	var expect_skeletons := "--expect-skeletons" in OS.get_cmdline_user_args()
+	var skeletons_ok := moved_skeletons == skeleton_count and (not expect_skeletons or skeleton_count > 0)
+	var matches := (expect_scenery and visual_count > 0 and skeletons_ok) or (not expect_scenery and groups.is_empty())
 	quit(0 if matches and invalid_count == 0 else 1)

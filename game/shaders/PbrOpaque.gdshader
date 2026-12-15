@@ -47,6 +47,8 @@ uniform float emissive_override_multiplier = 1.0;
 uniform vec3 emissive_override_tint = vec3(1.0);
 uniform vec3 dynamic_light_emissive = vec3(0.0);
 uniform vec2 uv_pan_speed = vec2(0.0);
+uniform vec2 uv_pan_osc_amp = vec2(0.0);
+uniform float uv_pan_osc_freq = 0.0;
 uniform vec2 uv_scale_amp = vec2(0.0);
 uniform float uv_rotate_speed = 0.0;
 uniform vec4 color_cycle_a : source_color = vec4(1.0);
@@ -69,7 +71,10 @@ vec2 animate_uv(vec2 base_uv) {
         }
         uv = centered + vec2(0.5);
     }
-    return uv + uv_pan_speed * TIME;
+    vec2 pan_osc = uv_pan_osc_freq > 0.0001
+        ? uv_pan_osc_amp * sin(TIME * uv_pan_osc_freq * 6.2831853)
+        : vec2(0.0);
+    return uv + uv_pan_speed * TIME + pan_osc;
 }
 
 vec3 compress_neon_hdr(vec3 raw_em, float energy_hint) {

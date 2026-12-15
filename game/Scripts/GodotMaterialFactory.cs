@@ -783,6 +783,12 @@ public sealed class GodotMaterialFactory
                 mat.SetShaderParameter("specular_energy_boost", specBoost);
             }
             ApplyMaterialAnimators(mat, m, preferEmissiveAnimator: false, isAdditive: false, isRemasteredOverlay: isRemasteredOverlay);
+            if (isRemasteredOverlay && shader == _pbrOpaque2S && m.ShaderKind == MaterialShaderKind.Plant &&
+                m.PlantVertDisplacement > 0.01f && MathF.Abs(m.PlantTimeScale) > 0.001f)
+            {
+                mat.SetShaderParameter("plant_sway_amp", Math.Clamp(m.PlantVertDisplacement * UnrealCoords.UnitToMeters, 0f, 0.65f));
+                mat.SetShaderParameter("plant_sway_speed", Math.Clamp(MathF.Abs(m.PlantTimeScale) * 1.25f, 0.2f, 6.0f));
+            }
         }
         else if (shader == _pbrCutout)
         {
