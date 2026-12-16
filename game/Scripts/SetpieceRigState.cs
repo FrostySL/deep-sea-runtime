@@ -22,7 +22,9 @@ internal sealed class SetpieceRigState
     public System.Numerics.Vector3 SpawnPosition { get; }
     public bool IsChildAttachment { get; }
     public bool IsAmbientLoop { get; }
-    public bool IsWildlife { get; init; }
+    public bool IsVistaAmbient { get; init; }
+    public string? AmbientLoopClipName { get; init; }
+    public bool AmbientLoopSuppressed { get; set; }
     public bool UseExactClipNames { get; init; }
     public string? StartingPoseAnimation { get; init; }
     public PackageObjectReference? NativeClipSource { get; init; }
@@ -69,17 +71,29 @@ internal sealed class SetpieceRigState
 
     public void RestorePose(IReadOnlyList<SetpiecePoseSnapshot>? poses, Action<SetpieceRigState, string> enableNativeClip)
     {
-        if ((NativeClipSource is null && !IsChildAttachment) ||
-            StartingPoseAnimation is not { } startingPose) return;
-
         var pose = poses?.FirstOrDefault(candidate => candidate.ActorRef == ActorExportRef &&
             !string.IsNullOrWhiteSpace(candidate.ClipName) && double.IsFinite(candidate.PositionSeconds));
-        string requested = pose?.ClipName ?? startingPose;
+
+        HeldPose = null;
+        ActiveSequence = null;
+        ActiveRootMotion = null;
+        ScriptedStepIndex = -1;
+        ScriptedWaitRemaining = 0f;
+        AmbientLoopSuppressed = pose is not null;
+
+        if (NativeClipSource is null && !IsChildAttachment)
+            return;
+
+        string? requested = pose?.ClipName ?? StartingPoseAnimation ?? AmbientLoopClipName;
+        if (string.IsNullOrWhiteSpace(requested))
+        {
+            NativeRig?.Pause();
+            Player?.Pause();
+            return;
+        }
+
         if (NativeRig is { } nr)
         {
-            HeldPose = null;
-            ActiveSequence = null;
-            ActiveRootMotion = null;
             if (nr.ResolveClipName(requested, allowPartial: false) is not { } nativeClip)
                 return;
             nr.Park(nativeClip, pose?.PositionSeconds ?? 0, allowPartial: false);
@@ -93,9 +107,6 @@ internal sealed class SetpieceRigState
         if (Player is null || NativeSetpieceAnimation.ResolveAnimName(Player, requested, allowPartial: false) is null)
             enableNativeClip(this, requested);
 
-        HeldPose = null;
-        ActiveSequence = null;
-        ActiveRootMotion = null;
         if (Player is not { } player ||
             NativeSetpieceAnimation.ResolveAnimName(player, requested, allowPartial: false) is not { } clip)
             return;

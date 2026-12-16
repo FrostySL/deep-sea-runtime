@@ -50,6 +50,9 @@ public sealed record PlacedSkeletalInstance(
     public IReadOnlyList<ScriptedSequenceStep> ScriptedSequenceSteps { get; init; } = [];
     public string? StartingPoseAnimation { get; init; }
     public Vector3? VisualMeshOriginMeters { get; init; }
+    public bool IsSkeletalDecoration { get; init; }
+    public bool PlaysOnStartup { get; init; }
+    public bool HasStartupLoopGroup { get; init; }
 }
 
 public sealed record ActorPlacementMetadata(
@@ -1249,6 +1252,10 @@ public static class BsmLevelLoader
             string? attachTag = ReadCleanName(effective.Properties, "AttachTag");
             string? tag = ReadCleanName(effective.Properties, "Tag");
             Vector3? visualOrigin = ReadVisualOrigin(info, mesh, attachTag, tag);
+            bool isSkeletalDecoration = defaults.IsDerivedFrom(pkg, info.Actor.ClassIndex, "SkeletalDecoration");
+            bool playsOnStartup = effective.Properties.GetBool("bPlayOnStartup");
+            bool hasStartupLoopGroup = HasStartupLoopGroup(
+                effective.GetPropertyOwner("ScriptedSequence") ?? pkg, effective.Properties);
             skeletalPlacements.Add(new(info.Actor.Index, info.Actor.Name, info.ClassName, info.Label,
                 mesh.Index, info.Position, info.BasisX, info.BasisY, info.BasisZ, info.Visible, info.Collidable)
             {
@@ -1262,7 +1269,10 @@ public static class BsmLevelLoader
                 StartingPoseAnimation = ReadStartingAnimation(effective.GetPropertyOwner("StartingPose") ?? pkg,
                     effective.Properties) ?? ReadCleanName(effective.Properties, "DefaultAnimation"),
                 VisualMeshOriginMeters = visualOrigin,
-                SpecialLitChannel = effective.Properties.GetInt("SpecialLitChannel", 0)
+                SpecialLitChannel = effective.Properties.GetInt("SpecialLitChannel", 0),
+                IsSkeletalDecoration = isSkeletalDecoration,
+                PlaysOnStartup = playsOnStartup,
+                HasStartupLoopGroup = hasStartupLoopGroup
             });
         }
 

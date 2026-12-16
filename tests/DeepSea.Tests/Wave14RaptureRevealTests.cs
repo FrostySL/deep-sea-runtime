@@ -11,6 +11,7 @@ internal static class Wave14RaptureRevealTests
         CheckPassiveScriptedAiNeverAttacksAndReachesGoal(check);
         CheckRadioPortraitSuppressedWhenHudHidden(check);
         CheckMaterialAnimatorsColorCycleAndSwitch(check);
+        CheckScriptedSequenceStartupLoopDetection(check);
     }
 
     public static void RunGameData(string originalRoot, Action<string, bool, string?> check)
@@ -129,6 +130,108 @@ internal static class Wave14RaptureRevealTests
             $"props={materialPropsOk}, idx3={idx3}, idx0={idx0}, events={switchChanges.Count}");
     }
 
+    private static void CheckScriptedSequenceStartupLoopDetection(Action<string, bool, string?> check)
+    {
+        var dir = Directory.CreateTempSubdirectory("deepsea-seq-loop-");
+        try
+        {
+            var names = new List<string> { "None" };
+            var exports = new List<(string Name, int Class, int Super, int Outer, byte[] Payload)>();
+            string pkgPath = Path.Combine(dir.FullName, "Fixture.u");
+            int cls = Add("FixtureActor");
+            int infLoopStart = Add("InfLoopStartup", cls, Actor(playOnStartup: true, min: 0f, max: 0f, runNext: 0, clip: "IdleLoop"));
+            int infLoopDisabled = Add("InfLoopNotStartup", cls, Actor(playOnStartup: false, min: 0f, max: 0f, runNext: 0, clip: "IdleLoop"));
+            int oneShotStart = Add("OneShotStartup", cls, Actor(playOnStartup: true, min: 1f, max: 1f, runNext: -1, clip: "OneShot"));
+            int countedStart = Add("CountedStartup", cls, Actor(playOnStartup: true, min: 3f, max: 3f, runNext: 1, clip: "Counted"));
+            int explicitLoopStart = Add("ExplicitLoopStartup", cls, Actor(playOnStartup: true, min: 1f, max: 1f, runNext: -1, clip: "Explicit", bLoop: true));
+            int emptyGroupStart = Add("EmptyGroupStartup", cls, Actor(playOnStartup: true, min: 0f, max: 0f, runNext: 0, clip: null));
+            RemasteredSceneryOverlayTests.WritePackage(pkgPath, 141, names, exports, []);
+
+            var pkg = new UnrealPackage(pkgPath);
+            bool ReadLoop(int idx)
+            {
+                var props = PropertyReader.ReadObjectProperties(pkg, pkg.GetExport(idx)!, out _, isActor: true);
+                return ScriptedSequenceReader.HasStartupLoopGroup(pkg, props);
+            }
+
+            bool r1 = ReadLoop(infLoopStart);
+            bool r2 = ReadLoop(infLoopDisabled);
+            bool r3 = ReadLoop(oneShotStart);
+            bool r4 = ReadLoop(countedStart);
+            bool r5 = ReadLoop(explicitLoopStart);
+            bool r6 = ReadLoop(emptyGroupStart);
+            check("wave14_scripted_sequence_startup_loop_detection",
+                r1 && !r2 && !r3 && !r4 && r5 && !r6,
+                $"infStart={r1} infNoStart={r2} oneShot={r3} counted={r4} bLoop={r5} empty={r6}");
+
+            int Add(string name, int classIdx = 0, byte[]? payload = null)
+            {
+                NameIndex(name);
+                exports.Add((name, classIdx, 0, 0, payload ?? []));
+                return exports.Count;
+            }
+
+            byte[] Actor(bool playOnStartup, float min, float max, int runNext, string? clip, bool bLoop = false) => Encode(w =>
+            {
+                w.Write(4); w.Write(3);
+                Bool(w, "bPlayOnStartup", playOnStartup);
+                byte[] groupBytes = Encode(gw =>
+                {
+                    byte[] rangeBytes = Encode(rw =>
+                    {
+                        Float(rw, "Min", min);
+                        Float(rw, "Max", max);
+                        Name(rw, "None");
+                    });
+                    Struct(gw, "LoopCount", "Range", rangeBytes);
+                    Int(gw, "RunNext", runNext);
+                    if (bLoop) Bool(gw, "bLoop", true);
+                    if (clip is not null)
+                    {
+                        byte[] animsBytes = Encode(aw =>
+                        {
+                            Compact(aw, 1);
+                            FNameProp(aw, "Animation", clip);
+                            Name(aw, "None");
+                        });
+                        ArrayProp(gw, "ScriptedAnimations", animsBytes);
+                    }
+                    Name(gw, "None");
+                });
+                byte[] seqBytes = Encode(sw => { Compact(sw, 1); sw.Write(groupBytes); });
+                ArrayProp(w, "ScriptedSequence", seqBytes);
+                Name(w, "None");
+            });
+
+            void Bool(BinaryWriter w, string f, bool v) { Name(w, f); w.Write((byte)((v ? 0x80 : 0) | (int)PropertyKind.Bool)); }
+            void Float(BinaryWriter w, string f, float v) { Name(w, f); w.Write((byte)0x24); w.Write(v); }
+            void Int(BinaryWriter w, string f, int v) { Name(w, f); w.Write((byte)0x22); w.Write(v); }
+            void FNameProp(BinaryWriter w, string f, string v)
+            {
+                byte[] body = Encode(bw => Name(bw, v));
+                Name(w, f); w.Write((byte)(0x50 | (int)PropertyKind.Name)); w.Write((byte)body.Length); w.Write(body);
+            }
+            void Struct(BinaryWriter w, string f, string s, byte[] body)
+            {
+                Name(w, f); w.Write((byte)(0x50 | (int)PropertyKind.Struct)); Name(w, s); w.Write((byte)body.Length); w.Write(body);
+            }
+            void ArrayProp(BinaryWriter w, string f, byte[] body)
+            {
+                Name(w, f); w.Write((byte)(0x50 | (int)PropertyKind.Array)); w.Write((byte)body.Length); w.Write(body);
+            }
+            int NameIndex(string n) { int i = names.IndexOf(n); if (i >= 0) return i; names.Add(n); return names.Count - 1; }
+            void Name(BinaryWriter w, string n) { Compact(w, NameIndex(n)); w.Write(0); }
+            static byte[] Encode(Action<BinaryWriter> fn) { using var ms = new MemoryStream(); using var bw = new BinaryWriter(ms); fn(bw); return ms.ToArray(); }
+            static void Compact(BinaryWriter w, int v)
+            {
+                int sign = v < 0 ? 128 : 0; v = Math.Abs(v);
+                w.Write((byte)(sign | (v & 63) | (v > 63 ? 64 : 0)));
+                for (v >>= 6; v > 0; v >>= 7) w.Write((byte)((v & 127) | (v > 127 ? 128 : 0)));
+            }
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
     private static void CheckRealMapsRevealMaterialsSpawnsRadioAndTransition(string originalRoot, Action<string, bool, string?> check)
     {
         string mapsDir = Path.Combine(originalRoot, "Content", "Maps");
@@ -200,6 +303,52 @@ internal static class Wave14RaptureRevealTests
                 check("wave14_map_0_lighthouse_level_transition_actions",
                     hasChangeLevel && hasCinematicFade && hasFadeVolume,
                     $"changeLevel={hasChangeLevel}, cinematicFade={hasCinematicFade}, fadeVolume={hasFadeVolume}");
+
+                var whale = level.PlacedSkeletalInstances.FirstOrDefault(s =>
+                    string.Equals(s.Label, "Whale", StringComparison.OrdinalIgnoreCase));
+                var squid = level.PlacedSkeletalInstances.FirstOrDefault(s =>
+                    string.Equals(s.Label, "Squid", StringComparison.OrdinalIgnoreCase));
+                var fishScatter = level.PlacedSkeletalInstances.FirstOrDefault(s =>
+                    string.Equals(s.Label, "FishSchoolB_Scatter1", StringComparison.OrdinalIgnoreCase));
+                int fishADecoCount = level.PlacedSkeletalInstances.Count(s =>
+                    s.IsSkeletalDecoration &&
+                    string.Equals(s.StartingPoseAnimation, "Loop1", StringComparison.OrdinalIgnoreCase));
+                check("wave14_map_0_lighthouse_setpiece_ambient_and_oneshot_flags",
+                    whale is { IsSkeletalDecoration: false, PlaysOnStartup: false, HasStartupLoopGroup: false, StartingPoseAnimation: "Whale_swimpath" } &&
+                    squid is { IsSkeletalDecoration: false, PlaysOnStartup: false, HasStartupLoopGroup: false, StartingPoseAnimation: "GiantSquid_Path" } &&
+                    fishScatter is { IsSkeletalDecoration: false, PlaysOnStartup: true, HasStartupLoopGroup: true } &&
+                    fishADecoCount == 11,
+                    $"whale=({whale?.IsSkeletalDecoration},{whale?.HasStartupLoopGroup},{whale?.StartingPoseAnimation}) " +
+                    $"squid=({squid?.IsSkeletalDecoration},{squid?.HasStartupLoopGroup},{squid?.StartingPoseAnimation}) " +
+                    $"fishScatter=({fishScatter?.PlaysOnStartup},{fishScatter?.HasStartupLoopGroup}) fishADeco={fishADecoCount}");
+            }
+            else if (mapName == "1-Welcome.bsm")
+            {
+                var welcomeBat = level.PlacedSkeletalInstances.FirstOrDefault(s =>
+                    string.Equals(s.Label, "WelcomeBat", StringComparison.OrdinalIgnoreCase));
+                var floodBuckle = level.PlacedSkeletalInstances.FirstOrDefault(s =>
+                    string.Equals(s.Label, "Wel_FloodDoorBuckle", StringComparison.OrdinalIgnoreCase));
+                int fishADeco = level.PlacedSkeletalInstances.Count(s => s.IsSkeletalDecoration);
+                int scatterLoops = level.PlacedSkeletalInstances.Count(s =>
+                    s.ClassName.Equals("FishSchoolB_Scatter", StringComparison.OrdinalIgnoreCase) && s.HasStartupLoopGroup);
+                check("wave14_map_1_welcome_setpiece_ambient_and_oneshot_flags",
+                    welcomeBat is { IsSkeletalDecoration: false, PlaysOnStartup: false, HasStartupLoopGroup: false, StartingPoseAnimation: "WelcomeBat_Anim" } &&
+                    floodBuckle is { PlaysOnStartup: true, HasStartupLoopGroup: false } &&
+                    fishADeco >= 1 && scatterLoops == 3,
+                    $"welcomeBat=({welcomeBat?.HasStartupLoopGroup},{welcomeBat?.StartingPoseAnimation}) floodBuckle={floodBuckle?.HasStartupLoopGroup} fishADeco={fishADeco} scatterLoops={scatterLoops}");
+            }
+            else if (mapName == "1-Medical.bsm")
+            {
+                var livewire = level.PlacedSkeletalInstances.FirstOrDefault(s =>
+                    s.ClassName.Equals("Welcome_Livewire", StringComparison.OrdinalIgnoreCase));
+                var iceMelt = level.PlacedSkeletalInstances.FirstOrDefault(s =>
+                    string.Equals(s.Label, "IceMeltA", StringComparison.OrdinalIgnoreCase));
+                int fishADeco = level.PlacedSkeletalInstances.Count(s => s.IsSkeletalDecoration);
+                check("wave14_map_1_medical_setpiece_ambient_and_oneshot_flags",
+                    livewire is { IsSkeletalDecoration: false, PlaysOnStartup: true, HasStartupLoopGroup: true } &&
+                    iceMelt is { IsSkeletalDecoration: false, PlaysOnStartup: false, HasStartupLoopGroup: false, StartingPoseAnimation: "IceBulge_Melt" } &&
+                    fishADeco >= 1,
+                    $"livewire=({livewire?.PlaysOnStartup},{livewire?.HasStartupLoopGroup}) iceMelt=({iceMelt?.HasStartupLoopGroup},{iceMelt?.StartingPoseAnimation}) fishADeco={fishADeco}");
             }
         }
 

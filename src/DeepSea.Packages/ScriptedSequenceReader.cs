@@ -66,10 +66,72 @@ public static class ScriptedSequenceReader
         return fallback is null ? [] : Array.AsReadOnly(new[] { new ScriptedSequenceStep(fallback, 1f, false, 0f, null, false) });
     }
 
+    public static bool HasStartupLoopGroup(UnrealPackage ownerPackage, PropertyBag properties)
+    {
+        if (!properties.GetBool("bPlayOnStartup") ||
+            !properties.TryGet("ScriptedSequence", out var sequence) ||
+            sequence.Kind != PropertyKind.Array)
+            return false;
+
+        try
+        {
+            var groups = ReadTaggedArray(ownerPackage, sequence);
+            if (groups.Count == 0)
+                return false;
+
+            var first = groups[0];
+            if (!GroupHasAnimation(ownerPackage, first))
+                return false;
+
+            if (first.GetBool("bLoop") || first.GetBool("Loop"))
+                return true;
+
+            if (first.TryGet("LoopCount", out var count) && count.Kind == PropertyKind.Struct &&
+                string.Equals(count.StructName, "Range", StringComparison.OrdinalIgnoreCase))
+            {
+                var reader = WithEndGuard(count.RawBytes);
+                var range = PropertyReader.ReadTaggedProperties(ownerPackage, ref reader);
+                if (reader.Remaining == 1)
+                {
+                    float min = range.GetFloat("Min");
+                    float max = range.GetFloat("Max", min);
+                    // BioShock ScriptedSequenceGroup uses LoopCount (0, 0) for infinite looping.
+                    if (min <= 0f && max <= 0f)
+                        return true;
+                }
+            }
+
+            return first.Contains("RunNext") && first.GetInt("RunNext", -1) == 0;
+        }
+        catch (Exception exception) when (exception is InvalidDataException or ArgumentOutOfRangeException)
+        {
+            return false;
+        }
+    }
+
     public static string? ReadCleanName(PropertyBag props, string field)
     {
         string? name = props.GetString(field)?.Trim();
         return string.IsNullOrEmpty(name) || name.Equals("None", StringComparison.OrdinalIgnoreCase) ? null : name;
+    }
+
+    private static bool GroupHasAnimation(UnrealPackage owner, PropertyBag group)
+    {
+        if (group.TryGet("ScriptedAnimations", out var animations))
+        {
+            foreach (var animation in ReadTaggedArray(owner, animations))
+            {
+                if (ReadCleanName(animation, "Animation") is not null ||
+                    ReadCleanName(animation, "AnimationName") is not null ||
+                    ReadCleanName(animation, "AnimSequence") is not null)
+                    return true;
+            }
+            return false;
+        }
+
+        return ReadCleanName(group, "Animation") is not null ||
+               ReadCleanName(group, "AnimationName") is not null ||
+               ReadCleanName(group, "AnimSequence") is not null;
     }
 
     private static void AddStep(List<ScriptedSequenceStep> steps, PropertyBag animation, PropertyBag group, bool repeats)
