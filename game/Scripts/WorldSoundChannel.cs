@@ -19,6 +19,16 @@ internal sealed class WorldSoundChannel
     private EffectPlaybackStart? _clock;
     private Action? _cancelStart;
     private double _sceneDelay;
+    private bool _pendingDelayedStart;
+    private double _pendingDelayRemaining;
+    private AudioStream? _pendingStream;
+    private Action<AudioStream>? _pendingPlayAction;
+
+    internal bool IsPendingDelay => _pendingDelayedStart;
+    internal double PendingDelayRemaining => _pendingDelayedStart ? Math.Max(0, _pendingDelayRemaining) : 0;
+    internal string? ActiveSpecName => _request?.SpecName;
+    internal bool IsPlaying => _positioned ? _spatial.Playing : _flat.Playing;
+    internal bool IsLooping => _request?.Looping == true;
 
     public WorldSoundChannel(Node owner, string name, Action? finished = null)
     {
@@ -58,6 +68,7 @@ internal sealed class WorldSoundChannel
         {
             _cancelStart?.Invoke();
             _cancelStart = null;
+            ClearPendingDelay();
             long reservation = ++_generation;
             _reservedId = request.RequestId;
             return stream =>
@@ -75,6 +86,30 @@ internal sealed class WorldSoundChannel
                         _sceneDelay = delaySeconds;
                     }
                 }, delaySeconds);
+            };
+        }
+        if (double.IsFinite(delaySeconds) && delaySeconds > 0)
+        {
+            Stop();
+            long reservation = ++_generation;
+            _reservedId = request?.RequestId ?? 0;
+            _pendingDelayedStart = true;
+            _pendingDelayRemaining = delaySeconds;
+            _pendingStream = null;
+            _pendingPlayAction = readyStream =>
+                Prepare(volumeDb, request, locateSource, start: null, onStarted: onStarted,
+                    delaySeconds: 0, fromPosition: fromPosition, isRadio: isRadio)(readyStream);
+            return stream =>
+            {
+                if (_generation != reservation) return;
+                if (_pendingDelayedStart && _pendingDelayRemaining > 1e-6)
+                {
+                    _pendingStream = stream;
+                    return;
+                }
+                var play = _pendingPlayAction;
+                ClearPendingDelay();
+                play?.Invoke(stream);
             };
         }
         Stop();
@@ -115,6 +150,18 @@ internal sealed class WorldSoundChannel
 
     public void UpdateScenePlayback(double delta, bool useMixerClock)
     {
+        if (_pendingDelayedStart)
+        {
+            double safeDelta = double.IsFinite(delta) && delta > 0 ? delta : 0;
+            _pendingDelayRemaining -= safeDelta;
+            if (_pendingDelayRemaining <= 1e-6 && _pendingStream is { } readyStream)
+            {
+                var play = _pendingPlayAction;
+                ClearPendingDelay();
+                play?.Invoke(readyStream);
+            }
+            return;
+        }
         if (_clock is null) return;
         bool paused = _positioned ? _spatial.StreamPaused : _flat.StreamPaused;
         double position = 0;
@@ -160,15 +207,17 @@ internal sealed class WorldSoundChannel
     public bool Stop(long requestId = 0)
     {
         bool active = requestId == 0 || requestId == _request?.RequestId;
-        if (requestId == 0 || requestId == _reservedId || (_reservedId == 0 && active))
+        bool cancelledReserved = requestId == 0 || requestId == _reservedId || (_reservedId == 0 && active);
+        if (cancelledReserved)
         {
             _generation++;
             _reservedId = 0;
             _cancelStart?.Invoke();
             _cancelStart = null;
             _sceneDelay = 0;
+            ClearPendingDelay();
         }
-        if (!active) return false;
+        if (!active) return requestId != 0 && cancelledReserved;
         _clock = null;
         _request = null;
         _followSource = null;
@@ -188,5 +237,13 @@ internal sealed class WorldSoundChannel
         Stop();
         _flat.QueueFree();
         _spatial.QueueFree();
+    }
+
+    private void ClearPendingDelay()
+    {
+        _pendingDelayedStart = false;
+        _pendingDelayRemaining = 0;
+        _pendingStream = null;
+        _pendingPlayAction = null;
     }
 }

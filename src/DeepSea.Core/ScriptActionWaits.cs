@@ -29,6 +29,8 @@ public sealed class ScriptActionWaits(
 
     public void RecordSequenceStarted(long sequenceId) => _startedSequenceIds.Add(sequenceId);
 
+    public void RecordForcedMoveStarted(int actionRef) => _completedForceMoveRefs.Remove(actionRef);
+
     public void RecordForcedMoveCompleted(int actionRef) => _completedForceMoveRefs.Add(actionRef);
 
     public void RecordMovementGoalReached(string enemyLabel, string? goalName)

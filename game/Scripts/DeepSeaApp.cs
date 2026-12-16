@@ -582,7 +582,8 @@ public partial class DeepSeaApp : Node3D
         bool hasPlaytest = !string.IsNullOrWhiteSpace(_playtestScriptPath);
         _player.Noclip = !_runIntroOnLoad && !hasPlaytest && IsTimedCapture;
         string localizedMapPath = Path.Combine(_originalRoot, "Content", "Maps", Path.GetFileNameWithoutExtension(mapPath) + "_int.bsm");
-        _audio.OnMapLoaded(data.MapName, data.Package, File.Exists(localizedMapPath) ? localizedMapPath : null);
+        _audio.OnMapLoaded(data.MapName, data.Package, File.Exists(localizedMapPath) ? localizedMapPath : null,
+            _worldRuntime.EffectsCatalog);
 
         _nextInjectedEventIndex = 0;
         if (pendingRestore is null && (!IsTimedCapture || _runIntroOnLoad || hasPlaytest))
@@ -603,11 +604,7 @@ public partial class DeepSeaApp : Node3D
                         _binkOverlay.Advance(dtStep, syncFastForward: true);
                         continue;
                     }
-                    _worldRuntime.Update(dtStep, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
-                        _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
-                        _player.Noclip ? null : _player.CollisionCenter,
-                        (socketPos, socketYaw, yawDelta, snap) =>
-                            _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
+                    StepWorldRuntime(dtStep);
                     _builtLevel.AdvanceRotatingLights(dtStep);
                     _builtLevel.AdvanceRemasteredScenery(dtStep);
                     if (_lightingMode != 2)
@@ -963,6 +960,7 @@ public partial class DeepSeaApp : Node3D
         _binkOverlay?.StopAndCleanup();
         if (_worldRuntime is null) return;
         _worldRuntime.CutsceneDirector.SkipActiveCutscene();
+        _worldRuntime.CancelForcedPlayerMove();
         _worldRuntime.ChoreographyDirector.ReleasePlayerLocks();
         _player.MovementDisabled = false;
         _player.ViewModel.SetScriptedHandSequenceActive(false);
@@ -1487,11 +1485,7 @@ public partial class DeepSeaApp : Node3D
             _playerState.Step(dt);
             _handProfile.Advance(dt);
             UpdateSelectionWheel();
-            _worldRuntime?.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
-                _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
-                _player.Noclip ? null : _player.CollisionCenter,
-                (socketPos, socketYaw, yawDelta, snap) =>
-                    _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta));
+            StepWorldRuntime(dt);
             _player.AdvanceCameraEffects(dt);
             FlushDueInjectedEvents();
             _enemyManager?.Update(dt, _player.GlobalPosition, _player.Noclip, GetWorld3D().DirectSpaceState,
@@ -1864,6 +1858,21 @@ public partial class DeepSeaApp : Node3D
             elapsed = (Time.GetTicksUsec() - stoppedAt) / 1_000_000.0;
         } while (AudioServer.GetTimeSinceLastMix() >= elapsed && elapsed < 0.25);
         tree.Quit(exitCode);
+    }
+
+    private void StepWorldRuntime(float dt)
+    {
+        if (_worldRuntime is null) return;
+        float currentHeight = _player.IsCrouching
+            ? _player.Profile.CrouchHeightMeters
+            : _player.Profile.StandingHeightMeters;
+        _worldRuntime.Update(dt, _player.GlobalPosition, _player.Camera.GlobalPosition, -_player.Camera.GlobalBasis.Z,
+            _player.ApplyMoverCarry, _player.LastFloorRid, _player.IsOnFloor(),
+            _player.Noclip ? null : _player.CollisionCenter,
+            (socketPos, socketYaw, yawDelta, snap) =>
+                _player.ApplyVehicleSocketCarry(socketPos, snap, socketYaw, yawDelta),
+            _player.Yaw, _player.Pitch, _player.Profile.StandingHeightMeters, currentHeight,
+            _player.ApplyForcedMoveStep);
     }
 
     private void UpdateHud()

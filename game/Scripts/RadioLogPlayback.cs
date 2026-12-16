@@ -8,8 +8,7 @@ internal sealed class RadioLogPlayback(
     RadioLogAndViewTriggerDirector story,
     WorldEffectsDirector effects,
     CutsceneDirector cutscenes,
-    LocalizationReader localization,
-    LevelScriptRuntime scripts)
+    LocalizationReader localization)
 {
     private const double FallbackPlaybackSeconds = 5.5;
 
@@ -28,10 +27,7 @@ internal sealed class RadioLogPlayback(
         _dispatchingLog = request;
         try
         {
-            effects.HandleWorldAction(new WorldActionRequest(
-                scripts.TimeSeconds, 0, 0, "ActionPlayEffect",
-                new Dictionary<string, object?> { ["EffectTag"] = request.EffectTag, ["ActorLabel"] = "Player" },
-                Array.Empty<int>()));
+            effects.PlayRadioLogEffect(request.EffectTag);
         }
         finally
         {
