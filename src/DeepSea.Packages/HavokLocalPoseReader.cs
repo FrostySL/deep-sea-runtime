@@ -158,7 +158,10 @@ public static partial class HavokRootMotionReader
     private static HavokLocalRig? ReadLocalRig(ReadOnlyMemory<byte> memory, bool resolveRagdollPair = false)
     {
         var bytes = memory.Span;
-        if (ReadIndex(bytes) is not { } index || !TryReadAnimationTable(bytes, index, out var entries, out int count)) return null;
+        if (ReadIndex(bytes) is not { } index) return null;
+        if (index.IsHavok2012)
+            return ReadLocalRig2012(memory, index);
+        if (!TryReadAnimationTable(bytes, index, out var entries, out int count)) return null;
         if (SelectLocalSkeleton(index, resolveRagdollPair) is not { } skeleton ||
             ReadLocalBones(bytes, index, skeleton, out var rawReference) is not { } bones) return null;
         return CreateLocalRig(memory, index, entries, count, bones, rawReference);
