@@ -54,6 +54,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
 
     private readonly SoundZoneRuntime _soundZones;
+    private readonly ActorClassLookup _actorClasses;
+    private readonly ForcedPlayerMoveInterpolator _forcedPlayerMove = new();
     private float _bobTime;
     private readonly RadioLogPlayback _radioLogs;
     private Vector3 _lastPlayerPos;
@@ -137,6 +139,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public LevelScriptRuntime ScriptRuntime { get; }
     public DiagnosticEventRingBuffer DiagnosticsBuffer { get; } = new();
     public string ActiveSoundZone => _soundZones.ActiveLabel;
+    public bool IsForcedPlayerMoveActive => _forcedPlayerMove.IsActive;
     public string? ActiveRadioLogSummary => _radioLogs.Summary;
     public PlayerInventoryDirector InventoryDirector { get; }
     public CutsceneDirector CutsceneDirector { get; }
@@ -247,7 +250,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ChoreographyDirector = new SceneChoreographyDirector();
         ChoreographyDirector.ReactiveActorSpawnRequested += OnReactiveActorSpawnRequested;
         ChoreographyDirector.PickupSpawnRequested += OnPickupSpawnRequested;
-        ChoreographyDirector.ForcedPlayerMoveRequested += req => ForcedPlayerMoveRequested?.Invoke(req);
+        ChoreographyDirector.ForcedPlayerMoveRequested += OnForcedPlayerMoveRequested;
 
         ActorStateDirector = new ActorStateDirector(level.Package);
         ActorStateDirector.VisibilityChanged += OnActorStateVisibilityChanged;
@@ -265,8 +268,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         ChoreographyDirector.HudDisplayStateChanged += StoryDirector.SetHudHidden;
 
         EffectsCatalog = level.PlayerHandEffectsCatalog ?? EffectsCatalogReader.Read(level.Package, classDefaults);
+        _actorClasses = new ActorClassLookup(level, EffectsCatalog);
+        ChoreographyDirector.AiSpawnRequested += req =>
+            _actorClasses.RegisterLabel(req.SpawnedAiLabel, req.AiTypeName, "ShockAI", "Pawn", "Actor");
         _audio.SetEffectsCatalog(EffectsCatalog);
-        EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested, level.EffectEmitters);
+        EffectsDirector = new WorldEffectsDirector(EffectsCatalog, OnSoundEffectRequested, level.EffectEmitters,
+            _actorClasses.Resolve);
         _actionWaits = new ScriptActionWaits(CutsceneDirector, StoryDirector, EffectsDirector);
         CutsceneDirector.SequenceStarted += OnCutsceneSequenceStarted;
         CutsceneDirector.SequenceStopped += OnCutsceneSequenceStopped;
@@ -326,7 +333,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         ScriptRuntime = LevelScriptRuntime.FromPackage(level.Package, this, level.MapName, classDefaults);
         _triggerVolumes = new TriggerVolumeRuntime(level.TriggerZones, ScriptRuntime);
-        _radioLogs = new RadioLogPlayback(StoryDirector, EffectsDirector, CutsceneDirector, Localization, ScriptRuntime);
+        _radioLogs = new RadioLogPlayback(StoryDirector, EffectsDirector, CutsceneDirector, Localization);
         StoryDirector.RadioLogStarted += _radioLogs.Start;
         _diaries = new AudioDiaryPlayback(_audio, Localization, CutsceneDirector, ScriptRuntime);
         _pickupInteraction = new PickupInteraction(_interactables, _actorNodes, _audio, _diaries, _playerState,
@@ -374,6 +381,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private int RegisterAliveNode(string label, string effectClassName, Node3D root)
     {
         int actorRef = _actors.RegisterDynamicNode(label, root);
+        _actorClasses.RegisterActor(actorRef, label, effectClassName);
         if (!string.Equals(effectClassName, label, StringComparison.OrdinalIgnoreCase))
             _actors.RegisterDynamicAlias(effectClassName, root, actorRef);
         return actorRef;
@@ -384,6 +392,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _setpieces.Add(state);
         if (state.ActorExportRef != 0)
             _setpiecesByRef[state.ActorExportRef] = state;
+        _actorClasses.RegisterActor(state.ActorExportRef, state.Label, state.ClassName);
         foreach (string? key in keys)
         {
             if (string.IsNullOrWhiteSpace(key)) continue;
@@ -391,6 +400,21 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 _setpiecesByLabel[key] = list = new List<SetpieceRigState>(2);
             if (!list.Contains(state)) list.Add(state);
         }
+    }
+
+    private void OnForcedPlayerMoveRequested(ForcedPlayerMoveRequest req)
+    {
+        if (_forcedPlayerMove.Begin(req))
+            return;
+        ForcedPlayerMoveRequested?.Invoke(req);
+        if (req.ActionRef > 0)
+            _actionWaits.RecordForcedMoveCompleted(req.ActionRef);
+    }
+
+    public void CancelForcedPlayerMove()
+    {
+        if (_forcedPlayerMove.Cancel() is int actionRef && actionRef > 0)
+            _actionWaits.RecordForcedMoveCompleted(actionRef);
     }
 
     private void OnCutsceneSequenceStarted(ActiveSequenceActor seq)
@@ -430,6 +454,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private void OnReactiveActorSpawnRequested(ReactiveActorSpawnRequest req)
     {
         string label = !string.IsNullOrWhiteSpace(req.ActorLabel) ? req.ActorLabel : req.ActorClassName;
+        _actorClasses.RegisterLabel(label, req.ActorClassName, "ReactiveActor", "Actor");
         var (pos, yaw) = ResolveMarkerTransform(req.TargetActorLabel);
 
         string classLeaf = req.ActorClassName[(req.ActorClassName.LastIndexOf('.') + 1)..];
@@ -469,6 +494,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         var pickup = PickupSceneBuilder.BuildSpawned(req, dynRef, pos, yaw, _runtimeRoot);
         _interactables.Add(pickup);
         _actors.RegisterDynamicNode(pickup.Data.Label, pickup.Root, dynRef);
+        _actorClasses.RegisterActor(dynRef, pickup.Data.Label, req.PickupClassName, "Pickup", "Actor");
     }
 
     public (Vector3 Position, float YawRadians) ResolveMarkerTransform(string? label, string? boneName = null)
@@ -908,7 +934,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         Rid? playerFloorRid = null,
         bool playerOnFloor = true,
         Vector3? playerCollisionCenter = null,
-        Action<Vector3, float, float, bool>? carryVehicleSocket = null)
+        Action<Vector3, float, float, bool>? carryVehicleSocket = null,
+        float playerYaw = 0f,
+        float playerPitch = 0f,
+        float playerStandingHeight = 1.8f,
+        float playerCurrentHeight = 1.8f,
+        Action<Vector3, float, float>? applyForcedMove = null)
     {
         _lastPlayerPos = playerPos;
         _playerOnFloor = playerOnFloor;
@@ -938,9 +969,34 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         EffectsRenderer.Update(dt, camPos);
         _weatherEffects.Update(dt, camPos, AtmosphereDirector.ActiveZoneNumber, AtmosphereDirector.FogColor);
 
-        _movers.Advance(dt, playerPos, playerFloorRid, VehicleDirector.IsAttachedToVehicle ? null : carryPlayer);
+        _movers.Advance(dt, playerPos, playerFloorRid,
+            VehicleDirector.IsAttachedToVehicle || _forcedPlayerMove.IsActive ? null : carryPlayer);
 
-        if (VehicleDirector.IsAttachedToVehicle &&
+        if (_forcedPlayerMove.IsActive && _forcedPlayerMove.ActiveRequest is { } moveReq)
+        {
+            var (targetPos, targetYaw) = ResolveMarkerTransform(moveReq.MarkerLabel, moveReq.MarkerBoneName);
+            bool hasBone = !string.IsNullOrWhiteSpace(moveReq.MarkerBoneName) &&
+                           !moveReq.MarkerBoneName.Equals("None", StringComparison.OrdinalIgnoreCase);
+            bool isFreeMarker = !hasBone &&
+                _level.MarkersByLabel.TryGetValue(moveReq.MarkerLabel, out var marker) &&
+                marker.ClassName.Equals("Marker", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(marker.AttachTag);
+            if (hasBone || isFreeMarker)
+                targetPos.Y -= (hasBone ? playerStandingHeight : playerCurrentHeight) * 0.5f;
+
+            bool completed = _forcedPlayerMove.Step(
+                dt,
+                ToNumerics(playerPos), playerYaw, playerPitch,
+                ToNumerics(targetPos), targetYaw, 0f,
+                out var nextPos, out float nextYaw, out float nextPitch);
+            Vector3 godotNext = ToGodot(nextPos);
+            applyForcedMove?.Invoke(godotNext, nextYaw, nextPitch);
+            playerPos = godotNext;
+            _lastPlayerPos = godotNext;
+            if (completed && moveReq.ActionRef > 0)
+                _actionWaits.RecordForcedMoveCompleted(moveReq.ActionRef);
+        }
+
+        if (VehicleDirector.IsAttachedToVehicle && !_forcedPlayerMove.IsActive &&
             ResolveNativeRigByLabel(VehicleDirector.TargetActorLabel) is { } vehicleRig &&
             vehicleRig.TryGetBoneWorldTransform(VehicleDirector.MarkerBoneName ?? "PlayerSocket", out var socketXform))
         {
@@ -1492,8 +1548,6 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         // Route cutscene, choreography, world effects, and movers cleanly!
         bool cutsceneHandled = _actionWaits.DispatchCutsceneAction(req);
         bool choreographyHandled = ChoreographyDirector.HandleWorldAction(req);
-        if (req.ActionClass == "ActionForcePlayerMove" && choreographyHandled)
-            _actionWaits.RecordForcedMoveCompleted(req.ActionRef);
         bool vehicleHandled = VehicleDirector.HandleWorldAction(req);
         bool actorStateHandled = ActorStateDirector.HandleWorldAction(req);
         bool materialHandled = MaterialDirector.HandleWorldAction(req);
@@ -1931,6 +1985,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                         SetCollisionShapesDisabledRecursive(body, false);
                 }
         }
+        CancelForcedPlayerMove();
         _triggerVolumes.RestoreTriggeredOnceZones(save.TriggeredOnceZones, save.TriggerEnterCounts);
         if (save.ScriptSnapshot is not null)
             ScriptRuntime.RestoreSnapshot(save.ScriptSnapshot);
@@ -2302,11 +2357,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                 : notify.TimeSeconds > sp.LastNotifyTimeSeconds + 1e-4f && notify.TimeSeconds <= currTime + 1e-4f;
             if (crossed)
             {
-                var args = new Dictionary<string, object?>
-                {
-                    ["EffectTag"] = notify.EventName,
-                    ["ActorLabel"] = sp.Label
-                };
+                float? fallbackDuration = null;
                 if (!notify.Untrigger)
                 {
                     bool hasMatchingUntrigger = false;
@@ -2322,14 +2373,11 @@ public sealed class WorldRuntimeController : IScriptWorldHost
                     if (!hasMatchingUntrigger)
                     {
                         float clipDur = rig.DurationSeconds > 0.05f ? rig.DurationSeconds : 1.0f;
-                        args["FallbackDurationSeconds"] = Math.Clamp(clipDur * 0.55f, 0.30f, 1.20f);
+                        fallbackDuration = Math.Clamp(clipDur * 0.55f, 0.30f, 1.20f);
                     }
                 }
-                EffectsDirector.HandleWorldAction(new WorldActionRequest(
-                    ScriptRuntime.TimeSeconds, 0, 0,
-                    notify.Untrigger ? "ActionStopEffect" : "ActionPlayEffect",
-                    args,
-                    sp.ActorExportRef != 0 ? [sp.ActorExportRef] : Array.Empty<int>()));
+                EffectsDirector.HandleActorEffectNotify(
+                    ScriptRuntime.TimeSeconds, sp.ActorExportRef, sp.Label, notify, fallbackDuration);
             }
         }
 

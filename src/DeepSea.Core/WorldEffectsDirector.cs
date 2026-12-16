@@ -30,6 +30,7 @@ public sealed record SoundEffectRequest(
     public bool IsLocal { get; init; }
     public EffectScalarRange DelaySeconds { get; init; }
     public bool TrackCompletion { get; init; }
+    public int VolumeCategory { get; init; }
 }
 
 public sealed record DepthOfFieldFrame(float NearDepthMeters, float FocusDepthMeters, float FarDepthMeters, float Radius);
@@ -79,7 +80,9 @@ public sealed record WorldEffectsSnapshot(IReadOnlyList<ActiveVisualEffect> Acti
 
 public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
     Func<SoundEffectRequest, EffectPlaybackStart?, Task>? playSound = null,
-    IReadOnlyDictionary<string, EffectEmitterTemplate>? effectEmitters = null)
+    IReadOnlyDictionary<string, EffectEmitterTemplate>? effectEmitters = null,
+    Func<int, string, IReadOnlyList<string>>? resolveActorClasses = null,
+    Func<string, string, bool>? isClassDerivedFrom = null)
 {
     private sealed class PeriodicSoundState(
         string tag, int actorRef, string actorLabel, SoundEffectBinding binding,
@@ -176,15 +179,82 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             return;
         }
 
-        foreach (var sound in catalog?.TryGetSounds(notify.EventName) ?? [])
+        foreach (var sound in catalog?.TryGetEventSounds(notify.EventName) ?? [])
             if (sound.IsLocalHandSound)
                 RequestSound(notify.EventName, 0, actor, sound, voice: false);
     }
 
+    public bool HandleActorEffectNotify(double timeSeconds, int actorRef, string actorLabel,
+        AnimationEffectNotify notify, float? fallbackDurationSeconds = null)
+    {
+        string eventName = notify.EventName?.Trim() ?? "";
+        if (eventName.Length == 0) return false;
+        int[] targets = actorRef != 0 ? [actorRef] : [];
+        var args = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["EffectTag"] = eventName,
+            ["ActorLabel"] = actorLabel
+        };
+        if (fallbackDurationSeconds is float fb && PositiveFinite(fb))
+            args["FallbackDurationSeconds"] = fb;
+
+        var request = new WorldActionRequest(timeSeconds, 0, 0,
+            notify.Untrigger ? "ActionStopEffect" : "ActionPlayEffect", args, targets);
+        if (notify.Untrigger)
+        {
+            StopEffects(request, eventName, speechOnly: false);
+            return true;
+        }
+
+        var rawSounds = catalog?.TryGetEventSounds(eventName) ?? [];
+        return PlayResolvedEffects(request, eventName, rawSounds, allowVoiceFallback: false);
+    }
+
+    public bool PlayRadioLogEffect(string effectTag)
+    {
+        if (string.IsNullOrWhiteSpace(effectTag)) return false;
+        string tag = effectTag.Trim();
+        var logSounds = catalog?.TryGetLogPlayedSounds(tag) ?? [];
+        IReadOnlyList<SoundEffectBinding> sounds;
+        if (logSounds.Count > 0)
+        {
+            sounds = FilterBindingsBySourceClass(logSounds, 0, "Player", out _);
+            if (sounds.Count == 0)
+                sounds = DeduplicateBindings(logSounds);
+        }
+        else
+        {
+            var fallback = catalog?.TryGetScriptTriggerSounds(tag);
+            if (fallback is not { Count: > 0 })
+                fallback = catalog?.TryGetEventSounds(tag);
+            if (fallback is { Count: > 0 })
+                sounds = DeduplicateBindings(fallback);
+            else if (catalog?.TryGetSoundSpec(tag) is { SoundNames.Count: > 0 } directSpec)
+                sounds = [directSpec];
+            else
+                sounds = [SpeechFallback(tag)];
+        }
+
+        bool started = false;
+        foreach (var sound in sounds)
+        {
+            if (sound.SoundNames.Count == 0) continue;
+            RequestSound(tag, 0, "Player", sound, voice: true);
+            started = true;
+        }
+        return started;
+    }
+
     private bool PlayEffects(WorldActionRequest request, string tag)
     {
+        var rawSounds = catalog?.TryGetScriptTriggerSounds(tag) ?? [];
+        return PlayResolvedEffects(request, tag, rawSounds, allowVoiceFallback: true);
+    }
+
+    private bool PlayResolvedEffects(WorldActionRequest request, string tag,
+        IReadOnlyList<SoundEffectBinding> rawSounds, bool allowVoiceFallback)
+    {
         var visuals = catalog?.TryGetVisuals(tag) ?? [];
-        var sounds = catalog?.TryGetSounds(tag) ?? [];
         var mods = catalog?.TryGetMods(tag) ?? [];
         if (visuals.Count == 0)
         {
@@ -205,23 +275,33 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         }
 
         bool voice = IsVoice(tag);
-        bool hasSound = sounds.Any(sound => sound.SoundNames.Count > 0);
-        if (!hasSound && voice)
+        string label = ReadActorLabel(request.Args);
+        var references = ReadActorRefs(request);
+        int[] targetRefs = references.Count > 0 ? references.ToArray() : [0];
+        var perTargetSounds = new IReadOnlyList<SoundEffectBinding>[targetRefs.Length];
+        bool hasSound = false;
+        for (int i = 0; i < targetRefs.Length; i++)
         {
-            sounds = [SpeechFallback(tag)];
-            hasSound = true;
+            var filtered = FilterBindingsBySourceClass(rawSounds, targetRefs[i], label, out bool rejectedBySourceClass);
+            if (!filtered.Any(sound => sound.SoundNames.Count > 0) && allowVoiceFallback && voice &&
+                !rejectedBySourceClass && rawSounds.Count == 0)
+            {
+                filtered = [SpeechFallback(tag)];
+            }
+            perTargetSounds[i] = filtered;
+            if (filtered.Any(sound => sound.SoundNames.Count > 0))
+                hasSound = true;
         }
 
         if (visuals.Count == 0 && !hasSound && !hasCameraEffect) return false;
 
-        string label = ReadActorLabel(request.Args);
-        var references = ReadActorRefs(request);
         var start = request.ActionClass == "ActionPlayEffectAndWaitForStart" ? new EffectPlaybackStart() : null;
-        foreach (int actorRef in references.DefaultIfEmpty(0))
+        for (int i = 0; i < targetRefs.Length; i++)
         {
+            int actorRef = targetRefs[i];
             foreach (var visual in visuals)
                 StartVisual(request.Args, tag, actorRef, label, visual, mods);
-            foreach (var sound in sounds)
+            foreach (var sound in perTargetSounds[i])
             {
                 var preparation = RequestSound(tag, actorRef, label, sound, voice, start);
                 start?.Track(preparation);
@@ -262,14 +342,79 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
         }
         if (tag is null) return false;
 
-        var sounds = catalog?.TryGetSounds(tag);
-        if (sounds is null || !sounds.Any(sound => sound.SoundNames.Count > 0))
+        var eventSounds = catalog?.TryGetEventSounds(tag);
+        IReadOnlyList<SoundEffectBinding> sounds;
+        if (eventSounds is { Count: > 0 } && eventSounds.Any(sound => sound.SoundNames.Count > 0))
+            sounds = DeduplicateBindings(eventSounds);
+        else if (catalog?.TryGetSoundSpec("vo_S_" + tag) is { SoundNames.Count: > 0 } prefixedSpec)
+            sounds = [prefixedSpec];
+        else if (catalog?.TryGetSoundSpec(tag) is { SoundNames.Count: > 0 } exactSpec)
+            sounds = [exactSpec];
+        else
             sounds = [SpeechFallback(tag)];
+
         string label = ReadActorLabel(args);
         foreach (int actorRef in ReadActorRefs(request).DefaultIfEmpty(0))
             foreach (var sound in sounds)
                 RequestSound(tag, actorRef, label, sound, voice: true);
         return true;
+    }
+
+    private IReadOnlyList<string> ResolveTargetClasses(int actorRef, string label)
+    {
+        if (SameName(label, "Player"))
+            return ["ShockPlayer"];
+        return resolveActorClasses?.Invoke(actorRef, label) ?? Array.Empty<string>();
+    }
+
+    private bool MatchesSourceClass(string? sourceClassName, IReadOnlyList<string> actorClasses)
+    {
+        if (string.IsNullOrWhiteSpace(sourceClassName) || actorClasses.Count == 0)
+            return true;
+        for (int i = 0; i < actorClasses.Count; i++)
+        {
+            string actorClass = actorClasses[i];
+            bool derived = isClassDerivedFrom is not null
+                ? isClassDerivedFrom(actorClass, sourceClassName)
+                : (catalog?.IsClassDerivedFrom(actorClass, sourceClassName) ?? SameName(actorClass, sourceClassName));
+            if (derived) return true;
+        }
+        return false;
+    }
+
+    private IReadOnlyList<SoundEffectBinding> FilterBindingsBySourceClass(
+        IReadOnlyList<SoundEffectBinding> bindings, int actorRef, string label, out bool rejectedBySourceClass)
+    {
+        rejectedBySourceClass = false;
+        if (bindings.Count == 0) return bindings;
+
+        var actorClasses = ResolveTargetClasses(actorRef, label);
+        var matched = new List<SoundEffectBinding>(bindings.Count);
+        var seenSpecs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < bindings.Count; i++)
+        {
+            var binding = bindings[i];
+            if (!MatchesSourceClass(binding.SourceClassName, actorClasses)) continue;
+            if (seenSpecs.Add(binding.SpecName))
+                matched.Add(binding);
+        }
+
+        if (matched.Count == 0 && actorClasses.Count > 0)
+            rejectedBySourceClass = true;
+        return matched;
+    }
+
+    private static IReadOnlyList<SoundEffectBinding> DeduplicateBindings(IReadOnlyList<SoundEffectBinding> bindings)
+    {
+        if (bindings.Count <= 1) return bindings;
+        var result = new List<SoundEffectBinding>(bindings.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < bindings.Count; i++)
+        {
+            if (seen.Add(bindings[i].SpecName))
+                result.Add(bindings[i]);
+        }
+        return result;
     }
 
     private void StartVisual(IReadOnlyDictionary<string, object?> args, string tag, int actorRef,
@@ -426,7 +571,8 @@ public sealed class WorldEffectsDirector(EffectsCatalog? catalog = null,
             IsLocal = binding.IsLocal,
             DelaySeconds = clipOffset == 0 ? binding.DelaySeconds : default,
             TrackCompletion = !binding.Looping &&
-                              (!binding.Retriggerable || binding.LoopSoundLimit == 1 || binding.RepeatIntervalSeconds.Max > 0f)
+                              (!binding.Retriggerable || binding.LoopSoundLimit == 1 || binding.RepeatIntervalSeconds.Max > 0f),
+            VolumeCategory = binding.VolumeCategory
         };
         requestId = sound.RequestId;
         _sounds.Add(sound.RequestId, sound);

@@ -75,6 +75,11 @@ public sealed class ClassDefaultsReader
         WalkClasses(package, classIndex).Any(reference =>
             reference.Package.GetObjectName(reference.Index).Equals(ancestor, StringComparison.OrdinalIgnoreCase));
 
+    internal IEnumerable<string> GetClassAncestors(UnrealPackage package, int classIndex) =>
+        WalkClasses(package, classIndex)
+            .Select(reference => reference.Package.GetObjectName(reference.Index))
+            .Where(name => !string.IsNullOrWhiteSpace(name));
+
     public ActorPropertyMetadata ResolveActor(UnrealPackage package, ExportEntry actor, PropertyBag instance) =>
         ResolveProperties(package, actor.ClassIndex, instance);
 

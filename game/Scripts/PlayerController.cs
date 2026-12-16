@@ -149,6 +149,18 @@ public partial class PlayerController : CharacterBody3D
         ApplyLook();
     }
 
+    public void ApplyForcedMoveStep(Vector3 position, float yawRadians, float pitchRadians)
+    {
+        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+            return;
+        _lastVehicleAnchor = null;
+        GlobalPosition = position;
+        Velocity = Vector3.Zero;
+        if (float.IsFinite(yawRadians)) _yaw = yawRadians;
+        if (float.IsFinite(pitchRadians)) _pitch = Math.Clamp(pitchRadians, -1.48f, 1.48f);
+        ApplyLook();
+    }
+
     public void SetScriptedMoveInput(Vector3 worldHorizontalDir, bool jump, bool crouch)
     {
         var horiz = new Vector3(worldHorizontalDir.X, 0f, worldHorizontalDir.Z);

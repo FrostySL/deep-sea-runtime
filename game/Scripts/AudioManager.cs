@@ -26,7 +26,8 @@ public partial class AudioManager : Node
     private AudioStreamPlayer _sfxPlayer = null!;
     private AudioStreamPlayer _footstepPlayer = null!;
     private string? _lastFootstepName;
-    private readonly WorldSoundChannel[] _worldSfxPlayers = new WorldSoundChannel[4];
+    private const int RadioVolumeCategory = 9;
+    private readonly WorldSoundChannel[] _worldSfxPlayers = new WorldSoundChannel[8];
     private readonly Dictionary<long, (WorldSoundChannel Channel, Action Complete)> _sceneSounds = [];
     private int _worldSfxCursor;
     private string _voiceName = "";
@@ -229,7 +230,8 @@ public partial class AudioManager : Node
         PlayVoiceSample(pick);
     }
 
-    public void OnMapLoaded(string mapName, UnrealPackage? mapPackage = null, string? localizedMapPath = null)
+    public void OnMapLoaded(string mapName, UnrealPackage? mapPackage = null, string? localizedMapPath = null,
+        EffectsCatalog? effectsCatalog = null)
     {
         _currentChapter = mapName.Length > 0 && char.IsDigit(mapName[0]) ? mapName[0].ToString() : "1";
         _currentAmbientKey = "";
@@ -258,7 +260,7 @@ public partial class AudioManager : Node
         if (mapPackage is not null)
             _embeddedSounds.AddPackage(mapPackage, isLocalizedVoice: false);
 
-        _effectsCatalog = mapPackage is not null ? EffectsCatalogReader.Read(mapPackage) : null;
+        _effectsCatalog = effectsCatalog ?? (mapPackage is not null ? EffectsCatalogReader.Read(mapPackage) : null);
 
         if (_catalog is null) return;
         _chapterMusic = _catalog.GetTracksForChapter(_currentChapter, music: true);
@@ -428,9 +430,12 @@ public partial class AudioManager : Node
         if (string.IsNullOrWhiteSpace(tagOrSpecName) || _effectsCatalog is null)
             return false;
 
+        if (_effectsCatalog.TryGetSoundSpec(tagOrSpecName) is { VolumeCategory: RadioVolumeCategory })
+            return true;
+
         foreach (var binding in _effectsCatalog.TryGetSounds(tagOrSpecName))
         {
-            if (binding.VolumeCategory == 13)
+            if (binding.VolumeCategory == RadioVolumeCategory)
                 return true;
         }
         return false;
@@ -470,10 +475,14 @@ public partial class AudioManager : Node
         if ((_muted && !radio) || _exiting) return false;
         bool silentDriver = AudioServer.GetDriverName() == "Dummy" && !_recordingMovie;
         if (silentDriver) start = null;
+        double minDelay = Math.Max(0, Math.Min(request.DelaySeconds.Min, request.DelaySeconds.Max));
+        double maxDelay = Math.Max(minDelay, Math.Max(request.DelaySeconds.Min, request.DelaySeconds.Max));
+        double delay = minDelay == maxDelay ? minDelay : minDelay + Random.Shared.NextDouble() * (maxDelay - minDelay);
         // Track completion on dedicated channels for radio logs, authored local scene layers,
-        // and non-retriggerable / periodic finite world sounds so LoopSoundLimit and StopEffect stay accurate.
+        // delayed one-shots, and non-retriggerable / periodic finite world sounds so pooled voices
+        // cannot evict long music cues and LoopSoundLimit / StopEffect stay accurate.
         bool sceneSound = radio || (!request.Looping && !silentDriver &&
-            ((start is not null && request.IsLocal) || request.TrackCompletion));
+            (request.IsLocal || request.TrackCompletion || delay > 0));
         bool simulateRadio = radio && (_muted || silentDriver);
         var candidates = new List<string>(request.CandidateSoundNames.Count + 2);
         candidates.AddRange(request.CandidateSoundNames);
@@ -491,7 +500,7 @@ public partial class AudioManager : Node
             {
                 var pooled = request.IsVoiceOrSpeech ? _voiceChannel : NextWorldSfxPlayer();
                 return pooled.Prepare(volumeDb, request, locateSource, start,
-                    request.IsVoiceOrSpeech ? _ => _voiceName = displayName : null, isRadio: isRadio);
+                    request.IsVoiceOrSpeech ? _ => _voiceName = displayName : null, delay, isRadio: isRadio);
             }
 
             if (radio)
@@ -501,9 +510,6 @@ public partial class AudioManager : Node
             }
             var channel = CreateSceneSound(request, complete);
             decodeFailed = () => ReleaseSceneSound(request.RequestId, channel);
-            double min = Math.Max(0, Math.Min(request.DelaySeconds.Min, request.DelaySeconds.Max));
-            double max = Math.Max(min, Math.Max(request.DelaySeconds.Min, request.DelaySeconds.Max));
-            double delay = min == max ? min : min + Random.Shared.NextDouble() * (max - min);
             return channel.Prepare(volumeDb, request, locateSource, start, request.IsVoiceOrSpeech ? stream =>
             {
                 _sceneVoiceId = request.RequestId;
@@ -862,13 +868,13 @@ public partial class AudioManager : Node
         if (!request.IsVoiceOrSpeech || request.Looping)
             return false;
 
-        if (IsRadioBinding(request.Tag) || IsRadioBinding(request.SpecName))
+        if (request.VolumeCategory == RadioVolumeCategory)
             return true;
 
-        return request.IsLocal &&
-               !SoundEffectRange.IsBounded(request) &&
-               request.ActorLabel.Equals("Player", StringComparison.OrdinalIgnoreCase) &&
-               request.SpecName.StartsWith("vo_S_", StringComparison.OrdinalIgnoreCase);
+        if (IsRadioBinding(request.SpecName) || IsRadioBinding(request.Tag))
+            return true;
+
+        return request.SpecName.StartsWith("vo_R_", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool TryPlaySchemaSound(string schemaName, bool isRadio = false)

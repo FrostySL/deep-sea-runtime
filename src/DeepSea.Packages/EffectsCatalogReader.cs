@@ -18,6 +18,9 @@ public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyLi
     public EffectScalarRange RepeatIntervalSeconds { get; init; }
     public int LoopSoundLimit { get; init; }
     public bool Retriggerable { get; init; } = true;
+    public string? EventName { get; init; }
+    public string? ResponseTag { get; init; }
+    public string? SourceClassName { get; init; }
 }
 
 public sealed record VisualEffectLightBinding(
@@ -102,6 +105,19 @@ public sealed record EffectsCatalog(
     public IReadOnlyList<AliveVisualSpawnBinding> SpawnedVisualSpawnBindings { get; init; } = [];
     public IReadOnlyDictionary<string, IReadOnlyList<FirstPersonVisualEffectBinding>> FirstPersonVisualEffects { get; init; } =
         new Dictionary<string, IReadOnlyList<FirstPersonVisualEffectBinding>>(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyDictionary<string, SoundEffectBinding> SoundSpecsByName { get; init; } =
+        new Dictionary<string, SoundEffectBinding>(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyDictionary<string, IReadOnlySet<string>> ClassAncestors { get; init; } =
+        new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
+
+    public SoundEffectBinding? TryGetSoundSpec(string? specName)
+    {
+        if (string.IsNullOrWhiteSpace(specName)) return null;
+        string key = specName.Trim();
+        if (SoundSpecsByName.TryGetValue(key, out var direct)) return direct;
+        return SoundEffects.Values.SelectMany(bindings => bindings)
+            .FirstOrDefault(binding => key.Equals(binding.SpecName.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
 
     public IReadOnlyList<SoundEffectBinding> TryGetSounds(string tagOrEvent)
     {
@@ -111,6 +127,56 @@ public sealed record EffectsCatalog(
             return sounds;
 
         return Find(SoundEffects, VoiceSpecPrefix + tagOrEvent.Trim(), binding => binding.SpecName);
+    }
+
+    public IReadOnlyList<SoundEffectBinding> TryGetScriptTriggerSounds(string tag) =>
+        FilterResponseChannel(tag, static (binding, key) =>
+            (binding.EventName is null && binding.ResponseTag is null) ||
+            (string.Equals(binding.EventName, "ScriptTrigger", StringComparison.OrdinalIgnoreCase) &&
+             string.Equals(binding.ResponseTag, key, StringComparison.OrdinalIgnoreCase)));
+
+    public IReadOnlyList<SoundEffectBinding> TryGetLogPlayedSounds(string tag) =>
+        FilterResponseChannel(tag, static (binding, key) =>
+            (binding.EventName is null && binding.ResponseTag is null) ||
+            (string.Equals(binding.EventName, "LogPlayed", StringComparison.OrdinalIgnoreCase) &&
+             string.Equals(binding.ResponseTag, key, StringComparison.OrdinalIgnoreCase)));
+
+    public IReadOnlyList<SoundEffectBinding> TryGetEventSounds(string eventName) =>
+        FilterResponseChannel(eventName, static (binding, key) =>
+            (binding.EventName is null && binding.ResponseTag is null) ||
+            (string.Equals(binding.EventName, key, StringComparison.OrdinalIgnoreCase) &&
+             string.IsNullOrWhiteSpace(binding.ResponseTag)));
+
+    public bool IsClassDerivedFrom(string? actorClass, string? ancestorClass)
+    {
+        if (string.IsNullOrWhiteSpace(ancestorClass)) return true;
+        if (string.IsNullOrWhiteSpace(actorClass)) return false;
+
+        string actor = StripClassPrefix(actorClass);
+        string ancestor = StripClassPrefix(ancestorClass);
+        if (actor.Equals(ancestor, StringComparison.OrdinalIgnoreCase)) return true;
+
+        if (ClassAncestors.TryGetValue(actor, out var ancestors))
+            return ancestors.Contains(ancestor);
+
+        return ClassAncestors.Count == 0 && ancestor.Equals("Actor", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private IReadOnlyList<SoundEffectBinding> FilterResponseChannel(
+        string query, Func<SoundEffectBinding, string, bool> predicate)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return Array.Empty<SoundEffectBinding>();
+        string key = query.Trim();
+        var candidates = TryGetSounds(key);
+        if (candidates.Count == 0) return candidates;
+        return Array.AsReadOnly(candidates.Where(binding => predicate(binding, key)).ToArray());
+    }
+
+    private static string StripClassPrefix(string className)
+    {
+        string trimmed = className.Trim();
+        int dot = trimmed.LastIndexOf('.');
+        return dot >= 0 && dot + 1 < trimmed.Length ? trimmed[(dot + 1)..] : trimmed;
     }
 
     public IReadOnlyList<VisualEffectBinding> TryGetVisuals(string tagOrEvent) =>
@@ -234,24 +300,50 @@ public static partial class EffectsCatalogReader
             try
             {
                 var properties = PropertyReader.ReadObjectProperties(package, export, out _);
-                string? tag = CleanName(properties.GetString("Tag")) ?? CleanName(properties.GetString("Event"));
+                bool filteredOut = (specClass == SoundSpecClass || specClass == VisualSpecClass) &&
+                    properties.GetInt("FilteredState", 1) == 0;
+                if (filteredOut && specClass == SoundSpecClass)
+                    continue;
+                string? responseTag = CleanName(properties.GetString("Tag"));
+                string? eventName = CleanName(properties.GetString("Event"));
+                string? tag = responseTag ?? eventName;
                 if (tag is null) continue;
 
+                int sourceClassRef = properties.GetObjectRef("SourceClass");
+                string? sourceClassName = CleanName(properties.GetString("SourceClassName")) ??
+                    GetObjectName(package, sourceClassRef);
                 string? aliveSource = specClass == VisualSpecClass ? ReadEventSource(package, properties, "Alive") : null;
                 string? spawnedSource = specClass == VisualSpecClass ? ReadEventSource(package, properties, "Spawned") : null;
+                if (filteredOut && aliveSource is null && spawnedSource is null)
+                    continue;
                 bool handSource = specClass != ModSpecClass &&
-                    defaults.IsDerivedFrom(package, properties.GetObjectRef("SourceClass"), "Hands");
+                    defaults.IsDerivedFrom(package, sourceClassRef, "Hands");
                 foreach (string name in ReadSpecificationNames(package, properties, specClass))
                 {
                     switch (specClass)
                     {
                         case SoundSpecClass when soundSpecs.TryGetValue(name, out var sound):
-                            Add(sounds, tag, sound with { Tag = tag, IsLocalHandSound = handSource && sound.IsLocal });
+                            Add(sounds, tag, sound with
+                            {
+                                Tag = tag,
+                                IsLocalHandSound = handSource && sound.IsLocal,
+                                EventName = eventName,
+                                ResponseTag = responseTag,
+                                SourceClassName = sourceClassName
+                            });
                             boundSoundSpecs.Add(name);
                             break;
                         case VisualSpecClass:
                             if (visualSpecs.TryGetValue(name, out var specification))
                             {
+                                if (filteredOut)
+                                {
+                                    if (aliveSource is not null)
+                                        AddVisualSpawns(package, defaults, "Alive", aliveSource, specification, effectClasses, aliveSpawns);
+                                    if (spawnedSource is not null)
+                                        AddVisualSpawns(package, defaults, "Spawned", spawnedSource, specification, effectClasses, spawnedSpawns);
+                                    break;
+                                }
                                 foreach (var effect in specification.EffectClasses.DistinctBy(
                                     effect => effect.Name, StringComparer.OrdinalIgnoreCase))
                                 {
@@ -299,7 +391,7 @@ public static partial class EffectsCatalogReader
                                 if (spawnedSource is not null)
                                     AddVisualSpawns(package, defaults, "Spawned", spawnedSource, specification, effectClasses, spawnedSpawns);
                             }
-                            else
+                            else if (!filteredOut)
                             {
                                 // Some response tables reference external specifications by name only.
                                 AddVisualFeedback(mods, tag, name, null);
@@ -334,8 +426,43 @@ public static partial class EffectsCatalogReader
         {
             AliveVisualSpawnBindings = aliveSpawns.AsReadOnly(),
             SpawnedVisualSpawnBindings = spawnedSpawns.AsReadOnly(),
-            FirstPersonVisualEffects = Freeze(handVisuals)
+            FirstPersonVisualEffects = Freeze(handVisuals),
+            SoundSpecsByName = new ReadOnlyDictionary<string, SoundEffectBinding>(
+                new Dictionary<string, SoundEffectBinding>(soundSpecs, StringComparer.OrdinalIgnoreCase)),
+            ClassAncestors = BuildClassAncestors(package, defaults)
         };
+    }
+
+    private static IReadOnlyDictionary<string, IReadOnlySet<string>> BuildClassAncestors(
+        UnrealPackage package, ClassDefaultsReader defaults)
+    {
+        var map = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        void Record(string? name, int classRef)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            if (!map.TryGetValue(name, out var ancestors))
+                map[name] = ancestors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ancestors.Add(name);
+            foreach (string ancestor in defaults.GetClassAncestors(package, classRef))
+                ancestors.Add(ancestor);
+        }
+
+        foreach (var export in package.Exports)
+        {
+            if (export.ClassIndex == 0)
+                Record(export.Name, export.Index);
+        }
+
+        for (int i = 0; i < package.Imports.Count; i++)
+        {
+            var import = package.Imports[i];
+            if (import.ClassName.Equals("Class", StringComparison.OrdinalIgnoreCase))
+                Record(import.Name, -(i + 1));
+        }
+
+        return new ReadOnlyDictionary<string, IReadOnlySet<string>>(
+            map.ToDictionary(entry => entry.Key, entry => (IReadOnlySet<string>)entry.Value, StringComparer.OrdinalIgnoreCase));
     }
 
     private static VisualEffectLightBinding? ReadVisualEffectLight(

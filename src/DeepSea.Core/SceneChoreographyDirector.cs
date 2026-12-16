@@ -36,7 +36,10 @@ public sealed record PawnPhysicsChangeRequest(string TargetLabel, IReadOnlyList<
 }
 
 public sealed record ForcedPlayerMoveRequest(string MarkerLabel, string? MarkerBoneName,
-    float? LocationDeltaPerSecond, float? RotationDeltaPerSecond);
+    float? LocationDeltaPerSecond, float? RotationDeltaPerSecond)
+{
+    public int ActionRef { get; init; }
+}
 
 public sealed record ChoreographySnapshot(bool IsPlayerMovementDisabled, bool IsHudHidden,
     IReadOnlyList<AiSpawnRequest> SpawnedAi, IReadOnlyList<ReactiveActorSpawnRequest> SpawnedReactiveActors)
@@ -101,7 +104,7 @@ public sealed class SceneChoreographyDirector
             case "ActionChangePawnPhysics":
                 return ChangePawnPhysics(request);
             case "ActionForcePlayerMove":
-                return ForcePlayerMove(args);
+                return ForcePlayerMove(request);
             case "ActionDisablePlayerMovement":
                 IsPlayerMovementDisabled = ReadBoolean(args, "DisableMovement", "bDisable") ?? false;
                 PlayerMovementLockChanged?.Invoke(IsPlayerMovementDisabled);
@@ -272,11 +275,15 @@ public sealed class SceneChoreographyDirector
         PawnPhysicsChanged?.Invoke(change ?? new("Player", [], null));
     }
 
-    private bool ForcePlayerMove(IReadOnlyDictionary<string, object?> args)
+    private bool ForcePlayerMove(WorldActionRequest request)
     {
+        var args = request.Args;
         if (ScriptActionArgs.Text(args, "MarkerLabel", "DestinationLabel") is not { } marker) return false;
         ForcedPlayerMoveRequested?.Invoke(new ForcedPlayerMoveRequest(marker, ScriptActionArgs.Text(args, "MarkerBoneName"),
-            ReadFloat(args, "LocationDeltaPerSecond"), ReadFloat(args, "RotationDeltaPerSecond")));
+            ReadFloat(args, "LocationDeltaPerSecond"), ReadFloat(args, "RotationDeltaPerSecond"))
+        {
+            ActionRef = request.ActionRef
+        });
         return true;
     }
 
