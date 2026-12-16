@@ -17,10 +17,7 @@ internal static class InstallPreflightTests
             check("launcher_remastered_only_identified", InstallPreflight.CheckOriginal(remastered)?.Contains("BioShock Remastered") == true, null);
             check("launcher_remastered_texture_source_accepted",
                 InstallPreflight.CheckRemastered(remastered, out var catalog) is null && catalog?.EntryCount == 1, null);
-            string overlayMaps = Directory.CreateDirectory(Path.Combine(remastered, "ContentBaked/pc/Maps")).FullName;
-            check("launcher_empty_remastered_maps_disables_scenery", !InstallPreflight.HasRemasteredMaps(remastered), null);
-            WriteMapHeader(Path.Combine(overlayMaps, "Fixture.bsm"), 142);
-            check("launcher_remastered_maps_offers_scenery", InstallPreflight.HasRemasteredMaps(remastered), null);
+            CheckScenery(original, remastered, check);
             File.WriteAllBytes(Path.Combine(remastered, "ContentBaked/pc/BulkContent/test.blk"), [1]);
             check("launcher_incomplete_remastered_bulk_leaves_catalog_unavailable",
                 InstallPreflight.CheckRemastered(remastered, out catalog) is not null && catalog is null, null);
@@ -78,6 +75,32 @@ internal static class InstallPreflightTests
         {
             Directory.Delete(fixture, recursive: true);
         }
+    }
+
+    private static void CheckScenery(string original, string remastered, Action<string, bool, string?> check)
+    {
+        string maps = Directory.CreateDirectory(Path.Combine(original, "Content/Maps")).FullName;
+        string overlay = Directory.CreateDirectory(Path.Combine(remastered, "ContentBaked/pc/Maps")).FullName;
+        WriteMapHeader(Path.Combine(maps, "Alpha.bsm"));
+        WriteMapHeader(Path.Combine(maps, "Alpha_int.bsm"));
+        WriteMapHeader(Path.Combine(maps, "Beta.bsm"));
+        bool Available() => InstallPreflight.HasRemasteredMaps(remastered, original);
+
+        check("launcher_empty_remastered_maps_disables_scenery", !Available(), null);
+        WriteMapHeader(Path.Combine(overlay, "Alpha_int.bsm"), 142);
+        WriteMapHeader(Path.Combine(overlay, "Alpha_deu.bsm"), 142);
+        check("launcher_localization_only_disables_scenery", !Available(), null);
+        WriteMapHeader(Path.Combine(overlay, "Unrelated.bsm"), 142);
+        check("launcher_unmatched_map_disables_scenery", !Available(), null);
+        string alpha = Path.Combine(overlay, "Alpha.bsm");
+        WriteMapHeader(alpha, 141);
+        check("launcher_original_package_disables_scenery", !Available(), null);
+        WriteMapHeader(alpha, 142);
+        using (var stream = File.OpenWrite(alpha)) stream.SetLength(64);
+        check("launcher_truncated_overlay_keeps_textures_only",
+            !Available() && InstallPreflight.CheckRemastered(remastered) is null, null);
+        WriteMapHeader(Path.Combine(overlay, "Beta.bsm"), 142);
+        check("launcher_remastered_maps_offers_scenery", Available(), null);
     }
 
     private static void WriteMapHeader(string path, ushort version = 141)

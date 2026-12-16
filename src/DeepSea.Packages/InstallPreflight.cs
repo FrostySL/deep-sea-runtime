@@ -17,7 +17,7 @@ public static class InstallPreflight
 
         foreach (string map in PreviewMaps)
         {
-            string? error = CheckFile(root, $"Content/Maps/{map}", HasMapHeader);
+            string? error = CheckFile(root, $"Content/Maps/{map}", path => HasMapHeader(path, remasteredOnly: false));
             if (error is not null) return error;
         }
         return CheckBulk(root, OriginalBulk, out _)
@@ -40,9 +40,16 @@ public static class InstallPreflight
         return CheckBulk(root, RemasteredBulk, out catalog);
     }
 
-    public static bool HasRemasteredMaps(string root)
+    public static bool HasRemasteredMaps(string root, string originalRoot)
     {
-        try { return Directory.EnumerateFiles(Path.Combine(root, "ContentBaked", "pc", "Maps"), "*.bsm").Any(); }
+        if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(originalRoot)) return false;
+        try
+        {
+            // Language packages also use .bsm. The overlay reader looks up a campaign map by its original filename.
+            string maps = Path.Combine(root, "ContentBaked", "pc", "Maps");
+            return BsmLevelLoader.DiscoverCampaignMaps(originalRoot).Any(map =>
+                CheckFile(maps, map, path => HasMapHeader(path, remasteredOnly: true)) is null);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
@@ -70,12 +77,13 @@ public static class InstallPreflight
         return null;
     }
 
-    private static bool HasMapHeader(string path)
+    private static bool HasMapHeader(string path, bool remasteredOnly)
     {
         using var reader = new BinaryReader(File.OpenRead(path));
         var stream = reader.BaseStream;
-        if (stream.Length < 64 || reader.ReadUInt32() != UnrealPackage.Magic ||
-            reader.ReadUInt16() is not (141 or 142) || reader.ReadUInt16() != 56)
+        if (stream.Length < 64 || reader.ReadUInt32() != UnrealPackage.Magic) return false;
+        ushort version = reader.ReadUInt16();
+        if (version is not (141 or 142) || (remasteredOnly && version != 142) || reader.ReadUInt16() != 56)
             return false;
         uint flags = reader.ReadUInt32();
         int names = reader.ReadInt32(), nameOffset = reader.ReadInt32();
