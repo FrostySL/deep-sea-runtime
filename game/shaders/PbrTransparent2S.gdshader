@@ -34,6 +34,9 @@ uniform float glass_fresnel = 0.0;
 uniform float glass_grime_power = 1.0;
 uniform float glass_backlight = 0.0;
 uniform vec3 glass_tint = vec3(0.76, 0.86, 0.88);
+uniform vec4 color_cycle_a : source_color = vec4(1.0);
+uniform vec4 color_cycle_b : source_color = vec4(1.0);
+uniform float color_cycle_freq = 0.0;
 
 vec3 compress_neon_hdr(vec3 raw_em, float energy_hint) {
     float peak = max(raw_em.r, max(raw_em.g, raw_em.b));
@@ -149,7 +152,10 @@ void fragment() {
         float tex_pk = max(em_tex_rgb.r, max(em_tex_rgb.g, em_tex_rgb.b));
         float black_floor_gate = smoothstep(0.015, 0.060, tex_pk);
         float window_lift = glass_backlight > 0.001 ? 1.0 : (1.0 + black_floor_gate * 0.55 * smoothstep(1.15, 2.00, emissive_energy));
-        vec3 raw_em = em_tex_rgb * emissive_color.rgb * emissive_energy * window_lift * em_m;
+        vec3 em_col = color_cycle_freq > 0.0001
+            ? mix(color_cycle_a.rgb, color_cycle_b.rgb, 0.5 + 0.5 * sin(TIME * color_cycle_freq * 6.2831853))
+            : emissive_color.rgb;
+        vec3 raw_em = em_tex_rgb * em_col * emissive_energy * window_lift * em_m;
         vec3 comp_em = compress_neon_hdr(raw_em, emissive_energy);
         float frag_dist = length(VERTEX);
         if (frag_dist > 165.0 && glass_backlight <= 0.001) {

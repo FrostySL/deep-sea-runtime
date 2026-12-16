@@ -44,6 +44,7 @@ public static class GodotLevelBuilder
     {
         public int RemasteredSceneryStaticCount { get; init; }
         public int RemasteredScenerySkeletalCount { get; init; }
+        public RemasteredSceneryAnimator? RemasteredSceneryAnimator { get; init; }
         public IReadOnlyDictionary<int, CollisionObject3D> BlockingVolumeBodies { get; init; } =
             new Dictionary<int, CollisionObject3D>();
         public IReadOnlyDictionary<int, CollisionShape3D> BlockingVolumeShapes { get; init; } =
@@ -61,6 +62,8 @@ public static class GodotLevelBuilder
 
         public string? GetColliderSurfaceType(ulong colliderId) =>
             ColliderSurfaceTypes.TryGetValue(colliderId, out var surfaceType) ? surfaceType : null;
+
+        public void AdvanceRemasteredScenery(float delta) => RemasteredSceneryAnimator?.Advance(delta);
 
         public void AdvanceRotatingLights(float delta)
         {
@@ -1026,6 +1029,7 @@ public static class GodotLevelBuilder
         {
             RemasteredSceneryStaticCount = scenery.Static,
             RemasteredScenerySkeletalCount = scenery.Skeletal,
+            RemasteredSceneryAnimator = scenery.Animator,
             BlockingVolumeBodies = blockingVolumeBodies,
             BlockingVolumeShapes = blockingVolumeShapes,
             SkyZone = skyZoneRenderer,

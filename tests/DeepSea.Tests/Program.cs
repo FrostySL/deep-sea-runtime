@@ -217,6 +217,7 @@ internal static class Program
         SkeletalMeshSkinTests.RunUnit(Check);
         RemasteredSceneryOverlayTests.RunUnit(Check);
         Havok2012SplineTests.RunUnit(Check);
+        RemasteredSceneryAnimationTests.RunUnit(Check);
         Wave9PropImpulseTests.RunUnit(Check);
         Wave5AliveSpawnsTests.RunUnit(Check);
         Wave5ActorStateTests.RunUnit(Check);
@@ -248,6 +249,7 @@ internal static class Program
             Wave2DoorsShadersTests.RunGameData(data.OriginalRoot, data.RemasteredRoot, Check);
             RemasteredSceneryMapTests.RunGameData(data, Check);
             Havok2012SplineTests.RunGameData(data, Check);
+            RemasteredSceneryAnimationTests.RunGameData(data, Check);
             Wave2PlaythroughTests.RunGameData(data.OriginalRoot, Check);
             Wave3EffectsEventsTests.RunGameData(data.OriginalRoot, Check);
             Wave3EmbeddedSoundTests.RunGameData(data.OriginalRoot, Check);

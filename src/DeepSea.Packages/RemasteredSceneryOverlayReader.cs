@@ -18,6 +18,7 @@ public sealed record RemasteredSceneryOverlay(
     IReadOnlyDictionary<int, DecodedTexture> Textures) : ILevelMaterialAssets
 {
     public Vector3? SkyZonePosition { get; init; }
+    public IReadOnlyDictionary<int, HavokLocalRig> SkeletalRigs { get; init; } = new Dictionary<int, HavokLocalRig>();
 }
 
 /// <summary>Reads additional visual placements from the corresponding Remastered level.</summary>
@@ -139,7 +140,7 @@ public static class RemasteredSceneryOverlayReader
 
         return new(statics.AsReadOnly(), skeletal.AsReadOnly(), assets.StaticMeshes.AsReadOnly(),
             assets.SkeletalMeshes.AsReadOnly(), assets.Materials.AsReadOnly(), assets.Textures.AsReadOnly())
-            { SkyZonePosition = skyZonePosition };
+            { SkyZonePosition = skyZonePosition, SkeletalRigs = assets.SkeletalRigs.AsReadOnly() };
 
         static int Cell(Vector3 point) => (int)MathF.Floor(point.X / LocationTolerance);
 
@@ -171,6 +172,7 @@ public static class RemasteredSceneryOverlayReader
     {
         public readonly Dictionary<int, StaticMeshData> StaticMeshes = new();
         public readonly Dictionary<int, SkeletalMeshData> SkeletalMeshes = new();
+        public readonly Dictionary<int, HavokLocalRig> SkeletalRigs = new();
         public readonly Dictionary<int, ResolvedMaterial> Materials = new();
         public readonly Dictionary<int, DecodedTexture> Textures = new();
         private readonly Dictionary<PackageObjectReference, int> _externalKeys = new();
@@ -204,7 +206,15 @@ public static class RemasteredSceneryOverlayReader
         {
             int id = Key(source);
             if (SkeletalMeshes.ContainsKey(id)) return id;
-            if (SkeletalMeshReader.TryRead(source.Package, source.Index) is not { } mesh) return 0;
+            var rig = HavokRootMotionReader.ReadLocalRig(source.Package, source.Index, resolveRagdollPair: true);
+            SkeletalMeshData? mesh = rig is not null
+                ? SkeletalMeshReader.TryRead(source.Package, source.Index, rig.Bones.Count)
+                : null;
+            if (mesh is not null && rig is not null)
+                SkeletalRigs[id] = rig;
+            else
+                mesh = SkeletalMeshReader.TryRead(source.Package, source.Index);
+            if (mesh is null) return 0;
             SkeletalMeshes[id] = mesh with
             {
                 ExportRef = id,
