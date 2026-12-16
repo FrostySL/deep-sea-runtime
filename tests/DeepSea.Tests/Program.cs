@@ -248,6 +248,7 @@ internal static class Program
             RemasteredSceneryMapTests.RunGameData(data, Check);
             Wave2PlaythroughTests.RunGameData(data.OriginalRoot, Check);
             Wave3EffectsEventsTests.RunGameData(data.OriginalRoot, Check);
+            AbilityCostTests.RunGameData(data.OriginalRoot, Check);
             Wave3EmbeddedSoundTests.RunGameData(data.OriginalRoot, Check);
             Wave4SceneDataTests.RunGameData(data.OriginalRoot, Check);
             Wave4ChoreographyCoreTests.RunGameData(data.OriginalRoot, Check);
