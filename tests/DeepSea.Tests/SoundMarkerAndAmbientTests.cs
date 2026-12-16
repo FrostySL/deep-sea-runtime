@@ -141,10 +141,15 @@ internal static class SoundMarkerAndAmbientTests
         var stingerNames = new[] { "music_1_sadstrings", "music_1_slowcello", "music_1_cluster", "music_1_welToastyRoom" };
         bool stingersOk = stingerNames.All(n => catalog.TryGetSoundSpec(n) is { Looping: false, FadeInSeconds: >= 6.9f and <= 7.1f });
         bool silenceOk = catalog.TryGetSoundSpec("ambience_1_silence") is { Looping: true, Volume: <= 0.001f };
+        var barScary = resolved.Where(r => r.Actor.Tag.Equals("WelcomeBarScary", StringComparison.OrdinalIgnoreCase)).ToList();
+        bool multiSpecOk = barScary.Count == 3 && barScary.Select(r => r.Actor.ActorExportRef).Distinct().Count() == 1 &&
+            SoundZoneGeometry.SelectNearestAmbientSources(barScary, barScary[0].Actor.Position, maxVoices: 6).Count == 3;
+        bool sm9Ok = level.SoundZones.Any(z => string.Equals(z.Schema1, "ambience_1_subsonic", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(z.Schema2, "ambience_1_silence", StringComparison.OrdinalIgnoreCase));
 
         check("audio_pr2_real_1_welcome_bubbles_and_music_stingers",
-            level.SoundZones.Count == 12 && level.AmbientSounds.Count == 127 && bubblesOk && noKilledBubbles && stingersOk && silenceOk,
-            $"sz={level.SoundZones.Count} amb={level.AmbientSounds.Count} bubbles={bubbles.Count} stingers={stingersOk} silence={silenceOk}");
+            level.SoundZones.Count == 12 && level.AmbientSounds.Count == 127 && bubblesOk && noKilledBubbles && stingersOk && silenceOk && multiSpecOk && sm9Ok,
+            $"sz={level.SoundZones.Count} amb={level.AmbientSounds.Count} bubbles={bubbles.Count} stingers={stingersOk} silence={silenceOk} multi={barScary.Count} sm9={sm9Ok}");
     }
 
     private static void TestRealMedicalBubblesAndPeriodicSchemas(string originalRoot, Action<string, bool, string?> check)

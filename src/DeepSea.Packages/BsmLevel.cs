@@ -418,7 +418,7 @@ public static class BsmLevelLoader
         "ScriptedSequence", "AnimSequence", "DefaultAnim", "DefaultAnimation", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
         "LootSlot", "FriendlyName", "UseVerbText", "StartingPose", "bPlayOnStartup",
         "Location", "Rotation", "DrawScale", "DrawScale3D", "PrePivot",
-        "CollisionRadius", "Schema1", "Schema2"
+        "CollisionRadius", "CollisionHeight", "Schema1", "Schema2"
     ];
 
     private sealed record EnemyArchetype(string Name, PackageObjectReference Pawn, PropertyBag Properties);

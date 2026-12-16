@@ -11,11 +11,12 @@ namespace DeepSea.Game;
 internal sealed class AmbientSoundRuntime
 {
     private const int MaxVoices = 6;
+    private readonly record struct SourceKey(int ActorExportRef, string SpecKey);
 
     private sealed class VoiceSlot
     {
         public AudioStreamPlayer3D Player { get; }
-        public int ActorExportRef { get; set; }
+        public bool InUse { get; set; }
         public string SpecName { get; set; } = "";
         public long Generation { get; set; }
 
@@ -35,7 +36,7 @@ internal sealed class AmbientSoundRuntime
         public void Release()
         {
             Generation++;
-            ActorExportRef = 0;
+            InUse = false;
             SpecName = "";
             Player.Stop();
             Player.Stream = null;
@@ -46,14 +47,14 @@ internal sealed class AmbientSoundRuntime
     private readonly IReadOnlyList<ResolvedAmbientSource> _sources;
     private readonly AudioManager _audio;
     private readonly VoiceSlot[] _voices;
-    private readonly Dictionary<int, (float Remaining, int ClipIndex)> _periodicTimers = new();
-    private readonly HashSet<int> _selectedIds = new();
-    private readonly Dictionary<int, VoiceSlot> _activeByActor = new();
+    private readonly Dictionary<SourceKey, (float Remaining, int ClipIndex)> _periodicTimers = new();
+    private readonly HashSet<SourceKey> _selectedKeys = new();
+    private readonly Dictionary<SourceKey, VoiceSlot> _activeByKey = new();
 
     public int ResolvedSourceCount => _sources.Count;
-    public int ActiveVoiceCount => _activeByActor.Count;
+    public int ActiveVoiceCount => _activeByKey.Count;
     public IReadOnlyList<string> GetActiveSpecNames() =>
-        _activeByActor.Count == 0 ? Array.Empty<string>() : _activeByActor.Values.Where(v => v.SpecName.Length > 0).Select(v => v.SpecName).ToArray();
+        _activeByKey.Count == 0 ? Array.Empty<string>() : _activeByKey.Values.Where(v => v.SpecName.Length > 0).Select(v => v.SpecName).ToArray();
 
     public AmbientSoundRuntime(IReadOnlyList<LevelAmbientSound> actors, EffectsCatalog? catalog, AudioManager audio, Node hostParent)
     {
@@ -72,48 +73,48 @@ internal sealed class AmbientSoundRuntime
 
         var selected = SoundZoneGeometry.SelectNearestAmbientSources(
             _sources, new System.Numerics.Vector3(listenerPosition.X, listenerPosition.Y, listenerPosition.Z), MaxVoices);
-        _selectedIds.Clear();
-        for (int i = 0; i < selected.Count; i++) _selectedIds.Add(selected[i].Source.Actor.ActorExportRef);
+        _selectedKeys.Clear();
+        for (int i = 0; i < selected.Count; i++) _selectedKeys.Add(KeyOf(selected[i].Source));
 
-        foreach (int actorRef in _activeByActor.Keys.ToArray())
+        foreach (var key in _activeByKey.Keys.ToArray())
         {
-            if (_selectedIds.Contains(actorRef)) continue;
-            _activeByActor[actorRef].Release();
-            _activeByActor.Remove(actorRef);
-            _periodicTimers.Remove(actorRef);
+            if (_selectedKeys.Contains(key)) continue;
+            _activeByKey[key].Release();
+            _activeByKey.Remove(key);
+            _periodicTimers.Remove(key);
         }
 
         float safeDt = float.IsFinite(dt) && dt > 0f ? dt : 0f;
         for (int i = 0; i < selected.Count; i++)
         {
             var (source, dist) = selected[i];
-            int actorRef = source.Actor.ActorExportRef;
+            var key = KeyOf(source);
             var binding = source.Binding;
             float gain = SoundZoneGeometry.ComputeAmbientLinearGain(binding, dist);
-            if (!_activeByActor.TryGetValue(actorRef, out var slot))
+            if (!_activeByKey.TryGetValue(key, out var slot))
             {
                 slot = AllocateFreeSlot();
                 if (slot is null) continue;
-                slot.ActorExportRef = actorRef;
+                slot.InUse = true;
                 slot.SpecName = binding.SpecName;
                 slot.Player.GlobalPosition = new Vector3(source.Actor.Position.X, source.Actor.Position.Y, source.Actor.Position.Z);
                 slot.Player.VolumeLinear = gain;
-                _activeByActor[actorRef] = slot;
+                _activeByKey[key] = slot;
                 StartClipOnSlot(slot, binding, clipIndex: 0, loop: binding.Looping);
                 if (!binding.Looping && binding.RepeatIntervalSeconds.Max > 0f)
-                    _periodicTimers[actorRef] = (SoundZoneGeometry.ComputePeriodicDelay(binding.RepeatIntervalSeconds, binding.SpecName, 1), 1);
+                    _periodicTimers[key] = (SoundZoneGeometry.ComputePeriodicDelay(binding.RepeatIntervalSeconds, binding.SpecName, 1), 1);
                 continue;
             }
             slot.Player.VolumeLinear = gain;
-            if (!binding.Looping && binding.RepeatIntervalSeconds.Max > 0f && _periodicTimers.TryGetValue(actorRef, out var timer))
+            if (!binding.Looping && binding.RepeatIntervalSeconds.Max > 0f && _periodicTimers.TryGetValue(key, out var timer))
             {
                 float rem = timer.Remaining - safeDt;
                 if (rem <= 0f)
                 {
                     if (!slot.Player.Playing) StartClipOnSlot(slot, binding, timer.ClipIndex, loop: false);
-                    _periodicTimers[actorRef] = (SoundZoneGeometry.ComputePeriodicDelay(binding.RepeatIntervalSeconds, binding.SpecName, timer.ClipIndex + 1), timer.ClipIndex + 1);
+                    _periodicTimers[key] = (SoundZoneGeometry.ComputePeriodicDelay(binding.RepeatIntervalSeconds, binding.SpecName, timer.ClipIndex + 1), timer.ClipIndex + 1);
                 }
-                else _periodicTimers[actorRef] = (rem, timer.ClipIndex);
+                else _periodicTimers[key] = (rem, timer.ClipIndex);
             }
         }
     }
@@ -122,14 +123,17 @@ internal sealed class AmbientSoundRuntime
     {
         foreach (var slot in _voices)
             slot.Release();
-        _activeByActor.Clear();
+        _activeByKey.Clear();
         _periodicTimers.Clear();
     }
+
+    private static SourceKey KeyOf(ResolvedAmbientSource source) =>
+        new(source.Actor.ActorExportRef, source.Binding.SpecName.ToUpperInvariant());
 
     private VoiceSlot? AllocateFreeSlot()
     {
         for (int i = 0; i < _voices.Length; i++)
-            if (_voices[i].ActorExportRef == 0)
+            if (!_voices[i].InUse)
                 return _voices[i];
         return null;
     }
@@ -159,7 +163,7 @@ internal sealed class AmbientSoundRuntime
                     if (slot.Generation != gen || !_audio.CanPlayAmbient || !GodotObject.IsInstanceValid(slot.Player)) return;
                     slot.Player.Stream = stream;
                     slot.Player.Play();
-                }, loop, maxSeconds: loop ? 45 : 20);
+                }, loop, maxSeconds: 0);
                 return;
             }
         }

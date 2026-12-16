@@ -92,6 +92,8 @@ public partial class AudioManager : Node
     private long _mapLoadGeneration;
     private long _ambientGeneration;
     private long _zoneOneShotGeneration;
+    private long _zonePeriodicGeneration;
+    private bool _ambientDecodePending;
     private ZoneFadeState _ambientFade;
     private ZoneFadeState _zoneOneShotFade;
     private SoundEffectBinding? _activeZonePeriodicBinding;
@@ -236,6 +238,8 @@ public partial class AudioManager : Node
         _mapLoadGeneration++;
         _ambientGeneration++;
         _zoneOneShotGeneration++;
+        _zonePeriodicGeneration++;
+        _ambientDecodePending = false;
         _activeZonePeriodicBinding = null;
         WakePendingPlayback();
         StopWorldChannels();
@@ -294,6 +298,8 @@ public partial class AudioManager : Node
         _mapLoadGeneration++;
         _ambientGeneration++;
         _zoneOneShotGeneration++;
+        _zonePeriodicGeneration++;
+        _ambientDecodePending = false;
         _currentAmbientKey = "";
         _currentZoneOneShotKey = "";
         _currentMusicKey = "";
@@ -337,7 +343,7 @@ public partial class AudioManager : Node
             var spec = ResolveZoneSchemaSpec(schema);
             if (spec is null || (spec.Looping && spec.Volume <= 0.001f)) return;
             bool loop = spec.Looping;
-            int maxSeconds = loop ? 45 : (spec.RepeatIntervalSeconds.Max > 0f ? 20 : 95);
+            const int maxSeconds = 0;
             foreach (string candidate in GetSpecCandidates(spec))
             {
                 if (_embeddedSounds is not null && _embeddedSounds.TryLoad(candidate, out _)) return;
@@ -754,7 +760,7 @@ public partial class AudioManager : Node
     internal FsbSampleInfo? FindChapterFsbMatch(string key) =>
         _catalog?.FindMatch(key, $"streams_{_currentChapter}");
 
-    internal Task DecodeFsbAsync(FsbSampleInfo sample, Action<AudioStream> play, bool loop, int maxSeconds = 45) =>
+    internal Task DecodeFsbAsync(FsbSampleInfo sample, Action<AudioStream> play, bool loop, int maxSeconds = 0) =>
         DecodeAndPlayAsync(sample, play, loop, maxSeconds);
 
     private bool TryResolveEmbeddedStream(string key, bool looping, out AudioStream stream, out string displayName)
@@ -980,29 +986,34 @@ public partial class AudioManager : Node
     public void EnterSoundZone(string? schema1, string? schema2)
     {
         if (_exiting) return;
-        bool sawPeriodic = false;
+        SoundEffectBinding? loopBed = null, silenceSpec = null, periodicSpec = null, oneShotSpec = null;
         foreach (string? schema in new[] { schema1, schema2 })
         {
             var spec = ResolveZoneSchemaSpec(schema);
             if (spec is null) continue;
             if (spec.Looping)
             {
-                if (spec.Volume <= 0.001f)
-                    FadeOutAmbientBed(spec.SpecName, spec.FadeOutSeconds > 0.01f ? spec.FadeOutSeconds : 1.0f);
-                else
-                    PlayZoneLoopingBed(spec);
+                if (spec.Volume <= 0.001f) silenceSpec ??= spec;
+                else loopBed ??= spec;
             }
-            else if (spec.RepeatIntervalSeconds.Max > 0f)
-            {
-                sawPeriodic = true;
-                ActivateZonePeriodic(spec);
-            }
-            else
-            {
-                PlayZoneOneShot(spec);
-            }
+            else if (spec.RepeatIntervalSeconds.Max > 0f) periodicSpec ??= spec;
+            else oneShotSpec ??= spec;
         }
-        if (!sawPeriodic) _activeZonePeriodicBinding = null;
+
+        if (loopBed is not null)
+        {
+            PlayZoneLoopingBed(loopBed);
+            if (silenceSpec is not null && oneShotSpec is null) FadeOutZoneOneShot(silenceSpec.FadeOutSeconds > 0.01f ? silenceSpec.FadeOutSeconds : 1.0f);
+        }
+        else if (silenceSpec is not null)
+        {
+            float fade = silenceSpec.FadeOutSeconds > 0.01f ? silenceSpec.FadeOutSeconds : 1.0f;
+            FadeOutAmbientBed(silenceSpec.SpecName, fade);
+            if (oneShotSpec is null) FadeOutZoneOneShot(fade);
+        }
+        if (oneShotSpec is not null) PlayZoneOneShot(oneShotSpec);
+        if (periodicSpec is not null) ActivateZonePeriodic(periodicSpec);
+        else ClearZonePeriodic();
     }
 
     private SoundEffectBinding? ResolveZoneSchemaSpec(string? schema)
@@ -1010,22 +1021,26 @@ public partial class AudioManager : Node
         if (string.IsNullOrWhiteSpace(schema)) return null;
         if (_effectsCatalog?.TryGetSoundSpec(schema) is { } spec) return spec;
         bool isOneShot = schema.StartsWith("music_", StringComparison.OrdinalIgnoreCase);
-        return new SoundEffectBinding(schema, schema, new[] { schema },
-            isOneShot ? 0.50f : 0.25f, 0f, 0f, !isOneShot, false);
+        return new SoundEffectBinding(schema, schema, new[] { schema }, isOneShot ? 0.50f : 0.25f, 0f, 0f, !isOneShot, false);
     }
 
     private void FadeOutAmbientBed(string specName, float fadeSeconds)
     {
-        _ambientGeneration++;
-        _currentAmbientKey = specName;
-        CurrentAmbientName = "Silence";
+        _ambientGeneration++; _ambientDecodePending = false; _currentAmbientKey = specName; CurrentAmbientName = "Silence";
         _ambientFade.BeginFadeOut(_ambientPlayer, fadeSeconds);
+    }
+
+    private void FadeOutZoneOneShot(float fadeSeconds)
+    {
+        _zoneOneShotGeneration++; _currentZoneOneShotKey = ""; CurrentZoneOneShotName = "None";
+        _zoneOneShotFade.BeginFadeOut(_zoneOneShotPlayer, fadeSeconds);
     }
 
     private void PlayZoneLoopingBed(SoundEffectBinding spec)
     {
         float targetVol = Math.Clamp(spec.Volume, 0f, 1f);
-        if (string.Equals(_currentAmbientKey, spec.SpecName, StringComparison.OrdinalIgnoreCase) && !_ambientFade.StopWhenSilent)
+        bool activeOrLoading = _ambientDecodePending || (_ambientPlayer is not null && _ambientPlayer.Playing);
+        if (activeOrLoading && string.Equals(_currentAmbientKey, spec.SpecName, StringComparison.OrdinalIgnoreCase) && !_ambientFade.StopWhenSilent)
         {
             _ambientFade.Target = targetVol;
             if (spec.FadeInSeconds > 0.01f)
@@ -1036,23 +1051,27 @@ public partial class AudioManager : Node
         _currentAmbientKey = spec.SpecName;
         CurrentAmbientName = spec.SpecName;
         _ambientFade.StopWhenSilent = false;
-        ResolveZoneSpecStream(spec, loop: true, maxSeconds: 45, stream =>
+        _ambientDecodePending = true;
+        ResolveZoneSpecStream(spec, loop: true, maxSeconds: 0, stream =>
         {
-            if (!_exiting && _ambientGeneration == gen && _ambientPlayer is not null)
+            if (_ambientGeneration != gen) return;
+            _ambientDecodePending = false;
+            if (!_exiting && _ambientPlayer is not null)
                 _ambientFade.BeginPlay(_ambientPlayer, stream, targetVol, spec.FadeInSeconds);
-        });
+        }, () => { if (_ambientGeneration == gen) { _ambientDecodePending = false; _currentAmbientKey = ""; } });
     }
 
     private void PlayZoneOneShot(SoundEffectBinding spec)
     {
-        if (_zoneOneShotPlayer is not null && _zoneOneShotPlayer.Playing &&
+        if (_zoneOneShotPlayer is not null && _zoneOneShotPlayer.Playing && !_zoneOneShotFade.StopWhenSilent &&
             string.Equals(_currentZoneOneShotKey, spec.SpecName, StringComparison.OrdinalIgnoreCase))
             return;
         long gen = ++_zoneOneShotGeneration;
         float targetVol = Math.Clamp(spec.Volume, 0f, 1f);
         _currentZoneOneShotKey = spec.SpecName;
         CurrentZoneOneShotName = spec.SpecName;
-        ResolveZoneSpecStream(spec, loop: false, maxSeconds: 95, stream =>
+        _zoneOneShotFade.StopWhenSilent = false;
+        ResolveZoneSpecStream(spec, loop: false, maxSeconds: 0, stream =>
         {
             if (!_exiting && _zoneOneShotGeneration == gen && _zoneOneShotPlayer is not null)
                 _zoneOneShotFade.BeginPlay(_zoneOneShotPlayer, stream, targetVol, spec.FadeInSeconds);
@@ -1064,9 +1083,16 @@ public partial class AudioManager : Node
         if (_activeZonePeriodicBinding is not null &&
             string.Equals(_activeZonePeriodicBinding.SpecName, spec.SpecName, StringComparison.OrdinalIgnoreCase))
             return;
+        _zonePeriodicGeneration++;
         _activeZonePeriodicBinding = spec;
         _zonePeriodicClipIndex = 0;
         _zonePeriodicTimer = SoundZoneGeometry.ComputePeriodicDelay(spec.RepeatIntervalSeconds, spec.SpecName, 0);
+    }
+
+    private void ClearZonePeriodic()
+    {
+        if (_activeZonePeriodicBinding is null) return;
+        _activeZonePeriodicBinding = null; _zonePeriodicGeneration++; StopAndClearPlayer(_zonePeriodicPlayer);
     }
 
     private void UpdateZoneAudioFadesAndPeriodic(float dt)
@@ -1082,7 +1108,7 @@ public partial class AudioManager : Node
         if (_zonePeriodicPlayer.Playing || periodic.SoundNames.Count == 0) return;
 
         float volDb = LinearToDb(Math.Clamp(periodic.Volume, 0f, 1f));
-        long mapGen = _mapLoadGeneration;
+        long periodicGen = _zonePeriodicGeneration;
         int count = periodic.SoundNames.Count;
         for (int offset = 0; offset < count; offset++)
         {
@@ -1099,31 +1125,33 @@ public partial class AudioManager : Node
             {
                 DecodeAndPlayAsync(fsbMatch, stream =>
                 {
-                    if (_exiting || _mapLoadGeneration != mapGen || _zonePeriodicPlayer is null) return;
+                    if (_exiting || _zonePeriodicGeneration != periodicGen || _zonePeriodicPlayer is null) return;
                     _zonePeriodicPlayer.VolumeDb = volDb;
                     _zonePeriodicPlayer.Stream = stream;
                     _zonePeriodicPlayer.Play();
-                }, loop: false, maxSeconds: 20);
+                }, loop: false, maxSeconds: 0);
                 break;
             }
         }
     }
 
-    private void ResolveZoneSpecStream(SoundEffectBinding spec, bool loop, int maxSeconds, Action<AudioStream> onReady)
+    private void ResolveZoneSpecStream(SoundEffectBinding spec, bool loop, int maxSeconds, Action<AudioStream> onReady, Action? onUnavailable = null)
     {
         foreach (string candidate in GetSpecCandidates(spec))
         {
             if (TryResolveEmbeddedStream(candidate, loop, out var embStream, out _))
             {
                 if (!_muted) onReady(embStream);
+                else onUnavailable?.Invoke();
                 return;
             }
             if (FindChapterFsbMatch(candidate) is { } fsbMatch)
             {
-                DecodeAndPlayAsync(fsbMatch, onReady, loop, maxSeconds);
+                DecodeAndPlayAsync(fsbMatch, onReady, loop, maxSeconds, decodeFailed: onUnavailable);
                 return;
             }
         }
+        onUnavailable?.Invoke();
     }
 
     private static IEnumerable<string> GetSpecCandidates(SoundEffectBinding spec)
