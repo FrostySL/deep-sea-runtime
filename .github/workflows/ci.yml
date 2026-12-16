@@ -87,6 +87,9 @@ jobs:
             dotnet build $project -c Release --no-restore -warnaserror
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - name: Test bootstrap download recovery offline
+        shell: pwsh
+        run: ./tests/scripts/bootstrap.ps1
       - name: Run the standalone unit suite
         if: runner.os == 'Linux'
         run: dotnet run --project tests/DeepSea.Tests -c Release --no-build -- --unit-only
