@@ -54,6 +54,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     private readonly List<(OmniLight3D Light, float Remaining)> _tempSparks = new();
 
     private readonly SoundZoneRuntime _soundZones;
+    private readonly AmbientSoundRuntime _ambientSounds;
     private readonly ActorClassLookup _actorClasses;
     private readonly ForcedPlayerMoveInterpolator _forcedPlayerMove = new();
     private float _bobTime;
@@ -139,6 +140,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
     public LevelScriptRuntime ScriptRuntime { get; }
     public DiagnosticEventRingBuffer DiagnosticsBuffer { get; } = new();
     public string ActiveSoundZone => _soundZones.ActiveLabel;
+    public int ActiveAmbientSoundCount => _ambientSounds.ActiveVoiceCount;
+    public IReadOnlyList<string> GetActiveAmbientSpecNames() => _ambientSounds.GetActiveSpecNames();
     public bool IsForcedPlayerMoveActive => _forcedPlayerMove.IsActive;
     public string? ActiveRadioLogSummary => _radioLogs.Summary;
     public PlayerInventoryDirector InventoryDirector { get; }
@@ -288,6 +291,7 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
         _runtimeRoot = new Node3D { Name = "InteractiveRuntime" };
         levelRoot.AddChild(_runtimeRoot);
+        _ambientSounds = new AmbientSoundRuntime(level.AmbientSounds, EffectsCatalog, audio, _runtimeRoot);
 
         _locations = new SceneLocationLookup(
             level, _actors, FindDoorLocation, FindDoorLocation, FindSetpieceRootByRef, FindSetpieceRootByLabel);
@@ -1042,7 +1046,8 @@ public sealed class WorldRuntimeController : IScriptWorldHost
         _triggerVolumes.Update(ToNumerics(playerPos),
             playerCollisionCenter is Vector3 center ? ToNumerics(center) : null,
             VolumeDirector.IsTriggerDisabled);
-        _soundZones.Update(playerPos);
+        _soundZones.Update(playerPos, playerCollisionCenter);
+        _ambientSounds.Update(dt, camPos);
         UpdateCrosshairPrompt(camPos, camForward);
     }
 

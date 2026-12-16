@@ -227,7 +227,19 @@ public sealed record LevelSoundZone(
     Vector3 Position,
     float RadiusMeters,
     string? Schema1,
-    string? Schema2);
+    string? Schema2)
+{
+    public float HalfHeightMeters { get; init; } = 1f;
+}
+
+/// <summary>A placed AmbientSound actor driven by Event="Spawned" SoundEffectSpecifications.</summary>
+public sealed record LevelAmbientSound(
+    int ActorExportRef,
+    string ActorName,
+    string ClassName,
+    string Label,
+    string Tag,
+    Vector3 Position);
 
 /// <summary>A placed Engine.xWeatherEffect actor (e.g. OceanBrineWeather) driving zone-scoped ambient particles.</summary>
 public sealed record PlacedWeatherEffect(
@@ -379,6 +391,7 @@ public sealed record BsmLevelData(
     public IReadOnlyDictionary<string, EffectEmitterTemplate> EffectEmitters { get; init; } =
         new Dictionary<string, EffectEmitterTemplate>(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyList<PlacedWeatherEffect> WeatherEffects { get; init; } = [];
+    public IReadOnlyList<LevelAmbientSound> AmbientSounds { get; init; } = [];
 
     public LevelPlayerStart? SelectPrimaryPlayerStart() =>
         PlayerStarts.Find(start => start.Enabled && !start.IsBacktrack) ??
@@ -405,7 +418,7 @@ public static class BsmLevelLoader
         "ScriptedSequence", "AnimSequence", "DefaultAnim", "DefaultAnimation", "bEnabled", "bStartHidden", "Tag", "AttachTag", "Label",
         "LootSlot", "FriendlyName", "UseVerbText", "StartingPose", "bPlayOnStartup",
         "Location", "Rotation", "DrawScale", "DrawScale3D", "PrePivot",
-        "CollisionRadius", "Schema1", "Schema2"
+        "CollisionRadius", "CollisionHeight", "Schema1", "Schema2"
     ];
 
     private sealed record EnemyArchetype(string Name, PackageObjectReference Pawn, PropertyBag Properties);
@@ -791,6 +804,7 @@ public static class BsmLevelLoader
         var doors = new List<LevelDoor>(64);
         var triggerZones = new List<LevelTriggerZone>(128);
         var soundZones = new List<LevelSoundZone>(64);
+        var ambientSounds = new List<LevelAmbientSound>(64);
         var enemySpawns = new List<LevelEnemySpawn>(64);
         var skeletalMeshes = new Dictionary<int, SkeletalMeshData>();
         var actorsByLabel = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
@@ -1051,16 +1065,31 @@ public static class BsmLevelLoader
                 continue;
             }
 
-            if (cls.Equals("SoundMarker", StringComparison.OrdinalIgnoreCase) ||
-                cls.Equals("AmbientSound", StringComparison.OrdinalIgnoreCase))
+            if (cls.Equals("SoundMarker", StringComparison.OrdinalIgnoreCase))
             {
                 if (sceneProps.GetVector3("Location") is { } sloc)
                 {
-                    float rad = Math.Clamp(sceneProps.GetFloat("CollisionRadius", 600f) * UnrealCoords.UnitToMeters, 4f, 45f);
-                    string? s1 = sceneProps.GetString("Schema1") ?? (cls == "AmbientSound" ? sceneProps.GetString("Tag") : null);
-                    string? s2 = sceneProps.GetString("Schema2");
-                    if (!string.IsNullOrWhiteSpace(s1) || !string.IsNullOrWhiteSpace(s2))
-                        soundZones.Add(new LevelSoundZone(exp.Index, exp.Name, actorLabel ?? exp.Name, UnrealCoords.ToGodotPoint(sloc), rad, s1, s2));
+                    float rad = Math.Clamp(sceneProps.GetFloat("CollisionRadius", 40f) * UnrealCoords.UnitToMeters, 0.15f, 45f);
+                    float halfH = Math.Clamp(sceneProps.GetFloat("CollisionHeight", 40f) * UnrealCoords.UnitToMeters, 0.15f, 45f);
+                    string? s1 = CleanSchema(sceneProps.GetString("Schema1"));
+                    string? s2 = CleanSchema(sceneProps.GetString("Schema2"));
+                    if (s1 is not null || s2 is not null)
+                        soundZones.Add(new LevelSoundZone(exp.Index, exp.Name, actorLabel ?? exp.Name,
+                            UnrealCoords.ToGodotPoint(sloc), rad, s1, s2)
+                        { HalfHeightMeters = halfH });
+                }
+                continue;
+            }
+
+            if (cls.Equals("AmbientSound", StringComparison.OrdinalIgnoreCase) ||
+                defaults.IsDerivedFrom(pkg, exp.ClassIndex, "AmbientSound"))
+            {
+                if (sceneProps.GetVector3("Location") is { } aloc)
+                {
+                    string? tag = CleanSchema(sceneProps.GetString("Tag")) ?? CleanSchema(actorLabel);
+                    if (tag is not null)
+                        ambientSounds.Add(new LevelAmbientSound(exp.Index, exp.Name, cls,
+                            actorLabel ?? exp.Name, tag, UnrealCoords.ToGodotPoint(aloc)));
                 }
                 continue;
             }
@@ -1568,8 +1597,13 @@ public static class BsmLevelLoader
             SkyZone = skyZone,
             PlacedEmitters = placedEmitters,
             EffectEmitters = effectEmitters,
-            WeatherEffects = weatherEffects
+            WeatherEffects = weatherEffects,
+            AmbientSounds = ambientSounds
         };
+
+        static string? CleanSchema(string? raw) =>
+            string.IsNullOrWhiteSpace(raw) || raw.Trim().Equals("None", StringComparison.OrdinalIgnoreCase)
+                ? null : raw.Trim();
 
         LevelDoor WithDoorMetadata(LevelDoor door, ActorPlacementMetadata info)
         {

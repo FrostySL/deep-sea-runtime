@@ -21,6 +21,8 @@ public sealed record SoundEffectBinding(string Tag, string SpecName, IReadOnlyLi
     public string? EventName { get; init; }
     public string? ResponseTag { get; init; }
     public string? SourceClassName { get; init; }
+    public float FadeInSeconds { get; init; }
+    public float FadeOutSeconds { get; init; }
 }
 
 public sealed record VisualEffectLightBinding(
@@ -146,6 +148,12 @@ public sealed record EffectsCatalog(
             (binding.EventName is null && binding.ResponseTag is null) ||
             (string.Equals(binding.EventName, key, StringComparison.OrdinalIgnoreCase) &&
              string.IsNullOrWhiteSpace(binding.ResponseTag)));
+
+    public IReadOnlyList<SoundEffectBinding> TryGetSpawnedSounds(string tag, string? sourceClass = null) =>
+        FilterResponseChannel(tag, (binding, key) =>
+            string.Equals(binding.EventName, "Spawned", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(binding.ResponseTag, key, StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(sourceClass) || IsClassDerivedFrom(sourceClass, binding.SourceClassName)));
 
     public bool IsClassDerivedFrom(string? actorClass, string? ancestorClass)
     {
@@ -827,6 +835,8 @@ public static partial class EffectsCatalogReader
             Math.Max(0f, Number(properties, name, Number(defaults, name))) * UnrealCoords.UnitToMeters;
 
         var delay = ReadStruct(package, properties, "DelayRange") ?? ReadStruct(package, defaults, "DelayRange");
+        float rawFadeIn = Number(properties, "FadeInTime", Number(defaults, "FadeInTime", 0f));
+        float rawFadeOut = Number(properties, "FadeOutTime", Number(defaults, "FadeOutTime", 0f));
         return new SoundEffectBinding(export.Name, export.Name, Array.AsReadOnly(names),
             Math.Clamp(float.IsFinite(volumePercent) ? volumePercent / 100f : 1f, 0f, 1f),
             Radius("InnerRadius"), Radius("OuterRadius"), looping, properties.GetBool("AttachToSource"))
@@ -836,7 +846,9 @@ public static partial class EffectsCatalogReader
             VolumeCategory = properties.GetInt("VolumeCategory", defaults.GetInt("VolumeCategory", 0)),
             RepeatIntervalSeconds = repeatInterval,
             LoopSoundLimit = loopSoundLimit,
-            Retriggerable = retriggerable
+            Retriggerable = retriggerable,
+            FadeInSeconds = rawFadeIn > 0f ? rawFadeIn : 0f,
+            FadeOutSeconds = rawFadeOut > 0f ? rawFadeOut : 0f
         };
     }
 
