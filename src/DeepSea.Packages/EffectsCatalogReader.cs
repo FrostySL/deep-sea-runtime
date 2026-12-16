@@ -303,7 +303,11 @@ public static partial class EffectsCatalogReader
                 bool filteredOut = (specClass == SoundSpecClass || specClass == VisualSpecClass) &&
                     properties.GetInt("FilteredState", 1) == 0;
                 if (filteredOut && specClass == SoundSpecClass)
+                {
+                    foreach (string name in ReadSpecificationNames(package, properties, SoundSpecClass))
+                        boundSoundSpecs.Add(name);
                     continue;
+                }
                 string? responseTag = CleanName(properties.GetString("Tag"));
                 string? eventName = CleanName(properties.GetString("Event"));
                 string? tag = responseTag ?? eventName;

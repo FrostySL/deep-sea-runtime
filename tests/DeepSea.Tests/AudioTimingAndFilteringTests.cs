@@ -96,9 +96,15 @@ internal static class AudioTimingAndFilteringTests
 
         interp.Begin(timed);
         bool cancelOk = interp.Cancel() == 5153 && !interp.IsActive;
+        var waits = new ScriptActionWaits(new CutsceneDirector(), new RadioLogAndViewTriggerDirector([], []), new WorldEffectsDirector());
+        var req = new WorldActionRequest(0, 1, 5153, "ActionForcePlayerMove", new Dictionary<string, object?>(), []);
+        waits.RecordForcedMoveCompleted(5153);
+        bool doneBefore = waits.IsComplete(req, true);
+        waits.RecordForcedMoveStarted(5153);
+        bool reuseOk = doneBefore && !waits.IsComplete(req, true);
         check("audio_pr1_forced_player_move_interpolates_at_authored_rates",
-            instantOk && began && midOk && endOk && cancelOk,
-            $"instant={instantOk}, began={began}, mid={midOk}, end={endOk}, cancel={cancelOk}");
+            instantOk && began && midOk && endOk && cancelOk && reuseOk,
+            $"instant={instantOk}, began={began}, mid={midOk}, end={endOk}, cancel={cancelOk}, reuse={reuseOk}");
     }
 
     private static void CheckFilteredStateZeroSkippedInSyntheticPackage(Action<string, bool, string?> check)
@@ -161,9 +167,10 @@ internal static class AudioTimingAndFilteringTests
             var cat = EffectsCatalogReader.Read(new UnrealPackage(tmp));
             var sounds = cat.TryGetScriptTriggerSounds("SharedCue");
             var visuals = cat.TryGetVisuals("SharedCue");
+            bool noDisabledFallback = cat.TryGetScriptTriggerSounds("DisabledSoundSpec").Count == 0 && cat.TryGetSoundSpec("DisabledSoundSpec") is not null;
             check("audio_pr1_filtered_state_zero_skipped_for_sound_and_visual",
-                sounds is [{ SpecName: "EnabledSoundSpec" }] && visuals is [{ SpecName: "EnabledVisualSpec", EffectClassName: "EnabledEmitter" }],
-                $"sounds=[{string.Join(",", sounds.Select(s => s.SpecName))}], visuals=[{string.Join(",", visuals.Select(v => v.SpecName))}]");
+                sounds is [{ SpecName: "EnabledSoundSpec" }] && visuals is [{ SpecName: "EnabledVisualSpec", EffectClassName: "EnabledEmitter" }] && noDisabledFallback,
+                $"sounds=[{string.Join(",", sounds.Select(s => s.SpecName))}], visuals=[{string.Join(",", visuals.Select(v => v.SpecName))}], noDisabledFallback={noDisabledFallback}");
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
 
@@ -180,13 +187,14 @@ internal static class AudioTimingAndFilteringTests
         {
             var pkg = new UnrealPackage(Path.Combine(mapsDir, "0-Lighthouse.bsm"));
             var cat = EffectsCatalogReader.Read(pkg, defaults);
-            bool swOk = cat.TryGetScriptTriggerSounds("LighthouseBathySwitch").All(s => !s.SpecName.Equals("music_0_BathRide", StringComparison.OrdinalIgnoreCase)) &&
-                cat.TryGetScriptTriggerSounds("LighthouseBathySwitch").Any(s => s.SpecName.Equals("scripted_0_bathLever", StringComparison.OrdinalIgnoreCase));
-            bool rideOk = cat.TryGetScriptTriggerSounds("BathyLaunch").Any(s => s.SpecName.Equals("music_0_BathRide", StringComparison.OrdinalIgnoreCase) && s.IsLocal && MathF.Abs(s.DelaySeconds.Min - 33.5f) < 0.01f);
-            bool upOk = cat.TryGetScriptTriggerSounds("SlideScreenUp").Any(s => s.SpecName.Equals("music_0_fanfare", StringComparison.OrdinalIgnoreCase) && MathF.Abs(s.DelaySeconds.Min - 4.0f) < 0.01f) &&
-                cat.TryGetScriptTriggerSounds("SlideScreenUp").All(s => !s.SpecName.Equals("vo_1_pa_announcer_start", StringComparison.OrdinalIgnoreCase));
-            bool downOk = cat.TryGetScriptTriggerSounds("SlideScreenDown").Any(s => s.SpecName.Equals("scripted_0_slideEnd", StringComparison.OrdinalIgnoreCase)) &&
-                cat.TryGetScriptTriggerSounds("SlideScreenDown").All(s => !s.SpecName.Equals("vo_1_pa_announcer_start", StringComparison.OrdinalIgnoreCase));
+            static bool Eq(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
+            var sw = cat.TryGetScriptTriggerSounds("LighthouseBathySwitch");
+            bool swOk = sw.All(s => !Eq(s.SpecName, "music_0_BathRide")) && sw.Any(s => Eq(s.SpecName, "scripted_0_bathLever"));
+            bool rideOk = cat.TryGetScriptTriggerSounds("BathyLaunch").Any(s => Eq(s.SpecName, "music_0_BathRide") && s.IsLocal && MathF.Abs(s.DelaySeconds.Min - 33.5f) < 0.01f);
+            var up = cat.TryGetScriptTriggerSounds("SlideScreenUp");
+            bool upOk = up.Any(s => Eq(s.SpecName, "music_0_fanfare") && MathF.Abs(s.DelaySeconds.Min - 4.0f) < 0.01f) && up.All(s => !Eq(s.SpecName, "vo_1_pa_announcer_start"));
+            var down = cat.TryGetScriptTriggerSounds("SlideScreenDown");
+            bool downOk = down.Any(s => Eq(s.SpecName, "scripted_0_slideEnd")) && down.All(s => !Eq(s.SpecName, "vo_1_pa_announcer_start"));
 
             var dir = new WorldEffectsDirector(cat);
             var played = new List<SoundEffectRequest>();
@@ -198,14 +206,12 @@ internal static class AudioTimingAndFilteringTests
             bool noBubblesLeak = played.Count == 0;
             dir.HandleWorldAction(Req("ActionPlayEffect", ("EffectTag", "Slide1Audio"), ("ActorLabel", "Player")));
             dir.HandleWorldAction(Req("ActionPlayEffect", ("EffectTag", "AtlasJohnnyConvoA"), ("ActorLabel", "Player")));
-            bool voOk = played.Any(s => s.SpecName.Equals("vo_S_1_Ry_BathySpeech", StringComparison.OrdinalIgnoreCase) && s.VolumeCategory == 13) &&
-                played.Any(s => s.SpecName.Equals("vo_S_1_At_BathyConvoA", StringComparison.OrdinalIgnoreCase) && s.VolumeCategory == 13);
+            bool voOk = played.Any(s => Eq(s.SpecName, "vo_S_1_Ry_BathySpeech") && s.VolumeCategory == 13) && played.Any(s => Eq(s.SpecName, "vo_S_1_At_BathyConvoA") && s.VolumeCategory == 13);
             int logsOk = StoryTriggerAndLogReader.ReadRadioLogs(pkg, defaults).Count(log => cat.TryGetLogPlayedSounds(log.EffectTag).Count > 0);
             bool cat9 = cat.TryGetLogPlayedSounds("1_At_RyanIntro").Any(s => s.VolumeCategory == 9);
             played.Clear();
             dir.HandleActorEffectNotify(1.0, 0, "PlaneTail", new AnimationEffectNotify(1.0f, "TailSparkingSound", false));
-            bool notifyOk = played.Any(s => s.SpecName.Equals("machines_damage_sparks", StringComparison.OrdinalIgnoreCase));
-
+            bool notifyOk = played.Any(s => Eq(s.SpecName, "machines_damage_sparks"));
             check("audio_pr1_real_0_lighthouse_timing_filtering_and_channels",
                 swOk && rideOk && upOk && downOk && noCutLines && noBubblesLeak && voOk && logsOk == 478 && cat9 && notifyOk,
                 $"sw={swOk}, ride={rideOk}, up={upOk}, down={downOk}, cut={noCutLines}, bub={noBubblesLeak}, vo={voOk}, logs={logsOk}, cat9={cat9}, notify={notifyOk}");
@@ -222,15 +228,12 @@ internal static class AudioTimingAndFilteringTests
             played.Clear();
             dir.HandleWorldAction(Req("ActionAISpeech", ("SpeechEventLabel", "1_Br_NawCharley"), ("ActorLabel", "Brute")));
             dir.HandleWorldAction(Req("ActionAISpeech", ("SpeechEventLabel", "1_Jy_Death"), ("ActorLabel", "Johnny")));
-            bool speechOk = played.Any(s => s.SpecName.Equals("vo_S_1_Br_NawCharley", StringComparison.OrdinalIgnoreCase)) &&
-                played.Any(s => s.SpecName.Equals("vo_S_1_Jy_Death", StringComparison.OrdinalIgnoreCase));
+            bool speechOk = played.Any(s => s.SpecName.Equals("vo_S_1_Br_NawCharley", StringComparison.OrdinalIgnoreCase)) && played.Any(s => s.SpecName.Equals("vo_S_1_Jy_Death", StringComparison.OrdinalIgnoreCase));
             played.Clear();
             dir.HandleHandSoundNotify(new AnimationEffectNotify(6.03f, "EveArmJab", false));
             bool handOk = played is [{ SpecName: "player_eve_arm_jab", IsLocal: true }];
             int logsOk = StoryTriggerAndLogReader.ReadRadioLogs(pkg, defaults).Count(log => cat.TryGetLogPlayedSounds(log.EffectTag).Count > 0);
-            check("audio_pr1_real_1_welcome_channels_and_logs_intact",
-                convoOk && speechOk && handOk && logsOk == 478,
-                $"convo={convoOk}, speech={speechOk}, hand={handOk}, logs={logsOk}");
+            check("audio_pr1_real_1_welcome_channels_and_logs_intact", convoOk && speechOk && handOk && logsOk == 478, $"convo={convoOk}, speech={speechOk}, hand={handOk}, logs={logsOk}");
         }
 
         {
@@ -241,14 +244,12 @@ internal static class AudioTimingAndFilteringTests
             dir.SoundEffectRequested += played.Add;
             dir.HandleWorldAction(Req("ActionPlayEffect", ("EffectTag", "LightsOn"), ("ActorLabel", "FoyerLight1")));
             bool lightsOk = played is [{ SpecName: "scripted_1_lightsOnShort" }];
-            played.Clear();
-            dir.HandleWorldAction(Req("ActionPlayEffect", ("EffectTag", "sparksloop"), ("ActorLabel", "SignSparkMarker")));
+            played.Clear(); dir.HandleWorldAction(Req("ActionPlayEffect", ("EffectTag", "sparksloop"), ("ActorLabel", "SignSparkMarker")));
             bool sparkOk = played is [{ SpecName: "ambience_common_spark_loop" }];
             played.Clear();
             bool edgeOk = !dir.HandleWorldAction(Req("ActionPlayEffect", ("EffectTag", "SteinmanReveal"), ("ActorLabel", "Player"))) &&
                 !dir.HandleWorldAction(Req("ActionPlayEffect", ("EffectTag", "BeingUsed"), ("ActorLabel", "SteinmanTurretButton"))) && played.Count == 0;
-            check("audio_pr1_real_1_medical_filtering_and_edge_cases",
-                lightsOk && sparkOk && edgeOk, $"lights={lightsOk}, spark={sparkOk}, edge={edgeOk}");
+            check("audio_pr1_real_1_medical_filtering_and_edge_cases", lightsOk && sparkOk && edgeOk, $"lights={lightsOk}, spark={sparkOk}, edge={edgeOk}");
         }
     }
 

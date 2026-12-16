@@ -124,7 +124,7 @@ public partial class AudioManager : Node
 
         _voiceChannel.UpdateScenePlayback(delta, !_recordingMovie);
         foreach (var channel in _worldSfxPlayers) channel.UpdateScenePlayback(delta, !_recordingMovie);
-        foreach (var sound in _sceneSounds.Values) sound.Channel.UpdateScenePlayback(delta, !_recordingMovie);
+        foreach (var sound in _sceneSounds.Values.ToArray()) sound.Channel.UpdateScenePlayback(delta, !_recordingMovie);
     }
 
     public void UpdateAcoustics(
@@ -616,9 +616,17 @@ public partial class AudioManager : Node
 
     private WorldSoundChannel NextWorldSfxPlayer()
     {
-        var channel = _worldSfxPlayers[_worldSfxCursor];
-        _worldSfxCursor = (_worldSfxCursor + 1) % _worldSfxPlayers.Length;
-        return channel;
+        int n = _worldSfxPlayers.Length, fallback = -1;
+        for (int i = 0; i < n; i++)
+        {
+            int idx = (_worldSfxCursor + i) % n;
+            var ch = _worldSfxPlayers[idx];
+            if (!ch.IsPlaying && !ch.IsPendingDelay) { _worldSfxCursor = (idx + 1) % n; return ch; }
+            if (fallback < 0 && !ch.IsLooping && !ch.IsPendingDelay) fallback = idx;
+        }
+        int pick = fallback >= 0 ? fallback : _worldSfxCursor;
+        _worldSfxCursor = (pick + 1) % n;
+        return _worldSfxPlayers[pick];
     }
 
     internal bool TryGetEmbeddedOneShot(string key, out AudioStream stream) =>

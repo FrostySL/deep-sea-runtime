@@ -28,6 +28,7 @@ internal sealed class WorldSoundChannel
     internal double PendingDelayRemaining => _pendingDelayedStart ? Math.Max(0, _pendingDelayRemaining) : 0;
     internal string? ActiveSpecName => _request?.SpecName;
     internal bool IsPlaying => _positioned ? _spatial.Playing : _flat.Playing;
+    internal bool IsLooping => _request?.Looping == true;
 
     public WorldSoundChannel(Node owner, string name, Action? finished = null)
     {
@@ -67,10 +68,7 @@ internal sealed class WorldSoundChannel
         {
             _cancelStart?.Invoke();
             _cancelStart = null;
-            _pendingDelayedStart = false;
-            _pendingDelayRemaining = 0;
-            _pendingStream = null;
-            _pendingPlayAction = null;
+            ClearPendingDelay();
             long reservation = ++_generation;
             _reservedId = request.RequestId;
             return stream =>
@@ -109,11 +107,8 @@ internal sealed class WorldSoundChannel
                     _pendingStream = stream;
                     return;
                 }
-                _pendingDelayedStart = false;
-                _pendingDelayRemaining = 0;
-                _pendingStream = null;
                 var play = _pendingPlayAction;
-                _pendingPlayAction = null;
+                ClearPendingDelay();
                 play?.Invoke(stream);
             };
         }
@@ -162,10 +157,7 @@ internal sealed class WorldSoundChannel
             if (_pendingDelayRemaining <= 1e-6 && _pendingStream is { } readyStream)
             {
                 var play = _pendingPlayAction;
-                _pendingDelayedStart = false;
-                _pendingDelayRemaining = 0;
-                _pendingStream = null;
-                _pendingPlayAction = null;
+                ClearPendingDelay();
                 play?.Invoke(readyStream);
             }
             return;
@@ -223,10 +215,7 @@ internal sealed class WorldSoundChannel
             _cancelStart?.Invoke();
             _cancelStart = null;
             _sceneDelay = 0;
-            _pendingDelayedStart = false;
-            _pendingDelayRemaining = 0;
-            _pendingStream = null;
-            _pendingPlayAction = null;
+            ClearPendingDelay();
         }
         if (!active) return requestId != 0 && cancelledReserved;
         _clock = null;
@@ -248,5 +237,13 @@ internal sealed class WorldSoundChannel
         Stop();
         _flat.QueueFree();
         _spatial.QueueFree();
+    }
+
+    private void ClearPendingDelay()
+    {
+        _pendingDelayedStart = false;
+        _pendingDelayRemaining = 0;
+        _pendingStream = null;
+        _pendingPlayAction = null;
     }
 }

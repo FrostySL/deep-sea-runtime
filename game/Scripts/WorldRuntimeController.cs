@@ -404,8 +404,12 @@ public sealed class WorldRuntimeController : IScriptWorldHost
 
     private void OnForcedPlayerMoveRequested(ForcedPlayerMoveRequest req)
     {
+        CancelForcedPlayerMove();
         if (_forcedPlayerMove.Begin(req))
+        {
+            if (req.ActionRef > 0) _actionWaits.RecordForcedMoveStarted(req.ActionRef);
             return;
+        }
         ForcedPlayerMoveRequested?.Invoke(req);
         if (req.ActionRef > 0)
             _actionWaits.RecordForcedMoveCompleted(req.ActionRef);
