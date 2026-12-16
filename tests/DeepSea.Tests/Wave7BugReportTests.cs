@@ -241,6 +241,29 @@ internal static class Wave7BugReportTests
                 Repro.MapName: "1-Welcome.bsm", Nearby.Doors.Count: 1, Events.RecentWorldMessages.Count: 1 } &&
             json.Contains("\n  \"", StringComparison.Ordinal) && !json.Contains('\r') &&
             !json.Contains("SyntheticReporter", StringComparison.Ordinal), null);
+
+        check("wave7_bug_report_legacy_without_camera",
+            restored is { Repro.ActiveCamera: null } &&
+            !json.Contains("\"ActiveCamera\"", StringComparison.Ordinal) &&
+            !markdown.Contains("## Active viewport camera", StringComparison.Ordinal), null);
+
+        foreach (bool sameNode in new[] { true, false })
+        {
+            var camera = new BugReportCameraPose(9.25f, -8.5f, 7.75f, 80, -12, 15, 64, sameNode);
+            var sample = snapshot with { Repro = snapshot.Repro with { ActiveCamera = camera } };
+            string output = BugReportMarkdownBuilder.BuildMarkdown(sample);
+            string data = BugReportMarkdownBuilder.SerializeDiagnosticsJson(sample);
+            var roundTrip = JsonSerializer.Deserialize<BugReportSnapshot>(data, jsonOptions);
+            check($"wave7_bug_report_active_camera_{sameNode}",
+                roundTrip is not null && roundTrip.Repro.ActiveCamera == camera &&
+                (roundTrip.Repro with { ActiveCamera = null }) == sanitized.Repro &&
+                roundTrip.Raycast == sanitized.Raycast &&
+                output.Contains("9.25, -8.50, 7.75", StringComparison.Ordinal) &&
+                output.Contains("80.00 / -12.00 / 15.00", StringComparison.Ordinal) &&
+                output.Contains("FOV (degrees)** `64`", StringComparison.Ordinal) &&
+                output.Contains($"Using player camera** {(sameNode ? "Yes" : "No")}", StringComparison.Ordinal) &&
+                !data.Contains("SyntheticReporter", StringComparison.Ordinal), null);
+        }
     }
 
     private static void CheckGitHubIssueUrl(Action<string, bool, string?> check)
