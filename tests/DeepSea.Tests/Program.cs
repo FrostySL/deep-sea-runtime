@@ -294,14 +294,45 @@ internal static class Program
             nameof(ActiveWeaponKind.Wrench), [], [], [], [], null, null,
             InventorySnapshot: inventory, ScriptedHandSnapshot: hands);
         var json = JsonSerializer.SerializeToNode(save)!.AsObject();
-        var restored = json.Deserialize<PlayerSaveState>();
+        var restored = QuickSaveReader.Read(json.ToJsonString());
         check("wave6_player_save_roundtrips_both_snapshots",
             restored?.InventorySnapshot is not null && restored.ScriptedHandSnapshot == hands &&
             JsonNode.DeepEquals(json, JsonSerializer.SerializeToNode(restored)), null);
 
+        static bool Rejects(string input)
+        {
+            try { QuickSaveReader.Read(input); }
+            catch (JsonException) { return true; }
+            return false;
+        }
+
+        check("quicksave_rejects_empty", Rejects(""), null);
+        check("quicksave_rejects_null", Rejects("null"), null);
+        check("quicksave_rejects_truncated", Rejects("{"), null);
+        check("quicksave_rejects_blank_map", Rejects(JsonSerializer.Serialize(save with { MapName = "  " })), null);
+
+        void CheckRequired(JsonObject fields, string field)
+        {
+            var value = fields[field];
+            fields.Remove(field);
+            check($"quicksave_rejects_missing_{field}", Rejects(json.ToJsonString()), null);
+            fields[field] = null;
+            check($"quicksave_rejects_null_{field}", Rejects(json.ToJsonString()), null);
+            fields[field] = value;
+        }
+
+        CheckRequired(json, nameof(save.MapName));
+        CheckRequired(json, nameof(save.UnlockedDoors));
+        CheckRequired(json, nameof(save.OpenedDoors));
+        CheckRequired(json, nameof(save.CollectedPickups));
+        CheckRequired(json, nameof(save.TriggeredOnceZones));
+        var inventoryJson = json[nameof(save.InventorySnapshot)]!.AsObject();
+        CheckRequired(inventoryJson, nameof(inventory.OwnedPlasmids));
+        CheckRequired(inventoryJson, nameof(inventory.ItemCounts));
+
         json.Remove(nameof(PlayerSaveState.InventorySnapshot));
         json.Remove(nameof(PlayerSaveState.ScriptedHandSnapshot));
-        var legacy = json.Deserialize<PlayerSaveState>();
+        var legacy = QuickSaveReader.Read(json.ToJsonString());
         check("wave6_legacy_player_save_defaults_both_snapshots_to_null",
             legacy is { MapName: "FixtureMap", Health: 75, InventorySnapshot: null, ScriptedHandSnapshot: null }, null);
     }
