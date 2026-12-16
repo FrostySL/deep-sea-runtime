@@ -240,6 +240,7 @@ internal static class Program
         LighthousePolishTests.RunUnit(Check);
         RaptureRevealVisualsTests.RunUnit(Check);
         AudioTimingAndFilteringTests.RunUnit(Check);
+        SoundMarkerAndAmbientTests.RunUnit(Check);
         CheckWave6SaveRoundtrip(Check);
         if (data is not null)
         {
@@ -274,6 +275,7 @@ internal static class Program
             LighthousePolishTests.RunGameData(data.OriginalRoot, Check);
             RaptureRevealVisualsTests.RunGameData(data.OriginalRoot, Check);
             AudioTimingAndFilteringTests.RunGameData(data.OriginalRoot, Check);
+            SoundMarkerAndAmbientTests.RunGameData(data.OriginalRoot, Check);
         }
 
         Console.WriteLine($"Result: {passed} passed, {failed} failed.");

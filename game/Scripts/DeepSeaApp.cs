@@ -584,6 +584,7 @@ public partial class DeepSeaApp : Node3D
         string localizedMapPath = Path.Combine(_originalRoot, "Content", "Maps", Path.GetFileNameWithoutExtension(mapPath) + "_int.bsm");
         _audio.OnMapLoaded(data.MapName, data.Package, File.Exists(localizedMapPath) ? localizedMapPath : null,
             _worldRuntime.EffectsCatalog);
+        _audio.PrewarmSoundMarkerStreams(data.SoundZones);
 
         _nextInjectedEventIndex = 0;
         if (pendingRestore is null && (!IsTimedCapture || _runIntroOnLoad || hasPlaytest))
