@@ -21,8 +21,9 @@ Select every type that applies. For an engine or importer refactor, also select 
 
 <!-- Describe what you observed on the merge base before this change.
      For a visual change, choose one form of evidence for both revisions.
-     For media, attach a shareable before image or link to the before segment of a comparison clip.
-     Synthetic image pairs are welcome. Use ./scripts/capture-pr.ps1 for repeatable in-game captures.
+     Prefer a named synthetic test. Keep local gameplay captures and full reports private.
+     For media, link a before image or clip segment made with original or licensed material.
+     Use ./scripts/capture-pr.ps1 for repeatable local checks.
      For synthetic test output, run the named test on the merge base. Add the following line outside
      this comment, replacing both placeholders with the test name and the result you actually observed.
      Test evidence: <test name> | <observed result>

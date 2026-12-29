@@ -45,7 +45,7 @@ body:
     id: evidence_plan
     attributes:
       label: Before-and-after evidence plan
-      description: Describe the operation, texture mode and test or matched captures for 0-Lighthouse.bsm, 1-Welcome.bsm and 1-Medical.bsm. For map-independent work, explain why and how you will verify the change.
+      description: Describe the operation, texture mode and scenery setting for 0-Lighthouse.bsm, 1-Welcome.bsm and 1-Medical.bsm. Prefer a named synthetic test for visual comparisons. For map-independent work, explain why and how you will verify the change.
     validations:
       required: true
   - type: checkboxes

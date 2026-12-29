@@ -27,7 +27,7 @@ Submit work you have the right to license under GPL version 3 only. Identify the
 
 For new readers, tables, text, shaders, generated resources and tools, describe how you obtained the information and what you wrote or reused. Cite the applicable specification or upstream revision and explain how you checked it. Distinguish tools used locally from components or output shipped to players. Check permission for each use, including publication of test evidence. Keep private research and game content out of AI prompts.
 
-Prefer a short reproduction with synthetic inputs. When exact lookup names or observed values are necessary, explain what would go untested without them. Review screenshots for spoilers and identifying details. Crop or redact before sharing and keep full reports, saves and raw logs private.
+Prefer a short reproduction with synthetic inputs. When exact lookup names or observed values are necessary, explain what would go untested without them. Keep gameplay captures, full reports, saves and raw logs private. For public demonstrations, use original examples or material explicitly licensed for publication. Credit its source and include the required notices.
 
 ## Evidence required for review
 
@@ -35,11 +35,11 @@ Every PR needs a clear before-and-after comparison and local verification so rev
 
 | Change | What to show |
 | --- | --- |
-| Visuals, animation, UI or player-facing gameplay | Link a matched pair of screenshots (including synthetic images) or the corresponding time ranges in a comparison clip. Alternatively, report the result of the same named synthetic test in both sections. Include all three map observations with either form of evidence. |
+| Visuals, animation, UI or player-facing gameplay | Prefer results from the same named synthetic test in both sections. You can also link matched images or time ranges in a comparison clip made with synthetic or licensed material. Include observations from all three maps in either case. |
 | Parsers, engine logic, scripting, AI, audio or save/load | Name the unit or integration check and its input. Show the result before and after, and record observations for all three maps. |
 | Documentation, CI or map-independent tooling | Exercise the changed instruction, job or tool before and after and show what happened. |
 
-For a visual comparison, put the link to each view in its corresponding section. Use `./scripts/capture-pr.ps1` with PowerShell 7.2 or later for repeatable captures. Match the map, camera pose, field of view, input, frame, renderer, resolution, texture mode and decorative scenery setting. Upload only media you have the right to share to the GitHub PR description. Keep screenshots, clips and other binaries out of Git.
+For a visual comparison, put the link to each shareable view in its corresponding section. Use `./scripts/capture-pr.ps1` with PowerShell 7.2 or later for repeatable local checks. Match the map, camera pose, field of view, input, frame, renderer, resolution, texture mode and decorative scenery setting. Upload only media you have the right to share to the GitHub PR description. Keep screenshots, clips and other binaries out of Git.
 
 For a visual PR using synthetic test evidence, enter one line in **Before** and one in **After** using `Test evidence: <test name> | <observed result>`. Use the identical test name in both lines and give a measured value, actual output or specific failure you observed on each revision.
 
