@@ -4,7 +4,9 @@
 
 ## What changed and why? <!-- ds:summary -->
 
-<!-- Describe the problem, who encounters it, and the base-game behavior or project workflow this change supports. -->
+<!-- Describe the problem, who encounters it, and the base-game behavior or project workflow this change supports.
+     For new material, summarize the method, sources, licenses and notices, including generated output and tools.
+     Explain why exact data is needed when a synthetic fixture would miss a regression. Keep private records out. -->
 
 ## Change types <!-- ds:kinds -->
 
@@ -31,7 +33,7 @@ Select every type that applies. For an engine or importer refactor, also select 
 
 <!-- Repeat the same case on this branch and describe the observed result.
      For media, attach the matching after image or link to the after segment of the comparison clip.
-     Match the map, camera pose, FOV, input, frame, renderer, resolution and texture settings.
+     Match the map, camera pose, FOV, input, frame, renderer, resolution, texture mode and decorative scenery setting.
      For synthetic test output, rerun the same test on the PR head. Add the following line outside
      this comment with the identical test name and the value, output or failure observed on this revision.
      Test evidence: <test name> | <observed result>
