@@ -48,7 +48,7 @@ Select every type that applies. For an engine or importer refactor, also select 
      relevant output and exit status. Distinguish maintainer playtesting, Codex or contributor checks,
      and CI. Record the applicable build and test runs, including ./scripts/test.ps1 -Mode UnitOnly and,
      for game-data changes, ./scripts/test.ps1 -Mode WithGameData. Include the OS, renderer and versions.
-     For captures, record the shot settings and whether you enabled the Remastered texture overlay.
+     For captures, record the shot settings, texture mode and decorative scenery setting.
      Share short, redacted results you can publish. -->
 
 - Diff reviewed by:

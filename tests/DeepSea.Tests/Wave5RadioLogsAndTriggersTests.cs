@@ -8,7 +8,7 @@ namespace DeepSea.Tests;
 internal static class Wave5RadioLogsAndTriggersTests
 {
     private static readonly RadioLogDefinition Radio = new("OperatorRadio", "Designer.OperatorRadio", "operator_radio",
-        "LT_Quest", "Operator", "Panel Inspection", true);
+        "LT_Quest", "TestEcho", "Fixture Playback", true);
 
     public static void RunUnit(Action<string, bool, string?> check)
     {
@@ -86,7 +86,7 @@ internal static class Wave5RadioLogsAndTriggersTests
         runtime.Advance(0.5);
         director.UpdateViewTriggers(0.1f, Vector3.Zero, Vector3.UnitZ);
         check("wave5_give_radio_dispatches_playback_and_waits",
-            playback is [{ EffectTag: "operator_radio", SpeakerName: "Operator", FriendlyTitle: "Panel Inspection",
+            playback is [{ EffectTag: "operator_radio", SpeakerName: "TestEcho", FriendlyTitle: "Fixture Playback",
                 ClassName: "OperatorRadio" }] && host.Unhandled.Count == 0 && host.WaitRequests == 1 &&
             !director.IsQuestLogFinished() && !director.IsQuestLogFinished("OPERATOR_RADIO") &&
             !director.IsQuestLogFinished("Designer.OperatorRadio") && director.IsQuestLogFinished("Diary"), null);

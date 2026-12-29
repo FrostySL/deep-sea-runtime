@@ -17,6 +17,7 @@ internal static class Wave10FoundationTests
         CheckAtmosphereDirector(check);
         CheckLevelScriptRuntimeWave1(check);
         CheckSceneChoreographyPawnPhysicsRootMotion(check);
+        CheckCombatDescription(check);
         CheckCutsceneDirectorMovies(check);
         CheckSaveStateVolumeSnapshotRoundtrip(check);
     }
@@ -454,6 +455,29 @@ internal static class Wave10FoundationTests
             observed[2].ExplicitEnableRootMotionWhenPhysicsDisabled == false &&
             !observed[2].EnableRootMotionWhenPhysicsDisabled,
             $"count={observed.Count}");
+    }
+
+    private static void CheckCombatDescription(Action<string, bool, string?> check)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            PlasmidIniConfig Read(string fields)
+            {
+                WriteSyntheticConfigIniIbf(path, [("Plasmids.ini", "[ShockGame.ElectricBolt]\nFriendlyName=Fixture\n" + fields)]);
+                return new ConfigIniArchive(path).ReadCoreCombatConfigs().ElectroBolt;
+            }
+
+            var missing = Read("");
+            check("config_missing_description_preserves_combat_defaults",
+                missing is { SectionName: "ShockGame.ElectricBolt", FriendlyName: "Fixture",
+                    Description: "Briefly stuns the target with electricity.", EveCost: 25f, StunSeconds: 3.5f, Damage: 18f }, null);
+            check("config_supplied_description_retains_newline_handling",
+                Read("Description=First\\nsecond") == (missing with { Description = "First second" }), null);
+            check("config_explicit_empty_description_stays_empty",
+                Read("Description=") == (missing with { Description = "" }), null);
+        }
+        finally { File.Delete(path); }
     }
 
     private static void CheckCutsceneDirectorMovies(Action<string, bool, string?> check)
