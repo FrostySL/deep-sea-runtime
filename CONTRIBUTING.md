@@ -2,7 +2,7 @@
 
 Contributions are welcome, including AI-assisted work. Focus each PR on a change you can explain and demonstrate.
 
-Mainline recreates the original PC base game. A proposal should identify the campaign behavior it restores or the part of the engine, tooling or documentation it improves. Rendering improvements can use the optional Remastered texture overlay. Immersive controls, dual-wield combat, custom modes, custom campaigns and gameplay overhauls belong in separate GPLv3 forks.
+Mainline recreates the original PC base game. A proposal should identify the campaign behavior it restores or the part of the engine, tooling or documentation it improves. Rendering improvements can use optional Remastered textures and opt-in decorative scenery. Both are visual only. Immersive controls, dual-wield combat, custom modes, custom campaigns and gameplay overhauls belong in separate GPLv3 forks.
 
 Use English for code, identifiers, comments, UI, command output, documentation, commit messages, issues, pull requests and reviews. Preserve the spelling of on-disk identifiers required to read game data.
 
@@ -25,6 +25,10 @@ Count additions **plus** deletions. The limits apply to bug fixes, features and 
 
 Submit work you have the right to license under GPL version 3 only. Identify the source, license and required notices of third-party material. Treat installed games as read-only. Keep proprietary source, decompiler output, game files, extracted assets, SDK binaries and generated caches out of commits and attachments. Create synthetic test inputs from scratch. Direct questions about the origin of code or assets to the maintainer privately. [Reporting policy](SECURITY.md)
 
+For new readers, tables, text, shaders, generated resources and tools, describe how you obtained the information and what you wrote or reused. Cite the applicable specification or upstream revision and explain how you checked it. Distinguish tools used locally from components or output shipped to players. Check permission for each use, including publication of test evidence. Keep private research and game content out of AI prompts.
+
+Prefer a short reproduction with synthetic inputs. When exact lookup names or observed values are necessary, explain what would go untested without them. Review screenshots for spoilers and identifying details. Crop or redact before sharing and keep full reports, saves and raw logs private.
+
 ## Evidence required for review
 
 Every PR needs a clear before-and-after comparison and local verification so reviewers can see what changed and reproduce the result. Keep the template's section markers. Run the same scenario before and after your change and record the expected and observed results in **Before** and **After**.
@@ -35,7 +39,7 @@ Every PR needs a clear before-and-after comparison and local verification so rev
 | Parsers, engine logic, scripting, AI, audio or save/load | Name the unit or integration check and its input. Show the result before and after, and record observations for all three maps. |
 | Documentation, CI or map-independent tooling | Exercise the changed instruction, job or tool before and after and show what happened. |
 
-For a visual comparison, put the link to each view in its corresponding section. Use `./scripts/capture-pr.ps1` with PowerShell 7.2 or later for repeatable captures. Match the map, camera pose, field of view, input, frame, renderer, resolution and texture settings. Upload only media you have the right to share to the GitHub PR description. Keep screenshots, clips and other binaries out of Git.
+For a visual comparison, put the link to each view in its corresponding section. Use `./scripts/capture-pr.ps1` with PowerShell 7.2 or later for repeatable captures. Match the map, camera pose, field of view, input, frame, renderer, resolution, texture mode and decorative scenery setting. Upload only media you have the right to share to the GitHub PR description. Keep screenshots, clips and other binaries out of Git.
 
 For a visual PR using synthetic test evidence, enter one line in **Before** and one in **After** using `Test evidence: <test name> | <observed result>`. Use the identical test name in both lines and give a measured value, actual output or specific failure you observed on each revision.
 

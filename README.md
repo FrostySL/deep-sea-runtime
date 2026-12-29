@@ -5,15 +5,15 @@
 [![.NET 10](https://img.shields.io/badge/.NET-10%20LTS-512BD4.svg)](global.json)
 [![Godot 4.7.2 .NET](https://img.shields.io/badge/Godot-4.7.2%20.NET-478CBF.svg)](toolchain.json)
 
-Deep Sea Runtime is an independent open-source C# engine rewrite for the original BioShock (2007) PC campaign. It reads maps, scripts, textures and sound directly from your own installation and renders scenes with Godot's Forward+ renderer, physically based materials, volumetric fog and animated water.
+Deep Sea Runtime is an unofficial, independent C# engine for the original BioShock (2007) PC campaign. It reads maps, scripts, textures and sound directly from your own installation and renders scenes with Godot's Forward+ renderer, physically based materials, volumetric fog and animated water.
 
-> **Work in progress:** Campaign support is under active development. The opening of `1-Welcome.bsm`—from the Bathysphere arrival through opening the first tunnel door with Electro Bolt—is playable in the [**Welcome Showcase – Windows Preview**](https://github.com/FrostySL/deep-sea-runtime/releases/tag/welcome-preview-2026-12-04) using your own BioShock (2007) PC installation. `0-Lighthouse.bsm`, `1-Welcome.bsm` and `1-Medical.bsm` load and render with both original textures and the optional Remastered high-resolution texture overlay, while several gameplay systems and controls remain early prototypes. See [Testing Guide & Known Issues (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113) to try it or help test.
+> **Work in progress:** Build from source on [Windows](#quick-start-on-windows-x64) or [Linux](#linux-x64) and use your own BioShock (2007) PC installation. The Windows preview has been retired. Lighthouse, Welcome and Medical load with original or Remastered textures. For playable sections and known issues, see the [testing guide (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113).
 
 ![Kashmir Restaurant Art-Deco Doors and Clock rendered in Deep Sea Runtime (1-Welcome.bsm)](https://github.com/user-attachments/assets/42c780c2-1207-4ebf-b412-e0223f1e0755)
 
 ## Showcase
 
-*Captured directly in Deep Sea Runtime (Godot 4.7.2 .NET, Forward+ / Vulkan, 1440×900) from locally installed original campaign maps with the optional Remastered high-resolution texture overlay. No game assets are stored in this repository.*
+*Captured in Deep Sea Runtime (Godot 4.7.2 .NET, Forward+ / Vulkan, 1440×900) from locally installed original campaign maps with the optional Remastered high-resolution texture overlay. The images show content from those installations.*
 
 | Welcome — Plasmids Neon Staircase (`1-Welcome.bsm`) | Welcome — Gatherer's Garden Balcony (`1-Welcome.bsm`) |
 | --- | --- |
@@ -28,10 +28,10 @@ Deep Sea Runtime is an independent open-source C# engine rewrite for the origina
 | Area | Status | Notes |
 | --- | --- | --- |
 | Package, BSP, StaticMesh & SkeletalMesh loaders | Implemented | Generic UE 141/56 readers across campaign maps (no hardcoded map controllers). |
-| Textures & optional Remastered overlay | Implemented | Native DXT VRAM upload from original `.blk` archives, optional Remastered HiRes textures and opt-in decorative scenery. Skeletal scenery renders in its rest pose. |
+| Textures & optional Remastered overlay | Implemented | Native DXT VRAM upload from original `.blk` archives, optional Remastered HiRes textures and opt-in decorative scenery. Supported skeletal props animate, with a rest pose fallback. |
 | Forward+ PBR, atmosphere & animated water | Implemented | Automatic UE2.5-to-PBR translation, ZoneInfo fog/atmosphere, volumetric fog and refraction water. |
 | Audio, saves & core scripting foundation | Implemented | `FSB3` / embedded audio decoding, JSON quicksave/quickload (`user://saves/`), generic VengeanceScript execution and AI pathing core. |
-| Weapon & plasmid controls, HUD & menus | Prototype / Placeholder | Temporary hand-switching (`Right-click` / `Q`), starter weapon hotkeys (`1`/`2`) and minimal HUD are drafts until original weapon/plasmid wheel, inventory and UI parity are implemented. |
+| Weapon & plasmid controls, HUD & menus | In progress | See [gameplay controls](#gameplay-controls) for hand switching, hotkeys and the selection list. Inventory and HUD support is incomplete. |
 | Character & viewmodel animations | In progress | Native Havok 4.1 skeletal decoding plays animations directly from the installed 2007 game (#76); broader campaign playback coverage remains tracked in #3. |
 | Full campaign progression & AI parity | In progress | `1-Welcome.bsm` is playable through opening the first tunnel door; campaign progress is tracked across [level milestones](https://github.com/FrostySL/deep-sea-runtime/milestones) and [testing guide #113](https://github.com/FrostySL/deep-sea-runtime/issues/113). |
 
@@ -39,15 +39,17 @@ Deep Sea Runtime is an independent open-source C# engine rewrite for the origina
 
 You need a legally acquired copy of the original PC game to play. The engine ships without game files. A separate BioShock Remastered installation can supply high-resolution textures and additional decorative scenery. Campaign maps, gameplay, collision and audio come from the original 2007 game. Both installations are read-only inputs.
 
-Deep Sea Runtime is written from scratch in C# and Godot by reading the original package and asset formats and matching observed behavior. Contributions must be independently written or come from a verifiable source with a compatible license. Proprietary source code, decompiler output and extracted game assets have no place in the repository. The game and its assets belong to their respective rights holders. Deep Sea Runtime has no affiliation with or endorsement from 2K Games or Take-Two Interactive.
+The C# readers interpret the installed package formats. Regression tests compare the runtime's behavior with expectations using synthetic inputs and, for local campaign checks, installed data. Contributions must be independently written or come from a verifiable source with a compatible license. Keep proprietary source code, decompiler output and extracted game assets out of the repository. The game and its assets belong to their respective rights holders. Deep Sea Runtime has no affiliation with or endorsement from 2K Games or Take-Two Interactive.
 
 **Mainline targets the base game only.** Faithful movement, combat, plasmids, scripts, AI, sound and saves are in scope, as are rendering improvements that preserve campaign behavior. Immersive controls, dual-wield combat, custom modes, custom campaigns and gameplay overhauls belong in separate GPLv3 forks.
 
 Authored skeletal animations are decoded natively from the installed BioShock (2007) game data (#76), with procedural motion acting as a fallback where native playback is not yet covered (#3).
 
-## Try the Windows x64 preview (no dev tools needed)
+## December 2026 preview
 
-Download `DeepSeaRuntime-windows-x64.zip` and its `.sha256` checksum from [**Welcome Showcase – Windows Preview (`welcome-preview-2026-12-04`)**](https://github.com/FrostySL/deep-sea-runtime/releases/tag/welcome-preview-2026-12-04). Extract the archive, run `DeepSeaRuntime.exe`, select your local BioShock (2007) PC folder if needed and click **Play Welcome**. Press `Esc` to pause or quit, and press `F10` to capture diagnostics and report differences against the original game. See [Testing Guide, Known Issues & Where to Start (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113) for preview boundaries and known findings.
+The Windows download has been retired. The [source, build scripts and license for the 4 December preview](https://github.com/FrostySL/deep-sea-runtime/tree/06a2d528bbd5c40c2c52071d6ad0fd143c362e1d) remain available. Earlier descriptions of that build as “clean-room” did not establish a formal separation process.
+
+In that preview, confirming **Open GitHub Issue** sends detailed report fields to GitHub in the browser address before you submit an issue. To share less, use **Save Report** locally and write a short reproduction yourself. Keep the report folder and saves private.
 
 ## Quick start on Windows x64
 
@@ -61,6 +63,8 @@ Run these commands from the repository root. Bootstrap downloads the pinned Godo
 ./scripts/test.ps1 -Mode UnitOnly -Configuration Release
 ```
 
+Run `./scripts/play.ps1` to open Welcome directly. See [launcher and game data](#launcher-and-game-data) for installation settings.
+
 ### Linux x64
 
 The same scripts run natively on Linux x64 with [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/install-other-linux) (`pwsh`), the .NET 10 SDK, `curl` and a Vulkan driver. Bootstrap downloads the pinned Linux build of Godot 4.7.2 .NET (`engineLinux` in [toolchain.json](toolchain.json)) and checks its SHA-256. **Vulkan is the Linux default** and `-Driver d3d12` is rejected. Steam installations under `$XDG_DATA_HOME/Steam` (default `~/.local/share/Steam`), `~/.steam/steam` and Flatpak Steam (`~/.var/app/com.valvesoftware.Steam/.local/share/Steam`) are discovered automatically. Otherwise, set `DEEPSEA_ORIGINAL_ROOT`. Linux paths are case-sensitive, so `DEEPSEA_ORIGINAL_ROOT` must name the folder that contains `Content/Maps` with exactly that spelling. The window check (`verify-window.ps1`) and Windows packaging remain Windows-only.
@@ -72,7 +76,11 @@ pwsh ./scripts/test.ps1 -Mode UnitOnly -Configuration Release
 DEEPSEA_ORIGINAL_ROOT=/path/to/BioShock pwsh ./scripts/play.ps1
 ```
 
-Starting the player without game arguments opens the launcher. It looks for the original BioShock (2007) PC game on Steam. You can also choose the folder containing `Content/Maps`. **Play Welcome** becomes available when the required files pass the checks. With Remastered textures enabled, select **Add Remastered decorative scenery** to show extra props from the Remastered maps. Scenery defaults to off. The launcher remembers your folders and visual settings in `user://launcher.cfg`.
+### Launcher and game data
+
+Starting the player without game arguments opens the launcher. It looks for the original BioShock (2007) PC game on Steam. You can also choose the folder containing `Content/Maps`. **Play Welcome** checks selected maps, bulk files, configuration and audio. Other files may still be needed later. You can play offline with the required local files. A Remastered installation alone cannot supply the original campaign.
+
+On first use the launcher enables Remastered textures when a suitable installation is available. Clear **Use Remastered textures** for original visuals. With textures enabled, select **Add Remastered decorative scenery** to show extra props from matching Remastered maps. Scenery defaults to off. The launcher remembers your folders and visual settings in `user://launcher.cfg`.
 
 The command-line tools also discover Steam installations automatically. To select an installation explicitly, set its variable in the same PowerShell session.
 
@@ -93,7 +101,7 @@ $env:DEEPSEA_ORIGINAL_ROOT = Read-Host 'Original game installation folder'
 ./scripts/play.ps1 -Map 1-Medical.bsm -Driver vulkan -RemasteredScenery
 ```
 
-Quicksaves go to `user://saves/` in Godot's per-user data directory. To see the inspector commands, list the installed maps, or run the full local test suite against game data, use the corresponding command below. The data suite needs a complete original installation. To exercise the high-resolution texture overlay, set `DEEPSEA_REMASTERED_ROOT` to your Remastered installation.
+Quicksaves go to `user://saves/` in Godot's per-user data directory. To see the inspector commands, list the installed maps, or run the full local test suite against game data, use the corresponding command below. Keep raw inspector output private. The `WithGameData` command below needs a complete original installation and an explicit `DEEPSEA_ORIGINAL_ROOT`. To exercise the high-resolution texture overlay, set `DEEPSEA_REMASTERED_ROOT` to your Remastered installation.
 
 ```powershell
 ./scripts/inspect.ps1
