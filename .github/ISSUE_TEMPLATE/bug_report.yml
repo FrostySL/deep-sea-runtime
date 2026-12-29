@@ -50,16 +50,9 @@ body:
     id: actual
     attributes:
       label: Observed result
-      description: Describe what happened, how often, and any error message.
+      description: Describe what happened, how often, and any error message. Keep gameplay screenshots private. For visual issues, describe what you saw and where.
     validations:
       required: true
-  - type: textarea
-    id: screenshot
-    attributes:
-      label: Screenshot (optional)
-      description: Only attach a screenshot if it helps and you have the right to share it. Review it first and crop or redact unrelated or sensitive details.
-    validations:
-      required: false
   - type: textarea
     id: logs
     attributes:

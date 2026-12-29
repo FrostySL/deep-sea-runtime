@@ -9,19 +9,13 @@ Deep Sea Runtime is an unofficial, independent C# engine for the original BioSho
 
 > **Work in progress:** Build from source on [Windows](#quick-start-on-windows-x64) or [Linux](#linux-x64) and use your own BioShock (2007) PC installation. The Windows preview has been retired. Lighthouse, Welcome and Medical load with original or Remastered textures. For playable sections and known issues, see the [testing guide (#113)](https://github.com/FrostySL/deep-sea-runtime/issues/113).
 
-![Kashmir Restaurant Art-Deco Doors and Clock rendered in Deep Sea Runtime (1-Welcome.bsm)](https://github.com/user-attachments/assets/42c780c2-1207-4ebf-b412-e0223f1e0755)
+## How a map loads
 
-## Showcase
+1. The [package reader](src/DeepSea.Packages/BsmLevel.cs) loads a level from the original PC installation and resolves its geometry, materials and textures.
+2. The [scene builder](game/Scripts/GodotLevelBuilder.cs) creates the Godot scene. With the optional Remastered overlays enabled, it can use higher-resolution textures and add decorative scenery.
+3. The [script runtime](src/DeepSea.Core/LevelScriptRuntime.cs) runs campaign logic independently of Godot. The Godot adapter handles input, rendering and audio.
 
-*Captured in Deep Sea Runtime (Godot 4.7.2 .NET, Forward+ / Vulkan, 1440×900) from locally installed original campaign maps with the optional Remastered high-resolution texture overlay. The images show content from those installations.*
-
-| Welcome — Plasmids Neon Staircase (`1-Welcome.bsm`) | Welcome — Gatherer's Garden Balcony (`1-Welcome.bsm`) |
-| --- | --- |
-| ![Plasmids Neon Staircase](https://github.com/user-attachments/assets/ac339714-f2b5-442e-bccd-5e128339b0a5) | ![Gatherer's Garden Balcony](https://github.com/user-attachments/assets/168df116-4e70-49a3-85f8-339e4d81a57e) |
-
-| Medical Pavilion — Entrance Archway (`1-Medical.bsm`) | Medical Pavilion — Flooded Corridor (`1-Medical.bsm`) |
-| --- | --- |
-| ![Medical Pavilion Entrance](https://github.com/user-attachments/assets/e33e72e9-8628-4794-90c6-0adbd568f766) | ![Flooded Medical Corridor](https://github.com/user-attachments/assets/5dbba1d2-bc75-4c7d-90b8-25a9b38742eb) |
+To explore the code without game data, see the [project layout](#architecture) and run the [synthetic tests](#run-the-synthetic-tests).
 
 ## Current status
 
@@ -165,7 +159,17 @@ These bindings are temporary inspection and testing helpers for engine developme
 
 Press `F10` and enter a short title and a description of what happened. **Review GitHub Draft** shows the text that **Open GitHub Draft** will send to GitHub in a browser URL. Check the preview for private information, even after path filtering. Cancel with `Esc` to edit it. If the text exceeds the URL limit, only the empty form opens. Opening a draft can leave a browser history entry. You choose whether to submit it on GitHub.
 
-**Save Report** and **Open Folder** save full diagnostics and a screenshot locally. Select the save snapshot only if you need it. **Copy Full Markdown** puts detailed text on your clipboard. Keep full reports and saves private. Share only relevant redacted lines and images you have the right to post. Check the entire frame for sensitive information and spoilers before sharing.
+**Save Report** and **Open Folder** save full diagnostics and a screenshot locally. Select the save snapshot only if you need it. **Copy Full Markdown** puts detailed text on your clipboard. Keep full reports, gameplay captures and saves private. Describe the steps and the observed result in text. Include only relevant, redacted log lines.
+
+## Run the synthetic tests
+
+From the repository root, use PowerShell 7 with the .NET 10 SDK. This suite generates test inputs locally and runs without Godot or either game installation.
+
+```powershell
+./scripts/test.ps1 -Mode UnitOnly -Configuration Release
+```
+
+For a public demonstration, use a small example you created or have permission to publish. The [contribution guide](CONTRIBUTING.md#evidence-required-for-review) explains how to report a visual change with paired test results.
 
 ## Architecture
 

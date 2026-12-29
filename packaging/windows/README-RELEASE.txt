@@ -26,8 +26,8 @@ Keep the full report, clipboard copy and save private.
 Review GitHub Draft previews the text. Remove private details before you
 choose Open GitHub Draft. That sends the displayed fields in a browser URL
 before you submit the issue. No files are attached. If the draft is too
-long, only the empty form opens. Share only relevant redacted details and
-images you have the right to post.
+long, only the empty form opens. Describe the problem in text. Keep gameplay
+screenshots private and share only relevant, redacted details.
 
 This unsigned preview may trigger a Windows SmartScreen warning. To check a
 download, run the following in Command Prompt beside the ZIP and compare the
