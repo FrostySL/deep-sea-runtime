@@ -14,8 +14,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = "data_DeepSea.Game_windows_x86_64/"
-SHADERS = ("LightBeam Modulate PbrAdditive PbrCutout PbrOpaque PbrOpaque2S "
-           "PbrTransparent Refraction ScreenDepthOfField Water").split()
+SHADERS = ("HighlightOutline LensDroplets LightBeam Modulate OceanSurface "
+           "ParticleAdd ParticleAddLit ParticleAlpha ParticleAlphaLit ParticleDistortion "
+           "PbrAdditive PbrCutout PbrOpaque PbrOpaque2S PbrTransparent PbrTransparent2S "
+           "Projector35mm Refraction ScreenDepthOfField UnderwaterPostFx Water "
+           "WaveRefraction WeatherParticle").split()
 PRIVATE_PATH_PATTERN = re.compile(r":[/\\]+users[/\\]+|(?<![a-z0-9._-])\.[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+[/\\]",
                                   re.ASCII | re.IGNORECASE)
 
@@ -28,6 +31,10 @@ def require(condition, message):
 def compare_inventory(actual, expected, label):
     missing, extra = sorted(expected - actual), sorted(actual - expected)
     require(not missing and not extra, f"{label}: missing {missing}, unexpected {extra}")
+
+
+def fail_shader_scan(error):
+    raise ValueError("Cannot inventory shader sources") from error
 
 
 def check_pck(data, game, version):
@@ -67,11 +74,16 @@ def check_pck(data, game, version):
         name = path.relative_to(game).as_posix()
         require(packed.get(name) == b"\n", f"Missing export stub or bundled C# source: {name}")
         expected.add(name)
-    for shader in SHADERS:
-        name = f"shaders/{shader}.gdshader"
-        require(packed.get(name) == (game / name).read_bytes(), f"Shader mismatch: {name}")
-        expected.add(name)
+    # Discovery detects drift. Only the reviewed list authorizes export.
+    required_shaders = {f"shaders/{shader}.gdshader" for shader in SHADERS}
+    source_shaders = {Path(folder, name).relative_to(game).as_posix()
+                      for folder, _, files in os.walk(game, onerror=fail_shader_scan)
+                      for name in files if name.lower().endswith(".gdshader")}
+    compare_inventory(source_shaders, required_shaders, "Shader sources")
+    expected.update(required_shaders)
     compare_inventory(set(packed), expected, "PCK resources")
+    for name in sorted(required_shaders):
+        require(packed[name] and packed[name] == (game / name).read_bytes(), f"Shader mismatch: {name}")
     require(packed[scene_path] == (game / scene_path).read_bytes() and packed["project.binary"].startswith(b"ECFG"),
             "Missing Godot scene or project settings")
     print(f"PCK: verified {count} project resources, including {len(SHADERS)} shaders.")
@@ -102,7 +114,30 @@ def contains_private_path(data, markers):
             or PRIVATE_PATH_PATTERN.search(data[1:].decode("utf-16le", errors="replace")) is not None)
 
 
-def verify(archive, game, templates, nuget):
+def check_readme(data, source_reference=None):
+    lines = [line for line in data.splitlines() if line.lstrip().startswith(b"Source for this build:")]
+    require(len(lines) == 1 and b"@SOURCE@" not in data and
+            re.fullmatch(rb"Source for this build: (?:.*[ /])?(?!0{40})[0-9a-f]{40}", lines[0]),
+            "Player README must identify one exact source revision")
+    if source_reference is not None:
+        template = (ROOT / "packaging/windows/README-RELEASE.txt").read_bytes().decode("utf-8-sig")
+        require(template.count("@SOURCE@") == 1 and
+                data == template.replace("@SOURCE@", source_reference).encode("utf-8"),
+                "Player README differs from the build template or source reference")
+
+
+def check_godot_notices(data, godot, build):
+    lines = data.splitlines()
+    version = re.escape(f"Godot Engine and GodotSharp {godot}".encode())
+    source = re.escape(f"https://github.com/godotengine/godot/tree/{build}".encode())
+    require(len(lines) >= 5 and re.match(version + rb"(?:[. -]|$)", lines[0])
+            and re.fullmatch(source + rb"[0-9a-f]*", lines[1])
+            and lines[2] == b"https://godotengine.org/license/"
+            and all(any(line.startswith(label) and line[len(label):].strip() for line in lines[3:])
+                    for label in (b"Files: ", b"License: ")), "Unexpected Godot notices")
+
+
+def verify(archive, game, templates, nuget, source_reference=None):
     pins = json.loads((ROOT / "toolchain.json").read_text())
     engine_version = pins["godotVersion"].split(".")[:3]
     godot = ".".join(engine_version)
@@ -137,11 +172,9 @@ def verify(archive, game, templates, nuget):
         data = archive.read(name)
         require(data and not contains_private_path(data, markers), f"Empty file or private path: {name}")
         if name == "README-RELEASE.txt":
-            require(b"@SOURCE@" not in data and re.search(rb"Source for this build: [^\n]*[0-9a-f]{40}\b", data),
-                    "Player README is missing the exact source revision")
+            check_readme(data, source_reference)
         if name == "notices/GODOT.txt":
-            require(data.startswith(f"Godot Engine and GodotSharp {godot}".encode()) and
-                    pins["godotVersion"].split(".")[-1].encode() in data, "Unexpected Godot notices")
+            check_godot_notices(data, godot, pins["godotVersion"].split(".")[-1])
         if name.endswith(".pck"):
             check_pck(data, game, tuple(map(int, engine_version)))
     print(f"ZIP: verified {len(names)} files, including the Godot {godot} template "
@@ -153,8 +186,9 @@ if __name__ == "__main__":
     parser.add_argument("zip", type=Path)
     parser.add_argument("--templates", type=Path, default=ROOT / "artifacts/tools/godot/templates")
     parser.add_argument("--game", type=Path, default=ROOT / "game")
+    parser.add_argument("--source-reference", help="Exact source reference inserted into the player README")
     parser.add_argument("--nuget", type=Path,
                         default=Path(os.environ.get("NUGET_PACKAGES", ROOT / "tmp/toolchain/packages")))
     args = parser.parse_args()
     with zipfile.ZipFile(args.zip) as archive:
-        verify(archive, args.game, args.templates, args.nuget)
+        verify(archive, args.game, args.templates, args.nuget, args.source_reference)

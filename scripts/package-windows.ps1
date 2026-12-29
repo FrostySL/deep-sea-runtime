@@ -75,7 +75,8 @@ try {
 
     $archive = Join-Path $build $archiveName
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $archive)
-    Invoke-Checked $PythonExecutable @((Join-Path $PSScriptRoot 'verify-windows-package.py'), $archive, '--game', $game)
+    Invoke-Checked $PythonExecutable @((Join-Path $PSScriptRoot 'verify-windows-package.py'), $archive,
+        '--game', $game, '--source-reference', $sourceReference)
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText("$archive.sha256", "$hash  $archiveName`n")
     New-Item -Type Directory -Force -Path $output | Out-Null
