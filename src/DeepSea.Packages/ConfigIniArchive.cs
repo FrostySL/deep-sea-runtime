@@ -191,7 +191,7 @@ public sealed class ConfigIniArchive
         var bolt = new PlasmidIniConfig(
             "ShockGame.ElectricBolt",
             GetString("Plasmids.ini", "ShockGame.ElectricBolt", "FriendlyName") ?? "Electro Bolt",
-            (GetString("Plasmids.ini", "ShockGame.ElectricBolt", "Description") ?? "Stuns enemies & powers mechanisms.").Replace("\\n", " "),
+            (GetString("Plasmids.ini", "ShockGame.ElectricBolt", "Description") ?? "Briefly stuns the target with electricity.").Replace("\\n", " "),
             EveCost: 25f,
             StunSeconds: 3.5f,
             Damage: 18f);

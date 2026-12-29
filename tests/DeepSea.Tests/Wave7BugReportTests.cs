@@ -248,73 +248,35 @@ internal static class Wave7BugReportTests
         var snapshot = BuildSnapshot(PrivatePath);
         string url = BugReportMarkdownBuilder.BuildGitHubIssueUrl(snapshot);
         var fields = ReadIssueFields(url);
-        string original = BugReportMarkdownBuilder.BuildGitHubIssueUrl(snapshot with
-        {
-            System = snapshot.System with { RemasteredOverlayEnabled = false }
-        });
-        check("wave7_bug_report_issue_url_matches_template_and_dropdown_values",
-            url.StartsWith(RepositoryUrl + "/issues/new?", StringComparison.Ordinal) &&
-            fields.GetValueOrDefault("template") == "bug_report.yml" &&
-            fields.GetValueOrDefault("title")?.Contains("<redacted-path>", StringComparison.Ordinal) == true &&
-            fields.GetValueOrDefault("revision")?.Contains("abc123", StringComparison.Ordinal) == true &&
-            fields.GetValueOrDefault("environment")?.Contains("Fixture GPU", StringComparison.Ordinal) == true &&
-            fields.GetValueOrDefault("maps") == "1-Welcome.bsm" &&
-            fields.GetValueOrDefault("game_data") == "Original (2007) with the Remastered texture overlay" &&
-            ReadIssueFields(original).GetValueOrDefault("game_data") == "Original (2007) with original textures" &&
-            fields.GetValueOrDefault("steps")?.Contains("--map 1-Welcome.bsm", StringComparison.Ordinal) == true &&
-            !string.IsNullOrEmpty(fields.GetValueOrDefault("actual")) && !string.IsNullOrEmpty(fields.GetValueOrDefault("logs")) &&
-            !fields.Values.Any(value => value.Contains("SyntheticReporter", StringComparison.Ordinal)), null);
+        var draft = BugReportMarkdownBuilder.BuildGitHubIssueDraft(snapshot.UserInput);
+        check("wave7_bug_report_issue_url_matches_redacted_preview",
+            url.StartsWith(RepositoryUrl + "/issues/new?", StringComparison.Ordinal) && url == draft.Url &&
+            fields.Count == 3 && fields.GetValueOrDefault("template") == "bug_report.yml" &&
+            fields.GetValueOrDefault("title") == "[Bug] Fixture title <redacted-path>" &&
+            fields.GetValueOrDefault("actual") == "Fixture observed <redacted-path>" &&
+            draft.Preview == $"Title\n{fields["title"]}\n\nObserved result\n{fields["actual"]}", null);
+        var privateReport = BuildSnapshot("LOCAL_ONLY") with { UserInput = snapshot.UserInput with { IncludeSaveSnapshot = false } };
+        check("wave7_bug_report_issue_url_omits_diagnostics_and_save_choice",
+            BugReportMarkdownBuilder.BuildGitHubIssueUrl(privateReport) == url &&
+            BugReportMarkdownBuilder.BuildMarkdown(privateReport).Contains("LOCAL_ONLY", StringComparison.Ordinal), null);
         string alternateUrl = BugReportMarkdownBuilder.BuildGitHubIssueUrl(snapshot, repositoryBaseUrl: "https://example.test/owner/project/");
         check("wave7_bug_report_issue_url_accepts_a_repository_override",
             alternateUrl.StartsWith("https://example.test/owner/project/issues/new?", StringComparison.Ordinal), null);
 
-        string actual = fields.GetValueOrDefault("actual") ?? "";
-        check("wave7_bug_report_issue_url_includes_raycast_and_screenshot_note",
-            actual.Contains("Crosshair:", StringComparison.Ordinal) &&
-            actual.Contains(MaterialName, StringComparison.Ordinal) &&
-            actual.Contains("screenshot.png", StringComparison.Ordinal), actual);
+        var escaped = snapshot.UserInput with { Title = "[Bug] A & B?", Comment = "Café #1\r\n&logs=private+%26" };
+        var encoded = BugReportMarkdownBuilder.BuildGitHubIssueDraft(escaped);
+        var decoded = ReadIssueFields(encoded.Url);
+        check("wave7_bug_report_issue_url_keeps_authored_delimiters_in_their_fields",
+            decoded.Count == 3 && decoded.GetValueOrDefault("title") == escaped.Title &&
+            decoded.GetValueOrDefault("actual") == escaped.Comment.ReplaceLineEndings("\n") &&
+            encoded.Preview.EndsWith("Café #1\n&logs=private+%26", StringComparison.Ordinal), null);
 
-        var blankTitleFields = ReadIssueFields(BugReportMarkdownBuilder.BuildGitHubIssueUrl(snapshot with
-        {
-            UserInput = snapshot.UserInput with { Title = "   " }
-        }));
-        check("wave7_bug_report_issue_url_generates_fallback_title_when_blank",
-            blankTitleFields.GetValueOrDefault("title") == "[Bug] 1-Welcome.bsm: Visual / Lighting / Material",
-            blankTitleFields.GetValueOrDefault("title"));
-
-        var orderedLogReport = snapshot with
-        {
-            Events = new DiagnosticEventHistory(
-                [
-                    new(0.0, 1, "InitScript", 1, "ActionOldInit", "Target=InitOnlyTarget"),
-                    new(9.5, 2, "LiveScript", 2, "ActionRecentTrigger", "Target=LiveDoor"),
-                ],
-                [
-                    new(0.0, "Message", "MessageLevelStarted", "1-Welcome", "Old"),
-                    new(10.0, "Toast", "", "", "Door unlocked"),
-                ],
-                [])
-        };
-        string orderedLogs = ReadIssueFields(BugReportMarkdownBuilder.BuildGitHubIssueUrl(orderedLogReport)).GetValueOrDefault("logs") ?? "";
-        check("wave7_bug_report_issue_url_orders_newest_events_first_and_formats_toasts_cleanly",
-            orderedLogs.Contains("[10.00s] Toast: Door unlocked", StringComparison.Ordinal) &&
-            orderedLogs.IndexOf("ActionRecentTrigger", StringComparison.Ordinal) < orderedLogs.IndexOf("ActionOldInit", StringComparison.Ordinal),
-            orderedLogs);
-
-        var multiLineLogReport = snapshot with
-        {
-            Events = new DiagnosticEventHistory(
-                Enumerable.Range(0, 12).Select(i => new DiagnosticScriptActionEntry(i, 1, "FixtureScript", i, $"ActionStep{i}", $"Target=CompleteWord{i}")).ToArray(),
-                [], [])
-        };
-        string fullMultiUrl = BugReportMarkdownBuilder.BuildGitHubIssueUrl(multiLineLogReport, maxUrlLength: 10000);
-        string trimmedMultiUrl = BugReportMarkdownBuilder.BuildGitHubIssueUrl(multiLineLogReport, maxUrlLength: fullMultiUrl.Length - 80);
-        string trimmedMultiLogs = ReadIssueFields(trimmedMultiUrl).GetValueOrDefault("logs") ?? "";
-        check("wave7_bug_report_issue_url_truncates_logs_at_line_boundaries",
-            trimmedMultiUrl.Length <= fullMultiUrl.Length - 80 &&
-            trimmedMultiLogs.Contains("Target=CompleteWord11", StringComparison.Ordinal) &&
-            trimmedMultiLogs.Split('\n').Where(line => line.StartsWith('[')).All(line => line.Contains("CompleteWord", StringComparison.Ordinal)) &&
-            trimmedMultiLogs.EndsWith("See local report.md.", StringComparison.Ordinal), trimmedMultiLogs);
+        const string emptyForm = RepositoryUrl + "/issues/new?template=bug_report.yml";
+        var tooLong = BugReportMarkdownBuilder.BuildGitHubIssueDraft(escaped, maxUrlLength: encoded.Url.Length - 1);
+        check("wave7_bug_report_issue_url_requires_complete_text_within_budget",
+            BugReportMarkdownBuilder.BuildGitHubIssueDraft(escaped, maxUrlLength: encoded.Url.Length) == encoded &&
+            tooLong.Url == emptyForm && tooLong.Preview.Contains("empty form", StringComparison.Ordinal) &&
+            BugReportMarkdownBuilder.BuildGitHubIssueDraft(escaped with { Title = " " }).Url == emptyForm, null);
 
         check("wave7_bug_report_issue_readiness_requires_title_and_comment",
             !BugReportMarkdownBuilder.IsReadyForGitHubIssue("", "valid comment") &&
@@ -325,35 +287,9 @@ internal static class Wave7BugReportTests
             BugReportMarkdownBuilder.GetGitHubGameDataOption(true) == "Original (2007) with the Remastered texture overlay" &&
             BugReportMarkdownBuilder.GetGitHubGameDataOption(false) == "Original (2007) with original textures", null);
 
-        var longReport = snapshot with
-        {
-            UserInput = snapshot.UserInput with { Comment = new string('\u00E9', 600) },
-            Repro = snapshot.Repro with { CliReproCommand = snapshot.Repro.CliReproCommand + " " + new string('s', 800) },
-            Events = new DiagnosticEventHistory(
-                [new(1.0, 1, "Fixture script", 2, "ActionTest", new string('l', 800))],
-                [new(2.0, "Toast", "MessageTest", "Fixture sender", new string('m', 800))], [])
-        };
-        string fullUrl = BugReportMarkdownBuilder.BuildGitHubIssueUrl(longReport, maxUrlLength: 10000);
-        var fullFields = ReadIssueFields(fullUrl);
-        string defaultBoundedUrl = BugReportMarkdownBuilder.BuildGitHubIssueUrl(longReport);
+        var longReport = snapshot with { UserInput = snapshot.UserInput with { Comment = new string('\u00E9', 700) } };
         check("wave7_bug_report_issue_url_respects_default_limit",
-            fullUrl.Length > BugReportMarkdownBuilder.DefaultMaxIssueUrlLength &&
-            defaultBoundedUrl.Length <= BugReportMarkdownBuilder.DefaultMaxIssueUrlLength, null);
-        string[] trimOrder = ["logs", "actual", "steps"];
-        int trimmedFieldLength = 0;
-        foreach (string field in trimOrder)
-        {
-            int budget = fullUrl.Length - trimmedFieldLength - 64;
-            string boundedUrl = BugReportMarkdownBuilder.BuildGitHubIssueUrl(longReport, maxUrlLength: budget);
-            var boundedFields = ReadIssueFields(boundedUrl);
-            check($"wave7_bug_report_issue_url_truncates_{field}_within_limit",
-                boundedUrl.Length <= budget && boundedFields.GetValueOrDefault(field) != fullFields.GetValueOrDefault(field) &&
-                boundedFields.Values.Any(value => value.Contains("report.md", StringComparison.Ordinal)) &&
-                boundedFields.Values.All(value => !value.Contains('\uFFFD')) &&
-                trimOrder.SkipWhile(name => name != field).Skip(1).All(name =>
-                    boundedFields.GetValueOrDefault(name) == fullFields.GetValueOrDefault(name)), $"limit={budget}, length={boundedUrl.Length}");
-            trimmedFieldLength += Uri.EscapeDataString(fullFields.GetValueOrDefault(field) ?? "").Length;
-        }
+            BugReportMarkdownBuilder.BuildGitHubIssueUrl(longReport) == emptyForm, null);
     }
 
     private static bool IsSingleFolderSegment(string name) =>

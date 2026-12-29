@@ -33,7 +33,9 @@ public partial class BugReportPopup : CanvasLayer
     private Button _gitHubButton = null!;
     private ColorRect _gitHubConfirmBackdrop = null!;
     private RichTextLabel _gitHubConfirmGuide = null!;
-    private Button _gitHubConfirmContinue = null!;
+    private PanelContainer _reportPanel = null!;
+    private Button _gitHubCancel = null!;
+    private string? _pendingDraftUrl;
 
     public BugReportPopup()
     {
@@ -66,6 +68,7 @@ public partial class BugReportPopup : CanvasLayer
             Theme = theme,
         };
         panel.AddThemeStyleboxOverride("panel", CreateStyle(new Color("1b2935"), new Color("827452"), 22));
+        _reportPanel = panel;
         backdrop.AddChild(panel);
 
         var contents = new VBoxContainer();
@@ -101,14 +104,15 @@ public partial class BugReportPopup : CanvasLayer
         _comment.Text = baseSnapshot.UserInput.Comment;
         _category.Select(FindOption(BugReportMetadata.Categories, baseSnapshot.UserInput.Category));
         _severity.Select(FindOption(BugReportMetadata.Severities, baseSnapshot.UserInput.Severity));
-        _includeSave.SetPressedNoSignal(true);
+        _includeSave.SetPressedNoSignal(false);
+        _includeSave.Disabled = saveState is null;
         _includeSave.TooltipText = saveState is null ? "A save snapshot is unavailable for this capture." : string.Empty;
         _thumbnail.Texture = ImageTexture.CreateFromImage(cleanScreenshot);
 
         var previewSnapshot = BugReportPathSanitizer.SanitizeSnapshot(baseSnapshot, sanitizerOptions);
         _subtitle.Text = $"{previewSnapshot.Repro.MapName}  |  Revision {previewSnapshot.System.GitRevision}";
         _preview.Text = BuildPreview(previewSnapshot);
-        _gitHubConfirmBackdrop.Visible = false;
+        ResetGitHubConfirm();
         ShowStatus(string.Empty);
         UpdateTargetFolder();
         Visible = true;
@@ -120,7 +124,7 @@ public partial class BugReportPopup : CanvasLayer
     public void Close()
     {
         if (_gitHubConfirmBackdrop is not null)
-            _gitHubConfirmBackdrop.Visible = false;
+            ResetGitHubConfirm();
         if (_baseSnapshot is not null)
         {
             _category.GetPopup().Hide();
@@ -194,7 +198,7 @@ public partial class BugReportPopup : CanvasLayer
         };
         thumbFrame.AddChild(_thumbnail);
         capture.AddChild(thumbFrame);
-        capture.AddChild(CreateWrappedLabel("Captured frame (before popup)"));
+        capture.AddChild(CreateWrappedLabel("Save Report and Open Folder save this image and full diagnostics locally."));
         _preview = new RichTextLabel
         {
             CustomMinimumSize = new Vector2(0, 84),
@@ -248,8 +252,7 @@ public partial class BugReportPopup : CanvasLayer
 
         _includeSave = new CheckBox
         {
-            Text = "Include save_snapshot.json (current game state)",
-            ButtonPressed = true,
+            Text = "Include save_snapshot.json in local report",
             SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin,
         };
         _includeSave.Toggled += _ => UpdateTargetFolder();
@@ -270,9 +273,9 @@ public partial class BugReportPopup : CanvasLayer
         save.AddThemeStyleboxOverride("normal", CreateStyle(new Color("433820"), Gold, 8));
         save.Pressed += () => SaveReport();
         footer.AddChild(save);
-        AddButton(footer, "Copy Markdown", CopyMarkdown);
+        AddButton(footer, "Copy Full Markdown", CopyMarkdown);
         AddButton(footer, "Open Folder", OpenReportFolder);
-        _gitHubButton = new Button { Text = "Open GitHub Issue" };
+        _gitHubButton = new Button { Text = "Review GitHub Draft" };
         _gitHubButton.Pressed += RequestGitHubIssueConfirm;
         footer.AddChild(_gitHubButton);
         AddButton(footer, "Close & Resume (Esc)", () => CloseRequested?.Invoke());
@@ -304,11 +307,12 @@ public partial class BugReportPopup : CanvasLayer
         box.AddThemeConstantOverride("separation", 12);
         modal.AddChild(box);
 
-        var title = new Label { Text = "Before Opening GitHub Issue" };
+        var title = new Label { Text = "Review GitHub Draft" };
         title.AddThemeColorOverride("font_color", Gold);
         title.AddThemeFontSizeOverride("font_size", 22);
         box.AddChild(title);
 
+        // Keep the plain-text default so user input cannot format the review prompt.
         _gitHubConfirmGuide = new RichTextLabel
         {
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
@@ -322,12 +326,10 @@ public partial class BugReportPopup : CanvasLayer
 
         var actions = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
         actions.AddThemeConstantOverride("separation", 10);
-        AddButton(actions, "Cancel (Esc)", HideGitHubConfirm);
-        _gitHubConfirmContinue = new Button { Text = "Save, Open Folder & Open GitHub" };
-        _gitHubConfirmContinue.AddThemeColorOverride("font_color", Gold);
-        _gitHubConfirmContinue.AddThemeStyleboxOverride("normal", CreateStyle(new Color("433820"), Gold, 8));
-        _gitHubConfirmContinue.Pressed += ConfirmOpenGitHubIssue;
-        actions.AddChild(_gitHubConfirmContinue);
+        _gitHubCancel = AddButton(actions, "Cancel (Esc)", HideGitHubConfirm);
+        var open = AddButton(actions, "Open GitHub Draft", ConfirmOpenGitHubIssue);
+        open.AddThemeColorOverride("font_color", Gold);
+        open.AddThemeStyleboxOverride("normal", CreateStyle(new Color("433820"), Gold, 8));
         box.AddChild(actions);
 
         return overlay;
@@ -372,11 +374,12 @@ public partial class BugReportPopup : CanvasLayer
         };
     }
 
-    private static void AddButton(Container footer, string label, Action action)
+    private static Button AddButton(Container footer, string label, Action action)
     {
         var button = new Button { Text = label };
         button.Pressed += action;
         footer.AddChild(button);
+        return button;
     }
 
     private static Theme CreatePopupTheme()
@@ -474,7 +477,7 @@ public partial class BugReportPopup : CanvasLayer
         bool ready = BugReportMarkdownBuilder.IsReadyForGitHubIssue(_title.Text, _comment.Text);
         _gitHubButton.Disabled = !ready;
         _gitHubButton.TooltipText = ready
-            ? "Review instructions, save screenshot.png, and open a pre-filled GitHub issue draft."
+            ? "Review the title and comment before opening your browser."
             : $"Enter a title ({BugReportMarkdownBuilder.MinGitHubTitleLength}+ chars) and comment ({BugReportMarkdownBuilder.MinGitHubCommentLength}+ chars) to open a GitHub issue.";
     }
 
@@ -510,14 +513,12 @@ public partial class BugReportPopup : CanvasLayer
             return;
 
         DisplayServer.ClipboardSet(BugReportMarkdownBuilder.BuildMarkdown(snapshot, _sanitizerOptions));
-        ShowStatus("Markdown copied to the clipboard.");
+        ShowStatus("Full report copied to the clipboard. Keep it private.");
     }
 
     private void OpenReportFolder()
     {
-        var result = _savedReport?.Result;
-        if (result is null || !Directory.Exists(result.OutputDirectory))
-            result = SaveReport();
+        var result = SaveReport();
         if (result is null)
             return;
 
@@ -538,57 +539,43 @@ public partial class BugReportPopup : CanvasLayer
             return;
         }
 
-        _gitHubConfirmGuide.Text = """
-            Deep Sea Runtime will save this report locally, open the report folder, and open a pre-filled GitHub issue draft in your browser. Nothing is submitted automatically.
+        var draft = BugReportMarkdownBuilder.BuildGitHubIssueDraft(snapshot.UserInput, _sanitizerOptions);
+        _pendingDraftUrl = draft.Url;
+        _gitHubConfirmGuide.Text = $"""
+            Opening the draft sends any prefilled fields shown below to GitHub in a URL that may stay in browser history. No files are sent. You decide whether to submit the issue on GitHub.
 
-            Your comment is pre-filled under Observed result. Review the draft before clicking Create.
+            Cancel to remove private details, credentials or game content. Path filtering can miss sensitive text. Keep saves and full reports private.
 
-            1. Expected result (optional)
-               If you know what should have happened, describe it here. Otherwise, leave it blank.
-
-            2. Screenshot (required)
-               Drag and drop "screenshot.png" from the opened report folder into the Screenshot box (or type "N/A (headless)" if no visual applies).
-
-            3. Submission checks
-               Confirm English text and no private paths or game files, then click Create.
-
-            Title, Revision, Environment, Map, Texture Mode, Crosshair raycast, CLI repro command, and recent runtime logs are already pre-filled. Please check existing issues first to avoid duplicates.
+            {draft.Preview}
             """;
+        _reportPanel.Visible = false;
         _gitHubConfirmBackdrop.Visible = true;
         _gitHubConfirmGuide.ScrollToLine(0);
-        _gitHubConfirmContinue.GrabFocus();
+        _gitHubCancel.GrabFocus();
+    }
+
+    private void ResetGitHubConfirm()
+    {
+        _pendingDraftUrl = null;
+        _gitHubConfirmGuide.Text = string.Empty;
+        _gitHubConfirmBackdrop.Visible = false;
+        _reportPanel.Visible = true;
     }
 
     private void HideGitHubConfirm()
     {
-        _gitHubConfirmBackdrop.Visible = false;
-        _gitHubButton?.GrabFocus();
+        ResetGitHubConfirm();
+        _gitHubButton.GrabFocus();
     }
 
     private void ConfirmOpenGitHubIssue()
     {
-        _gitHubConfirmBackdrop.Visible = false;
-        if (ReadSnapshot() is not { } snapshot)
+        if (!Visible || !_gitHubConfirmBackdrop.Visible || _pendingDraftUrl is not { } url)
             return;
 
-        var saved = SaveReport();
-        if (saved is null)
-            return;
-
-        var folderError = OS.ShellOpen(saved.OutputDirectory);
-        var browserError = OS.ShellOpen(BugReportMarkdownBuilder.BuildGitHubIssueUrl(snapshot, _sanitizerOptions));
-        if (browserError != Error.Ok)
-        {
-            ShowStatus($"Saved report, but could not open GitHub ({browserError}).", isError: true);
-        }
-        else if (folderError != Error.Ok)
-        {
-            ShowStatus($"Opened GitHub issue draft (could not open folder: {folderError}). Use Open Folder to drag screenshot.png.", isError: true);
-        }
-        else
-        {
-            ShowStatus("Saved report, opened folder for screenshot.png, and opened GitHub issue draft.");
-        }
+        HideGitHubConfirm();
+        var error = OS.ShellOpen(url);
+        ShowStatus(error == Error.Ok ? "Opened GitHub draft." : $"Could not open GitHub ({error}).", error != Error.Ok);
     }
 
     private void ShowStatus(string message, bool isError = false)

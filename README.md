@@ -49,7 +49,7 @@ Authored skeletal animations are decoded natively from the installed BioShock (2
 
 The Windows download has been retired. The [source, build scripts and license for the 4 December preview](https://github.com/FrostySL/deep-sea-runtime/tree/06a2d528bbd5c40c2c52071d6ad0fd143c362e1d) remain available. Earlier descriptions of that build as “clean-room” did not establish a formal separation process.
 
-In that preview, confirming **Open GitHub Issue** sends detailed report fields to GitHub in the browser address before you submit an issue. To share less, use **Save Report** locally and write a short reproduction yourself. Keep the report folder and saves private.
+In builds that show **Open GitHub Issue**, including that preview, confirming the action sends detailed report fields to GitHub in the browser address before you submit an issue. To share less, use **Save Report** locally and write a short reproduction yourself. Keep the report folder and saves private.
 
 ## Quick start on Windows x64
 
@@ -160,6 +160,12 @@ These bindings are temporary inspection and testing helpers for engine developme
 | `F10` | Open the in-game bug report and diagnostics overlay. Save reports to `user://bugreports/`. |
 | `N` | Toggle noclip (`Space` ascends, `Ctrl` descends, `Shift` increases speed). |
 | `Tab`, `F11` | `Tab` skips the active cutscene and releases movement locks. `F11` triggers the level intro. |
+
+### Reporting a problem from a development build
+
+Press `F10` and enter a short title and a description of what happened. **Review GitHub Draft** shows the text that **Open GitHub Draft** will send to GitHub in a browser URL. Check the preview for private information, even after path filtering. Cancel with `Esc` to edit it. If the text exceeds the URL limit, only the empty form opens. Opening a draft can leave a browser history entry. You choose whether to submit it on GitHub.
+
+**Save Report** and **Open Folder** save full diagnostics and a screenshot locally. Select the save snapshot only if you need it. **Copy Full Markdown** puts detailed text on your clipboard. Keep full reports and saves private. Share only relevant redacted lines and images you have the right to post. Check the entire frame for sensitive information and spoilers before sharing.
 
 ## Architecture
 

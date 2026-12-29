@@ -13,7 +13,7 @@ body:
     id: environment
     attributes:
       label: Test environment
-      description: Give your OS and version, renderer (D3D12 or Vulkan), GPU and driver. For a headless tool, give the SDK version and state that no renderer ran.
+      description: Give your OS and renderer, or the SDK version for a headless tool. Include hardware or driver details only when relevant.
     validations:
       required: true
   - type: input
@@ -27,8 +27,8 @@ body:
   - type: input
     id: game_data
     attributes:
-      label: Game data and textures
-      description: State whether you tested with original textures, the Remastered texture overlay, both, or without game data.
+      label: Game data, textures and scenery
+      description: State whether you tested with original textures, the Remastered texture overlay, both, or without game data. For visual issues, say whether decorative scenery was enabled.
       placeholder: "Original (2007) with the Remastered texture overlay"
     validations:
       required: true
@@ -36,7 +36,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Give the starting state, command or inputs and a short sequence someone else can repeat.
+      description: Start with a short text reproduction. Describe the starting state and the fewest steps needed to repeat the problem.
     validations:
       required: true
   - type: textarea
@@ -56,18 +56,18 @@ body:
   - type: textarea
     id: screenshot
     attributes:
-      label: Screenshot
-      description: Drag and drop screenshot.png from your F10 report folder (opened via Open Folder). For headless or CLI issues without visuals, write N/A (headless).
+      label: Screenshot (optional)
+      description: Only attach a screenshot if it helps and you have the right to share it. Review it first and crop or redact unrelated or sensitive details.
     validations:
-      required: true
+      required: false
   - type: textarea
     id: logs
     attributes:
-      label: Relevant log output
-      description: Paste only the relevant redacted lines. If no log was produced or available, explain why.
+      label: Relevant log output (optional)
+      description: Paste only the few relevant redacted lines. Keep full F10 reports, raw diagnostics and save files private.
       render: text
     validations:
-      required: true
+      required: false
   - type: checkboxes
     id: bug_checks
     attributes:

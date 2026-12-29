@@ -758,76 +758,30 @@ public static class BugReportMarkdownBuilder
         BugReportSnapshot snapshot,
         BugReportSanitizerOptions? sanitizerOptions = null,
         string repositoryBaseUrl = DefaultRepositoryUrl,
-        int maxUrlLength = DefaultMaxIssueUrlLength)
+        int maxUrlLength = DefaultMaxIssueUrlLength) =>
+        BuildGitHubIssueDraft(snapshot.UserInput, sanitizerOptions, repositoryBaseUrl, maxUrlLength).Url;
+
+    // Limit the browser handoff to user-authored fields. Build the preview and URL together.
+    public static (string Url, string Preview) BuildGitHubIssueDraft(
+        BugReportUserInput input, BugReportSanitizerOptions? sanitizerOptions = null,
+        string repositoryBaseUrl = DefaultRepositoryUrl, int maxUrlLength = DefaultMaxIssueUrlLength)
     {
-        snapshot = BugReportPathSanitizer.SanitizeSnapshot(snapshot, sanitizerOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryBaseUrl);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxUrlLength);
-
-        var input = snapshot.UserInput;
-        var system = snapshot.System;
-        string gameData = GameData(system.RemasteredOverlayEnabled);
-        string rawTitle = string.IsNullOrWhiteSpace(input.Title)
-            ? $"{snapshot.Repro.MapName}: {BugReportMetadata.GetDisplayName(input.Category)}"
-            : input.Title;
-        string title = rawTitle.StartsWith("[Bug] ", StringComparison.Ordinal) ? rawTitle : $"[Bug] {rawTitle}";
-        string observed = BuildIssueObservedResult(snapshot, gameData);
-        string logs = BuildIssueLogs(snapshot.Events);
-        string environment = $"{system.OsFamily}, Godot {system.GodotVersion}, {system.Renderer}, " +
-            $"{system.GpuName}, driver {system.GraphicsDriver}";
         string endpoint = repositoryBaseUrl.TrimEnd('/') + "/issues/new?template=bug_report.yml";
-        (string Key, string Value)[] fields =
-        [
-            ("title", title),
-            ("revision", system.GitRevision),
-            ("environment", environment),
-            ("maps", snapshot.Repro.MapName),
-            ("game_data", gameData),
-            ("steps", snapshot.Repro.CliReproCommand),
-            ("actual", observed),
-            ("logs", logs),
-        ];
-        string[] encoded = fields.Select(field => Uri.EscapeDataString(field.Value)).ToArray();
-        int fixedLength = endpoint.Length + fields.Sum(field => field.Key.Length + 2);
-        long length = fixedLength + encoded.Sum(value => (long)value.Length);
-        if (length > maxUrlLength)
-        {
-            const string note = "See local report.md.";
-            string encodedNote = Uri.EscapeDataString(note);
-            const int logsIndex = 7;
-            const int gameDataIndex = 4;
-            const string encodedSeparator = "%0A%0A";
-            // These fixed parameters preserve the form mapping and the local report reference.
-            if (fixedLength + (long)encoded[gameDataIndex].Length + encodedNote.Length > maxUrlLength)
-                throw new ArgumentOutOfRangeException(nameof(maxUrlLength), maxUrlLength,
-                    "The issue URL limit is smaller than the template URL with its required fields and local report note.");
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxUrlLength, endpoint.Length);
 
-            int logSuffixLength = encodedNote.Length;
-            if (encoded[logsIndex].Length > 0)
-                logSuffixLength += encodedSeparator.Length;
-            long excess = length + logSuffixLength - maxUrlLength;
-            foreach (int index in new[] { logsIndex, 6, 5, 2, 0, 1, 3 })
-            {
-                if (excess <= 0)
-                    break;
+        string title = BugReportPathSanitizer.SanitizeText(input.Title, sanitizerOptions).Trim();
+        string comment = BugReportPathSanitizer.SanitizeText(input.Comment, sanitizerOptions).Trim().ReplaceLineEndings("\n");
+        if (!IsReadyForGitHubIssue(title, comment))
+            return (endpoint, "Incomplete draft. Only the empty form will open.");
 
-                int previousLength = encoded[index].Length;
-                int fieldBudget = (int)Math.Max(0, previousLength - excess);
-                encoded[index] = EscapePrefix(fields[index].Value, fieldBudget);
-                excess -= previousLength - encoded[index].Length;
-                if (index == logsIndex && previousLength > 0 && encoded[index].Length == 0)
-                    excess -= encodedSeparator.Length;
-            }
+        if (!title.StartsWith("[Bug] ", StringComparison.Ordinal))
+            title = $"[Bug] {title}";
+        string url = $"{endpoint}&title={Uri.EscapeDataString(title)}&actual={Uri.EscapeDataString(comment)}";
+        if (url.Length > maxUrlLength)
+            return (endpoint, "Draft too long for the URL. Only the empty form will open.");
 
-            encoded[logsIndex] = encoded[logsIndex].Length == 0
-                ? encodedNote
-                : encoded[logsIndex] + encodedSeparator + encodedNote;
-        }
-
-        var url = new StringBuilder(endpoint);
-        for (int i = 0; i < fields.Length; i++)
-            url.Append('&').Append(fields[i].Key).Append('=').Append(encoded[i]);
-        return url.ToString();
+        return (url, $"Title\n{title}\n\nObserved result\n{comment}");
     }
 
     private static string GameData(bool remasteredOverlay) => remasteredOverlay
@@ -878,116 +832,5 @@ public static class BugReportMarkdownBuilder
             longestRun = Math.Max(longestRun, run);
         }
         return new string('`', Math.Max(minimum, longestRun + 1));
-    }
-
-    private static string BuildIssueObservedResult(BugReportSnapshot snapshot, string gameData)
-    {
-        var input = snapshot.UserInput;
-        var hit = snapshot.Raycast;
-        var runtime = snapshot.Runtime;
-        var repro = snapshot.Repro;
-        var observed = new StringBuilder();
-        if (!string.IsNullOrWhiteSpace(input.Comment))
-            observed.Append(input.Comment.TrimEnd()).Append("\n\n");
-
-        observed.Append(CultureInfo.InvariantCulture,
-            $"Category: {BugReportMetadata.GetDisplayName(input.Category)} | Severity: {BugReportMetadata.GetDisplayName(input.Severity)}\n");
-        observed.Append(CultureInfo.InvariantCulture, $"Textures: {gameData}\n");
-
-        if (hit.HasHit)
-        {
-            string actor = !string.IsNullOrWhiteSpace(hit.ActorLabel) ? hit.ActorLabel : hit.NodeName;
-            string cls = !string.IsNullOrWhiteSpace(hit.ClassName) ? hit.ClassName : "Unknown";
-            string dist = BugReportFormatter.NormalizeZero(hit.DistanceMeters, 0.005f).ToString("0.##", CultureInfo.InvariantCulture);
-            observed.Append(CultureInfo.InvariantCulture, $"Crosshair: {actor} ({cls}, {dist} m)");
-            if (!string.IsNullOrWhiteSpace(hit.MeshName))
-                observed.Append(CultureInfo.InvariantCulture, $" | Mesh: {hit.MeshName}");
-            if (!string.IsNullOrWhiteSpace(hit.MaterialFullName))
-            {
-                observed.Append(CultureInfo.InvariantCulture, $" | Material: {hit.MaterialFullName}");
-                if (!string.IsNullOrWhiteSpace(hit.ShaderKind) || !string.IsNullOrWhiteSpace(hit.TextureSourceStatus))
-                    observed.Append(CultureInfo.InvariantCulture,
-                        $" ({hit.ShaderKind ?? "Unknown"}, {hit.BlendMode ?? "Unknown"}, {hit.TextureSourceStatus ?? "Unknown"})");
-            }
-            observed.Append('\n');
-        }
-        else
-        {
-            observed.Append("Crosshair: No hit\n");
-        }
-
-        string soundZone = string.IsNullOrWhiteSpace(repro.ActiveSoundZone) ? "none" : repro.ActiveSoundZone;
-        observed.Append(CultureInfo.InvariantCulture,
-            $"State: SoundZone={soundZone}, MovementLocked={(runtime.MovementLocked ? "Yes" : "No")}, InputLocked={(runtime.InputLocked ? "Yes" : "No")}, Noclip={(repro.Noclip ? "Yes" : "No")}\n\n");
-        observed.Append("Attach screenshot.png from the local report folder in the Screenshot field below before submitting.");
-        return observed.ToString();
-    }
-
-    private static string BuildIssueLogs(DiagnosticEventHistory events)
-    {
-        const int maxUnimplemented = 5;
-        const int maxMessages = 8;
-        const int maxActions = 12;
-
-        var lines = new List<string>();
-        foreach (var item in events.UnimplementedActions.Take(maxUnimplemented))
-            lines.Add(string.Create(CultureInfo.InvariantCulture, $"Unimplemented {item.ActionClass} ({item.Count} occurrences)"));
-
-        for (int i = events.RecentWorldMessages.Count - 1; i >= 0 && i >= events.RecentWorldMessages.Count - maxMessages; i--)
-        {
-            var item = events.RecentWorldMessages[i];
-            string label = !string.IsNullOrWhiteSpace(item.MessageClass)
-                ? (!string.IsNullOrWhiteSpace(item.SenderLabel) ? $"{item.MessageClass} ({item.SenderLabel})" : item.MessageClass)
-                : item.Kind;
-            string detail = string.IsNullOrWhiteSpace(item.Summary) ? string.Empty : $": {item.Summary}";
-            lines.Add(string.Create(CultureInfo.InvariantCulture, $"[{item.TimeSeconds:F2}s] {label}{detail}"));
-        }
-
-        for (int i = events.RecentScriptActions.Count - 1; i >= 0 && i >= events.RecentScriptActions.Count - maxActions; i--)
-        {
-            var item = events.RecentScriptActions[i];
-            string script = string.IsNullOrWhiteSpace(item.ScriptLabel) ? string.Empty : $" ({item.ScriptLabel})";
-            string detail = string.IsNullOrWhiteSpace(item.Summary) ? string.Empty : $": {item.Summary}";
-            lines.Add(string.Create(CultureInfo.InvariantCulture, $"[{item.TimeSeconds:F2}s] {item.ActionClass}{script}{detail}"));
-        }
-
-        return lines.Count > 0 ? string.Join('\n', lines) : "No recent runtime events were captured.";
-    }
-
-    private static string EscapePrefix(string value, int budget)
-    {
-        if (budget <= 0 || value.Length == 0)
-            return string.Empty;
-
-        if (value.Contains('\n', StringComparison.Ordinal))
-        {
-            string[] lines = value.Split('\n');
-            var kept = new StringBuilder(budget);
-            const string encodedNewline = "%0A";
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string encodedLine = Uri.EscapeDataString(lines[i]);
-                int needed = encodedLine.Length + (kept.Length > 0 ? encodedNewline.Length : 0);
-                if (needed > budget - kept.Length)
-                    break;
-                if (kept.Length > 0)
-                    kept.Append(encodedNewline);
-                kept.Append(encodedLine);
-            }
-            if (kept.Length > 0)
-                return kept.ToString();
-        }
-
-        var prefix = new StringBuilder(budget);
-        Span<char> buffer = stackalloc char[2];
-        foreach (Rune rune in value.EnumerateRunes())
-        {
-            int length = rune.EncodeToUtf16(buffer);
-            string encodedRune = Uri.EscapeDataString(buffer[..length].ToString());
-            if (encodedRune.Length > budget - prefix.Length)
-                break;
-            prefix.Append(encodedRune);
-        }
-        return prefix.ToString();
     }
 }
