@@ -115,6 +115,22 @@ public static class BugReportCollector
             material is null ? null : DescribeTextureSource(ctx.LevelData, material.AlbedoTextureRef));
     }
 
+    private static BugReportCameraPose? CaptureActiveCamera(BugReportCaptureContext ctx)
+    {
+        var camera = ctx.Viewport.GetCamera3D();
+        if (camera is null || !GodotObject.IsInstanceValid(camera)) return null;
+
+        // A cutscene can move the camera without moving the player used by the reproduction command.
+        var transform = camera.GetCameraTransform();
+        var position = transform.Origin;
+        var angles = transform.Basis.GetEuler();
+        if (!position.IsFinite() || !angles.IsFinite() || !float.IsFinite(camera.Fov)) return null;
+
+        return new BugReportCameraPose(position.X, position.Y, position.Z,
+            Mathf.RadToDeg(angles.Y), Mathf.RadToDeg(angles.X), Mathf.RadToDeg(angles.Z),
+            camera.Fov, camera == ctx.Player.Camera);
+    }
+
     public static BugReportSnapshot CollectSnapshot(
         BugReportCaptureContext ctx, BugReportUserInput userInput, DateTimeOffset? capturedAtUtc = null)
         => CollectSnapshot(ctx, userInput, (Vector2I)ctx.Viewport.GetVisibleRect().Size, capturedAtUtc);
@@ -144,7 +160,10 @@ public static class BugReportCollector
             ctx.MapName, position.X, position.Y, position.Z, yawDegrees, pitchDegrees,
             player.IsOnFloor(), player.IsCrouching, player.Noclip, velocity.X, velocity.Y, velocity.Z,
             world.ActiveSoundZone, BugReportFormatter.BuildCliReproCommand(
-                ctx.MapName, position.X, position.Y, position.Z, yawDegrees, pitchDegrees, ctx.RemasteredOverlayEnabled));
+                ctx.MapName, position.X, position.Y, position.Z, yawDegrees, pitchDegrees, ctx.RemasteredOverlayEnabled))
+        {
+            ActiveCamera = CaptureActiveCamera(ctx)
+        };
 
         PlayerState state = ctx.PlayerState;
         var vitals = new BugReportPlayerVitals(
